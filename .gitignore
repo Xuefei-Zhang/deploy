@@ -1,0 +1,43 @@
+# Virtual environments
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+
+# Build artifacts
+*.o
+*.so
+*.so.*
+*.egg-info/
+build/
+dist/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Model files (large binaries, store locally only)
+*.gguf
+*.safetensors
+*.bin
+*.pth
+*.ckpt
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Git backup (replaced sub-repo git dirs)
+.git-backup*/
+
+# OMC plugin data
+.omc/

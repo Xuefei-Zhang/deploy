@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Qwopus3.6-27B-v2-FP8 (TRITON_ATTN)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=qwopus-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/qwopus-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/qwopus-prod
+
+[Install]
+WantedBy=default.target

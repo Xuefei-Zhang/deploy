@@ -1,0 +1,98 @@
+# ────────────────────────────────────────────────────────────
+# model-deploy 集中配置
+# ────────────────────────────────────────────────────────────
+
+# 全局默认值
+defaults:
+  port: 9070
+  gpu_layers: 99          # llama-server: offload to GPU
+  venv: ~/deploy/vllm-prod/.venv  # vLLM 虚拟环境
+
+# ─── Profile 定义 ─────────────────────────────────────────
+profiles:
+
+  # ── 1. Qwen3.6-35B-A3B (llama.cpp GGUF) ────────────────
+  qwen35b:
+    engine: llama-server
+    model: /home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+    port: 9070
+    args:
+      n-gpu-layers: 99
+      ctx-size: 262144
+      parallel: 4
+      batch-size: 2048
+      ubatch-size: 512
+      threads: 24
+      cont-batching: true
+      cache-type-k: q4_0
+      cache-type-v: q4_0
+    yarn:
+      enabled: false
+      ctx-size: 1048576
+      rope-scaling: yarn
+      ext-factor: 4.0
+      attn-factor: 0.1
+      beta-fast: 32
+      beta-slow: 1
+
+  # ── 2. Qwen3.6-27B-FP8 (vLLM) ──────────────────────────
+  vllm-prod:
+    engine: vllm
+    model: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+    port: 9070
+    venv: ~/deploy/vllm-prod/.venv
+    chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tensor-parallel-size: 1
+      gpu-memory-utilization: 0.85
+      max-model-len: 200000
+      kv-cache-dtype: fp8
+      max-num-seqs: 8
+      max-num-batched-tokens: 16384
+      enable-auto-tool-choice: true
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      enable-chunked-prefill: true
+      enable-prefix-caching: true
+      disable-custom-all-reduce: true
+      async-scheduling: true
+      attention-backend: TRITON_ATTN
+    yarn:
+      enabled: false
+      max-model-len: 393216
+      rope-scaling:
+        type: yarn
+        factor: 1.5
+        original_max_position_embeddings: 262144
+
+  # ── 3. Qwopus3.6-27B-v2-FP8 (vLLM) ─────────────────────
+  qwopus:
+    engine: vllm
+    model: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8
+    port: 9070
+    venv: ~/deploy/vllm-prod/.venv
+    chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tensor-parallel-size: 1
+      gpu-memory-utilization: 0.85
+      max-model-len: 200000
+      kv-cache-dtype: fp8
+      max-num-seqs: 4
+      max-num-batched-tokens: 8392
+      enable-auto-tool-choice: true
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      enable-chunked-prefill: true
+      enable-prefix-caching: true
+      disable-custom-all-reduce: true
+      async-scheduling: true
+      attention-backend: TRITON_ATTN
+    yarn:
+      enabled: false
+      max-model-len: 393216
+      rope-scaling:
+        type: yarn
+        factor: 1.5
+        original_max_position_embeddings: 262144

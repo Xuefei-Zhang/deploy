@@ -1,0 +1,235 @@
+From 2f6b6e38f85657fe9e16a16d00789accd84b2a51 Mon Sep 17 00:00:00 2001
+From: Xuefei-Zhang <xuefei1.zhang@gmail.com>
+Date: Tue, 23 Jun 2026 19:03:52 +0800
+Subject: [PATCH 3/3] docs: add TROUBLESHOOTING.md with rollback instructions
+ and backend comparison
+
+---
+ TROUBLESHOOTING.md | 215 +++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 215 insertions(+)
+ create mode 100644 TROUBLESHOOTING.md
+
+diff --git a/TROUBLESHOOTING.md b/TROUBLESHOOTING.md
+new file mode 100644
+index 0000000..7674294
+--- /dev/null
++++ b/TROUBLESHOOTING.md
+@@ -0,0 +1,215 @@
++# vLLM Production Deployment Troubleshooting Guide
++
++**Model:** Qwen3.6-27B-FP8
++**vLLM Version:** 0.21.0
++**Hardware:** NVIDIA Blackwell RTX PRO 6000, CUDA 13.2, sm_120
++**Last Updated:** 2026-06-23
++
++---
++
++## Crash Root Cause (2026-06-23)
++
++On 2026-06-23 ~13:40, the system became completely unreachable (Tailscale down, SSH dead).
++Root cause: **Chain reaction starting from the attention backend.**
++
++1. `VLLM_ATTENTION_BACKEND=TORCH_SDPA` env var was deprecated in vLLM 0.21.0 and silently ignored
++2. vLLM auto-selected FLASHINFER (default backend)
++3. Qwen3.6-27B-FP8 checkpoint has **missing q/k/v FP8 scaling factors** - only `activation_scheme`, `fmt`, `quant_method` in `config.json`
++4. FLASHINFER FP8 attention kernels need these scaling factors - without them, vLLM uses `1.0` as fallback (uncalibrated)
++5. Under high load (4 concurrent requests + 13 waiting), FP8 precision errors accumulated
++6. GPU became unresponsive -> gpu-watchdog did PCI rescan every 30 seconds -> PCIe bus disturbance -> WiFi disconnected -> Tailscale lost connection
++
++---
++
++## Current Fixes Applied (Commits 33a4fdc + 4b5069d)
++
++### 1. Attention Backend: FLASHINFER -> TRITON_ATTN
++
++**File:** `start.sh`
++
++```bash
++--attention-backend TRITON_ATTN \
++```
++
++**Why:**
++- vLLM 0.21.0 deprecated `VLLM_ATTENTION_BACKEND` env var (it is silently ignored)
++- Must use `--attention-backend` CLI flag instead
++- `TORCH_SDPA` ONLY works for ViT models, crashes on decoder models
++- **`TRITON_ATTN`** uses pure Triton kernels - no FP8 attention kernels, no scaling factor requirements
++- The model weights themselves are still FP8 quantized (Marlin kernel), only attention computation uses Triton
++
++### 2. Service File Cleanup
++
++**File:** `services/vllm-fp8.service`
++
++Removed: `Environment=VLLM_ATTENTION_BACKEND=TORCH_SDPA` (deprecated, ignored by vLLM 0.21.0)
++
++### 3. GPU Watchdog Hardening
++
++**File:** `services/gpu-watchdog.sh`
++
++- Check interval: 30s -> 300s (5 minutes)
++- Requires 3 consecutive failures before PCI rescan (prevents aggressive resets)
++- Old behavior: Every 30s PCI rescan disturbed the PCIe bus, disconnecting WiFi
++
++### 4. cc-switch Proxy Restart Loop
++
++**File:** `services/cc-switch-proxy.service`
++
++- `RestartSec`: 3s -> 30s (prevents crash loops when port 15721 conflicts)
++
++### 5. cc-switch Binary Port Conflict
++
++**File:** `~/.cc-switch/settings.json` (NOT in git)
++
++- `enableLocalProxy`: true -> false
++- cc-switch Rust binary was fighting Python proxy for port 15721
++
++---
++
++## Rollback Instructions
++
++### If vLLM fails to start after these changes:
++
++```bash
++cd ~/deploy/vllm-prod
++git revert HEAD~2..HEAD  # Reverts both commits (33a4fdc and 4b5069d)
++
++# Restore live systemd files
++cp ~/deploy/vllm-prod/services/vllm-fp8.service ~/.config/systemd/user/vllm-fp8.service
++cp ~/deploy/vllm-prod/services/cc-switch-proxy.service ~/.config/systemd/user/cc-switch-proxy.service
++sudo cp ~/deploy/vllm-prod/services/gpu-watchdog.sh /usr/local/bin/gpu-watchdog.sh
++systemctl --user daemon-reload
++```
++
++This restores the original start.sh (no `--attention-backend` flag, so vLLM uses default FLASHINFER again).
++You would then be back to the pre-fix state.
++
++### If you need to revert just the attention backend change:
++
++```bash
++cd ~/deploy/vllm-prod
++git revert HEAD  # Reverts only the TRITON_ATTN commit
++
++# Restore start.sh
++cp ~/deploy/vllm-prod/start.sh ~/deploy/vllm-prod/start.sh
++```
++
++---
++
++## Files Managed Outside Git
++
++These files are NOT tracked by git and need manual management:
++
++| File | Location | Managed By |
++|------|----------|-----------|
++| `~/.cc-switch/settings.json` | cc-switch GUI settings | Manual edit |
++| `~/.config/systemd/user/vllm-fp8.service` | User systemd | Symlinked/copied from `services/` |
++| `~/.config/systemd/user/cc-switch-proxy.service` | User systemd | Symlinked/copied from `services/` |
++| `/etc/systemd/system/gpu-watchdog.service` | System systemd | Original (not changed) |
++| `/usr/local/bin/gpu-watchdog.sh` | System script | Copied from `services/` (requires sudo) |
++
++---
++
++## Common Commands
++
++```bash
++# Start/Stop/Status
++~/deploy/vllm-prod/vllm_fp8 start
++~/deploy/vllm-prod/vllm_fp8 stop
++~/deploy/vllm-prod/vllm_fp8 status
++~/deploy/vllm-prod/vllm_fp8 restart
++
++# Or directly via systemd
++systemctl --user restart vllm-fp8
++systemctl --user status vllm-fp8
++
++# Check vLLM is using TRITON_ATTN
++systemctl --user status vllm-fp8 | grep "attention-backend"
++
++# Check proxy
++systemctl --user status cc-switch-proxy
++
++# View logs
++journalctl --user -u vllm-fp8 -f
++journalctl --user -u cc-switch-proxy -f
++sudo journalctl -u gpu-watchdog -f
++
++# Guardian daemon
++journalctl --user -u guardian -f
++```
++
++---
++
++## Debugging vLLM Startup Issues
++
++### 1. vLLM won't start - "Backend XXX must be registered before use"
++
++This means the `--attention-backend` value is invalid.
++Fix: Remove the `--attention-backend` flag from start.sh to use the default (FLASHINFER).
++
++### 2. vLLM starts but crashes under load
++
++Check: `journalctl --user -u vllm-fp8 | grep -i "error\|crash\|kill\|OOM"`
++Common causes:
++- FLASHINFER + FP8 model without scaling factors -> GPU crash
++- OOM -> increase `--gpu-memory-utilization` or reduce `--max-model-len`
++- NCCL errors -> check `--disable-custom-all-reduce` is set
++
++### 3. Proxy won't start - "Address already in use"
++
++Either cc-switch Rust binary or another process is using port 15721.
++Fix:
++```bash
++# Check what's using port 15721
++sudo ss -tlnp | grep 15721
++
++# Disable cc-switch local proxy
++# Edit ~/.cc-switch/settings.json: enableLocalProxy: false
++```
++
++### 4. GPU unresponsive
++
++```bash
++# Check GPU
++nvidia-smi -q
++
++# Check watchdog log
++sudo tail -f /var/log/gpu-watchdog.log
++```
++
++---
++
++## Model FP8 Scaling Factors
++
++**Status:** Qwen3.6-27B-FP8 checkpoint is **missing** q/k/v attention scaling factors.
++
++The `config.json` only has:
++- `activation_scheme`
++- `fmt`
++- `quant_method`
++- `modules_to_not_convert`
++- `weight_block_size`
++
++**Missing:** `q_scale`, `k_scale`, `v_scale`
++
++**Impact:**
++- FLASHINFER: Uses `1.0` fallback -> precision errors under load -> GPU crash
++- TRITON_ATTN: **Not affected** - pure Triton kernels, no FP8 attention scaling needed
++- TRITON_ATTN is therefore the safe choice for this model
++
++The model's **linear layer quantization (Marlin kernel) is not affected** by this. Only attention computation is impacted.
++
++---
++
++## Attention Backend Comparison
++
++| Backend | FP8 Attention Kernels | Scaling Factors Needed | Compile Kernels | GPU Crash Risk |
++|---------|----------------------|----------------------|-----------------|----------------|
++| FLASHINFER | Yes | Yes | Yes | **High** (with missing scales) |
++| FLASH_ATTN | Yes | Yes | Yes | High (with missing scales) |
++| TRITON_ATTN | No | No | JIT (light) | **Low** |
++| FLEX_ATTENTION | Partial | Partial | Compile | Medium |
++| TORCH_SDPA | No | No | No | N/A (only for ViT) |
++
++**TL;DR:** TRITON_ATTN = safe choice for FP8 models with missing scaling factors.
+-- 
+2.43.0
+

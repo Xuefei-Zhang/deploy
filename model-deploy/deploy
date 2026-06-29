@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""
+model-deploy — 统一 LLM 部署 CLI
+
+用法:
+  deploy start --profile <name> [--yarn]
+  deploy start --engine <engine> --model <path> [--port <port>] [--yarn]
+  deploy stop [--profile <name>]
+  deploy status [--profile <name>]
+  deploy list
+  deploy init
+"""
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+# ─── 路径 ─────────────────────────────────────────────────
+CONFIG_DIR = Path.home() / "deploy" / "model-deploy"
+CONFIG_PATH = CONFIG_DIR / "config.yaml"
+SYSTEMD_DIR = Path.home() / ".config" / "systemd" / "user"
+
+
+# ─── Config ────────────────────────────────────────────────
+
+def load_config():
+    """Load config.yaml. Return (defaults, profiles) or exit on error."""
+    try:
+        import yaml
+    except ImportError:
+        print("ERROR: PyYAML required — run: pip install pyyaml")
+        sys.exit(1)
+
+    if not CONFIG_PATH.exists():
+        print(f"ERROR: config not found at {CONFIG_PATH}")
+        print("Run: deploy init")
+        sys.exit(1)
+
+    with open(CONFIG_PATH) as f:
+        cfg = yaml.safe_load(f)
+
+    return cfg.get("defaults", {}), cfg.get("profiles", {})
+
+
+def generate_default_config():
+    """Write default config.yaml."""
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    if CONFIG_PATH.exists():
+        print(f"{CONFIG_PATH} already exists — will not overwrite.")
+        return
+
+    content = r'''# model-deploy 集中配置
+# 生成方式: deploy init
+# 编辑此文件定义你的模型部署 profile。
+
+# 全局默认值
+defaults:
+  port: 9070
+  gpu_layers: 99
+  venv: ~/deploy/vllm-prod/.venv
+
+profiles:
+  example-llama:
+    engine: llama-server
+    model: /path/to/model.gguf
+    port: 9070
+    args:
+      n-gpu-layers: 99
+      ctx-size: 262144
+      parallel: 4
+      cont-batching: true
+    yarn:
+      enabled: false
+      ctx-size: 1048576
+      rope-scaling: yarn
+      ext-factor: 4.0
+
+  example-vllm:
+    engine: vllm
+    model: /path/to/model-dir
+    port: 9070
+    served_name: my-model
+    args:
+      gpu-memory-utilization: 0.85
+      max-model-len: 200000
+      kv-cache-dtype: fp8
+'''
+    CONFIG_PATH.write_text(content)
+    print(f"Created {CONFIG_PATH}")
+    print("Edit it to add your model profiles.")
+
+
+# ─── Port detection ───────────────────────────────────────
+
+def port_in_use(port):
+    """Check if a TCP port is in use."""
+    result = subprocess.run(
+        ["ss", "-tlnp", f"sport = :{port}"],
+        capture_output=True, text=True, timeout=5
+    )
+    return port in result.stdout
+
+
+def find_process_on_port(port):
+    """Return (pid, cmdline) for process listening on port, or None."""
+    result = subprocess.run(
+        ["ss", "-tlnp", f"sport = :{port}"],
+        capture_output=True, text=True, timeout=5
+    )
+    for line in result.stdout.splitlines():
+        if "users:(" in line:
+            import re
+            m = re.search(r'pid=(\d+)', line)
+            if m:
+                pid = m.group(1)
+                try:
+                    cmd = Path(f"/proc/{pid}/cmdline").read_text().replace("\x00", " ")
+                except:
+                    cmd = "?"
+                return pid, cmd
+    return None
+
+
+def stop_process_on_port(port, force=False):
+    """Stop process listening on port."""
+    info = find_process_on_port(port)
+    if not info:
+        return False
+    pid, cmd = info
+    print(f"Port {port} in use by PID {pid}: {cmd[:80]}...")
+    if force:
+        os.kill(int(pid), signal.SIGTERM)
+        print(f"Sent SIGTERM to PID {pid}")
+        return True
+    return False
+
+
+# ─── Systemd helpers ───────────────────────────────────────
+
+def service_name(profile_name):
+    return f"model-{profile_name}"
+
+
+def gen_service_file(profile_name, cmd_line, working_dir):
+    """Generate a systemd user service file."""
+    SYSTEMD_DIR.mkdir(parents=True, exist_ok=True)
+    svc_path = SYSTEMD_DIR / f"{service_name(profile_name)}.service"
+    content = f"""[Unit]
+Description=model-deploy: {profile_name}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={cmd_line}
+Restart=on-failure
+RestartSec=10
+WorkingDirectory={working_dir}
+
+[Install]
+WantedBy=default.target
+"""
+    svc_path.write_text(content)
+    return svc_path
+
+
+def systemctl(*args):
+    """Run systemctl --user."""
+    subprocess.run(["systemctl", "--user"] + list(args), capture_output=True)
+
+
+def daemon_reload():
+    systemctl("daemon-reload")
+
+
+def is_active(name):
+    r = subprocess.run(
+        ["systemctl", "--user", "is-active", service_name(name)],
+        capture_output=True, text=True, timeout=10
+    )
+    return r.stdout.strip() == "active"
+
+
+# ─── Engine runners ───────────────────────────────────────
+
+def build_llama_command(profile, cfg, yarn=False):
+    """Build llama-server command list from profile config."""
+    model = cfg["model"]
+    port = cfg.get("port", 9070)
+    args = cfg.get("args", {})
+    yarn_cfg = cfg.get("yarn", {})
+
+    cmd = [
+        shutil.which("llama-server") or str(
+            Path.home() / "3rd/llm_inference/llama.cpp/build_release/bin/llama-server"
+        ),
+        "--model", model,
+        "--host", "0.0.0.0",
+        "--port", str(port),
+    ]
+
+    # Standard args
+    if "n-gpu-layers" in args:
+        cmd += ["--n-gpu-layers", str(args["n-gpu-layers"])]
+    if "ctx-size" in args:
+        cmd += ["--ctx-size", str(args["ctx-size"])]
+    if "parallel" in args:
+        cmd += ["--parallel", str(args["parallel"])]
+    if "batch-size" in args:
+        cmd += ["--batch-size", str(args["batch-size"])]
+    if "ubatch-size" in args:
+        cmd += ["--ubatch-size", str(args["ubatch-size"])]
+    if "cache-type-k" in args:
+        cmd += ["--cache-type-k", args["cache-type-k"]]
+    if "cache-type-v" in args:
+        cmd += ["--cache-type-v", args["cache-type-v"]]
+    if "threads" in args:
+        cmd += ["--threads", str(args["threads"])]
+    else:
+        import multiprocessing
+        cmd += ["--threads", str(multiprocessing.cpu_count())]
+    if args.get("cont-batching"):
+        cmd += ["--cont-batching"]
+
+    # YaRN
+    if yarn and yarn_cfg.get("enabled", True):
+        ctx = yarn_cfg.get("ctx-size", 1048576)
+        cmd += ["--ctx-size", str(ctx)]
+        if "rope-scaling" in yarn_cfg:
+            cmd += ["--rope-scaling", yarn_cfg["rope-scaling"]]
+        if "ext-factor" in yarn_cfg:
+            cmd += ["--yarn-ext-factor", str(yarn_cfg["ext-factor"])]
+        if "attn-factor" in yarn_cfg:
+            cmd += ["--yarn-attn-factor", str(yarn_cfg["attn-factor"])]
+        if "beta-fast" in yarn_cfg:
+            cmd += ["--yarn-beta-fast", str(yarn_cfg["beta-fast"])]
+        if "beta-slow" in yarn_cfg:
+            cmd += ["--yarn-beta-slow", str(yarn_cfg["beta-slow"])]
+        cmd += ["--yarn-orig-ctx", "262144"]
+
+    return cmd
+
+
+def build_vllm_command(profile, cfg, yarn=False):
+    """Build vllm serve command list from profile config."""
+    model = cfg["model"]
+    port = cfg.get("port", 9070)
+    args = cfg.get("args", {})
+    yarn_cfg = cfg.get("yarn", {})
+    served_name = cfg.get("served_name", "default")
+    chat_template = cfg.get("chat_template")
+    venom_path = cfg.get("venv", "~/deploy/vllm-prod/.venv")
+
+    # We return a command that sources the venv first, then runs vllm
+    cmd_parts = []
+    cmd_parts.append(f"source {os.path.expanduser(venv_path)}/bin/activate")
+
+    vllm_args = [
+        "vllm", "serve", model,
+        "--host", "0.0.0.0",
+        "--port", str(port),
+    ]
+
+    if served_name:
+        vllm_args += ["--served-model-name", served_name]
+    if chat_template:
+        vllm_args += ["--chat-template", chat_template]
+    if "tokenizer-mode" in args:
+        vllm_args += ["--tokenizer-mode", args["tokenizer-mode"]]
+    else:
+        vllm_args += ["--tokenizer-mode", "auto"]
+    if "tensor-parallel-size" in args:
+        vllm_args += ["--tensor-parallel-size", str(args["tensor-parallel-size"])]
+    if "gpu-memory-utilization" in args:
+        vllm_args += ["--gpu-memory-utilization", str(args["gpu-memory-utilization"])]
+    if "max-model-len" in args:
+        vllm_args += ["--max-model-len", str(args["max-model-len"])]
+    if "kv-cache-dtype" in args:
+        vllm_args += ["--kv-cache-dtype", args["kv-cache-dtype"]]
+    if "max-num-seqs" in args:
+        vllm_args += ["--max-num-seqs", str(args["max-num-seqs"])]
+    if "max-num-batched-tokens" in args:
+        vllm_args += ["--max-num-batched-tokens", str(args["max-num-batched-tokens"])]
+    if "attention-backend" in args:
+        vllm_args += ["--attention-backend", args["attention-backend"]]
+    if "tool-call-parser" in args:
+        vllm_args += ["--tool-call-parser", args["tool-call-parser"]]
+    if "reasoning-parser" in args:
+        vllm_args += ["--reasoning-parser", args["reasoning-parser"]]
+    if args.get("enable-auto-tool-choice"):
+        vllm_args += ["--enable-auto-tool-choice"]
+    if args.get("enable-chunked-prefill"):
+        vllm_args += ["--enable-chunked-prefill"]
+    if args.get("enable-prefix-caching"):
+        vllm_args += ["--enable-prefix-caching"]
+    if args.get("disable-custom-all-reduce"):
+        vllm_args += ["--disable-custom-all-reduce"]
+    if args.get("async-scheduling"):
+        vllm_args += ["--async-scheduling"]
+    vllm_args += ["--trust-remote-code"]
+
+    # YaRN: override max-model-len and add rope-scaling
+    if yarn and yarn_cfg.get("enabled", True):
+        if "max-model-len" in yarn_cfg:
+            idx = vllm_args.index("--max-model-len")
+            vllm_args[idx + 1] = str(yarn_cfg["max-model-len"])
+        if "rope-scaling" in yarn_cfg:
+            rs = yarn_cfg["rope-scaling"]
+            vllm_args += ["--rope-scaling", json.dumps(rs)]
+
+    cmd_parts.append("export VLLM_USE_PRECOMPILED_FUSED_MOE=1")
+    cmd_parts.append("exec " + " ".join(vllm_args))
+    return ["bash", "-c", "; ".join(cmd_parts)]
+
+
+def build_command(profile_name, profile_cfg, yarn):
+    engine = profile_cfg["engine"]
+    if engine == "llama-server":
+        return build_llama_command(profile_name, profile_cfg, yarn)
+    elif engine == "vllm":
+        return build_vllm_command(profile_name, profile_cfg, yarn)
+    else:
+        print(f"ERROR: unknown engine '{engine}'")
+        sys.exit(1)
+
+
+# ─── Commands ──────────────────────────────────────────────
+
+def cmd_start(profile_name, yarn=False, engine=None, model=None, port=None):
+    defaults, profiles = load_config()
+
+    # Ad-hoc: user specified --engine + --model directly
+    if engine and model:
+        profile_name = profile_name or "adhoc"
+        port = port or defaults.get("port", 9070)
+        profile_cfg = {
+            "engine": engine,
+            "model": model,
+            "port": port,
+            "args": {},
+            "yarn": {"enabled": False},
+        }
+        if engine == "llama-server":
+            profile_cfg["args"] = {
+                "n-gpu-layers": defaults.get("gpu_layers", 99),
+                "ctx-size": 262144,
+                "parallel": 4,
+                "cont-batching": True,
+            }
+    else:
+        if profile_name not in profiles:
+            print(f"ERROR: unknown profile '{profile_name}'")
+            print("Available profiles:")
+            for p in profiles:
+                print(f"  {p}")
+            sys.exit(1)
+        profile_cfg = profiles[profile_name].copy()
+
+    engine_type = profile_cfg["engine"]
+    target_port = profile_cfg.get("port", defaults.get("port", 9070))
+    model_path = profile_cfg["model"]
+
+    # Check model exists
+    if not os.path.exists(os.path.expanduser(model_path)):
+        print(f"ERROR: model not found at {model_path}")
+        sys.exit(1)
+
+    # Check port
+    if port_in_use(target_port):
+        info = find_process_on_port(target_port)
+        if info:
+            pid, cmd = info
+            print(f"WARN: port {target_port} already in use by PID {pid}")
+            print(f"  Process: {cmd[:100]}")
+            ans = input("Stop it and continue? [y/N] ").strip().lower()
+            if ans == "y":
+                stop_process_on_port(target_port, force=True)
+                time.sleep(1)
+            else:
+                print("Aborted.")
+                sys.exit(1)
+
+    # Build and print command
+    cmd = build_command(profile_name, profile_cfg, yarn)
+    mode = "YaRN" if yarn else "standard"
+    print(f"═══ Starting {profile_name} ({mode}) on :{target_port} ═══")
+    print(f"Engine: {engine_type}")
+    print(f"Model:  {model_path}")
+    print(f"Port:   {target_port}")
+    print()
+
+    # Generate service file and start via systemd
+    cmd_str = " ".join(cmd) if isinstance(cmd, list) else cmd
+    svc_path = gen_service_file(profile_name, cmd_str, str(CONFIG_DIR))
+    daemon_reload()
+    systemctl("stop", service_name(profile_name))
+    time.sleep(1)
+    systemctl("start", service_name(profile_name))
+
+    # Wait for ready
+    timeout = 120 if engine_type == "llama-server" else 300
+    print("Waiting for API to be ready...", end=" ", flush=True)
+    start_ts = time.time()
+    while time.time() - start_ts < timeout:
+        try:
+            import urllib.request
+            r = urllib.request.urlopen(f"http://localhost:{target_port}/v1/models", timeout=2)
+            if r.status == 200:
+                elapsed = int(time.time() - start_ts)
+                print(f"Ready in {elapsed}s ✅")
+                break
+        except Exception:
+            pass
+        time.sleep(1)
+    else:
+        print(f"TIMEOUT after {timeout}s ❌")
+        print(f"Check: journalctl --user -u {service_name(profile_name)} -n 50")
+        sys.exit(1)
+
+    print(f"Service: {service_name(profile_name)}")
+    print(f"To stop: deploy stop --profile {profile_name}")
+
+
+def cmd_stop(profile_name=None):
+    defaults, profiles = load_config()
+
+    if profile_name:
+        if profile_name not in profiles:
+            print(f"ERROR: unknown profile '{profile_name}'")
+            sys.exit(1)
+        svc = service_name(profile_name)
+        print(f"Stopping {profile_name}...")
+        systemctl("stop", svc)
+        print("Stopped.")
+    else:
+        # Stop all model-deploy services
+        stopped = False
+        for p in profiles:
+            svc = service_name(p)
+            r = subprocess.run(
+                ["systemctl", "--user", "is-active", svc],
+                capture_output=True, text=True, timeout=10
+            )
+            if r.stdout.strip() == "active":
+                print(f"Stopping {p}...")
+                systemctl("stop", svc)
+                stopped = True
+        if not stopped:
+            print("No active model-deploy services found.")
+        else:
+            print("All stopped.")
+
+
+def cmd_status(profile_name=None):
+    defaults, profiles = load_config()
+
+    if profile_name:
+        if profile_name not in profiles:
+            print(f"ERROR: unknown profile '{profile_name}'")
+            sys.exit(1)
+        profiles_to_check = [profile_name]
+    else:
+        profiles_to_check = list(profiles.keys())
+
+    print("═══ model-deploy status ═══")
+    for p in profiles_to_check:
+        svc = service_name(p)
+        r = subprocess.run(
+            ["systemctl", "--user", "is-active", svc],
+            capture_output=True, text=True, timeout=10
+        )
+        state = r.stdout.strip()
+        if state == "active":
+            cfg = profiles[p]
+            port = cfg.get("port", defaults.get("port", 9070))
+            engine = cfg["engine"]
+            model = Path(cfg["model"]).name
+            print(f"  ✅ {p:20s}  {state:8s}  {engine:12s}  :{port}  {model}")
+        else:
+            print(f"  ❌ {p:20s}  {state:8s}")
+
+    # GPU summary
+    try:
+        r = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,utilization.gpu",
+             "--format=csv", "-i", "0"],
+            capture_output=True, text=True, timeout=10
+        )
+        lines = r.stdout.strip().split("\n")
+        if len(lines) >= 2:
+            print(f"\nGPU: {lines[1]}")
+    except Exception:
+        pass
+
+
+def cmd_list():
+    defaults, profiles = load_config()
+    print("═══ Available profiles ═══")
+    for name, cfg in profiles.items():
+        engine = cfg["engine"]
+        model = Path(cfg["model"]).name
+        port = cfg.get("port", defaults.get("port", 9070))
+        yarn = "Y" if cfg.get("yarn", {}).get("enabled", False) else "N"
+        print(f"  {name:20s}  {engine:12s}  :{port}  YaRN={yarn}  {model}")
+
+
+def cmd_init():
+    generate_default_config()
+
+
+# ─── Main ──────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="model-deploy — Unified LLM deployment CLI",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  deploy start --profile qwen35b
+  deploy start --profile qwen35b --yarn
+  deploy start --profile vllm-prod --yarn
+  deploy start --engine llama-server --model /path/to/model.gguf --port 9070
+  deploy start --engine vllm --model /path/to/model --port 9071
+  deploy stop --profile qwen35b
+  deploy status
+  deploy list
+  deploy init
+"""
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # start
+    p_start = sub.add_parser("start", help="Start a model deployment")
+    p_start.add_argument("--profile", "-p", default=None, help="Profile name")
+    p_start.add_argument("--yarn", action="store_true", help="Enable YaRN context extension")
+    p_start.add_argument("--engine", choices=["llama-server", "vllm"], help="Inference engine (ad-hoc)")
+    p_start.add_argument("--model", help="Model path (ad-hoc)")
+    p_start.add_argument("--port", type=int, help="Port (ad-hoc)")
+
+    # stop
+    p_stop = sub.add_parser("stop", help="Stop a deployment")
+    p_stop.add_argument("--profile", "-p", default=None, help="Profile to stop (omit = stop all)")
+
+    # status
+    p_status = sub.add_parser("status", help="Show deployment status")
+    p_status.add_argument("--profile", "-p", default=None, help="Profile to check")
+
+    # list
+    sub.add_parser("list", help="List all configured profiles")
+
+    # init
+    sub.add_parser("init", help="Generate default config.yaml")
+
+    args = parser.parse_args()
+
+    if args.command == "start":
+        if args.profile:
+            cmd_start(args.profile, yarn=args.yarn)
+        elif args.engine and args.model:
+            cmd_start("adhoc", yarn=args.yarn, engine=args.engine, model=args.model, port=args.port)
+        else:
+            print("ERROR: specify --profile or --engine + --model")
+            sys.exit(1)
+    elif args.command == "stop":
+        cmd_stop(args.profile)
+    elif args.command == "status":
+        cmd_status(args.profile)
+    elif args.command == "list":
+        cmd_list()
+    elif args.command == "init":
+        cmd_init()
+
+
+if __name__ == "__main__":
+    main()

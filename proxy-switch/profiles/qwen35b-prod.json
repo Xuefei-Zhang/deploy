@@ -1,0 +1,16 @@
+{
+  "name": "llama.cpp + Qwen3.6-35B-A3B-GGUF",
+  "engine": "llama-server",
+  "model": "Qwen3.6-35B-A3B-GGUF",
+  "model_path": "/home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+  "port": 9070,
+  "proxy_port": null,
+  "proxy_type": null,
+  "proxy_tool": null,
+  "proxy_tool_path": null,
+  "litellm_config": null,
+  "cc_switch_script": null,
+  "health_endpoint": "/v1/models",
+  "metrics_prefix": null,
+  "description": "llama.cpp (C++ GGUF inference), no proxy layer (direct connection)"
+}

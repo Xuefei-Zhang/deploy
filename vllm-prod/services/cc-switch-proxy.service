@@ -1,0 +1,14 @@
+[Unit]
+Description=cc-switch Proxy for vLLM (Claude Code -> Local vLLM)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /home/xuefeiz2/deploy/vllm-prod/cc-switch-proxy.py --port 15721 --upstream http://localhost:9070
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target

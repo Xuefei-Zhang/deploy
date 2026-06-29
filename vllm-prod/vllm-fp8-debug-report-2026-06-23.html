@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM FP8 部署故障诊断报告 — 2026-06-23</title>
+<style>
+  :root {
+    --bg: #f8f9fa;
+    --card: #ffffff;
+    --text: #1a1a2e;
+    --text-muted: #6c757d;
+    --accent: #4361ee;
+    --accent-light: #eef1ff;
+    --success: #2ec4b6;
+    --success-bg: #e6faf8;
+    --danger: #e71d36;
+    --danger-bg: #fde8eb;
+    --warning: #ff9f1c;
+    --warning-bg: #fff3e0;
+    --border: #dee2e6;
+    --code-bg: #f4f6f8;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 2rem 1rem;
+  }
+  .container { max-width: 900px; margin: 0 auto; }
+  h1 {
+    font-size: 1.8rem;
+    font-weight: 700;
+    margin-bottom: 0.25rem;
+    color: var(--accent);
+  }
+  .subtitle {
+    color: var(--text-muted);
+    font-size: 0.95rem;
+    margin-bottom: 2rem;
+    border-bottom: 2px solid var(--border);
+    padding-bottom: 1rem;
+  }
+  .summary-banner {
+    background: linear-gradient(135deg, #4361ee 0%, #3a0ca3 100%);
+    color: white;
+    border-radius: 12px;
+    padding: 1.5rem 2rem;
+    margin-bottom: 2rem;
+  }
+  .summary-banner h2 { font-size: 1.2rem; margin-bottom: 0.5rem; }
+  .summary-banner p { opacity: 0.9; font-size: 0.95rem; line-height: 1.6; }
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 1rem;
+    margin-bottom: 1.5rem;
+  }
+  @media (max-width: 640px) { .grid-2 { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1.25rem 1.5rem;
+    margin-bottom: 1.5rem;
+  }
+  .card h3 {
+    font-size: 1rem;
+    font-weight: 600;
+    margin-bottom: 0.75rem;
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .card h3 .icon { font-size: 1.2rem; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 0.5rem 0.75rem;
+    border-bottom: 1px solid var(--border);
+  }
+  th { font-weight: 600; color: var(--text-muted); width: 35%; }
+  td { font-variant-numeric: tabular-nums; }
+  .tag {
+    display: inline-block;
+    padding: 0.15rem 0.5rem;
+    border-radius: 4px;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .tag-success { background: var(--success-bg); color: #1a936f; }
+  .tag-danger { background: var(--danger-bg); color: var(--danger); }
+  .tag-warning { background: var(--warning-bg); color: #c77d00; }
+  pre, code {
+    font-family: "JetBrains Mono", "Fira Code", "Cascadia Code", monospace;
+    font-size: 0.85rem;
+  }
+  pre {
+    background: var(--code-bg);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem;
+    overflow-x: auto;
+    line-height: 1.5;
+    margin: 0.5rem 0;
+  }
+  .timeline {
+    position: relative;
+    padding-left: 2rem;
+    margin: 1rem 0;
+  }
+  .timeline::before {
+    content: '';
+    position: absolute;
+    left: 0.5rem;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: var(--border);
+  }
+  .timeline-item {
+    position: relative;
+    margin-bottom: 1rem;
+    padding-left: 0.5rem;
+  }
+  .timeline-item::before {
+    content: '';
+    position: absolute;
+    left: -1.75rem;
+    top: 0.5rem;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .timeline-item.danger::before { background: var(--danger); }
+  .timeline-item.success::before { background: var(--success); }
+  .timeline-item.time { color: var(--text-muted); font-size: 0.85rem; }
+  .timeline-item.desc { font-size: 0.95rem; }
+  .error-chain {
+    background: var(--danger-bg);
+    border-left: 3px solid var(--danger);
+    border-radius: 6px;
+    padding: 0.75rem 1rem;
+    margin: 0.75rem 0;
+    font-size: 0.9rem;
+    font-family: monospace;
+    line-height: 1.6;
+  }
+  .error-chain .arrow { color: var(--danger); font-weight: bold; }
+  .error-chain .ok { color: var(--success); }
+  .error-chain .fail { color: var(--danger); }
+  .note {
+    background: var(--accent-light);
+    border-left: 3px solid var(--accent);
+    border-radius: 6px;
+    padding: 0.75rem 1rem;
+    margin: 0.75rem 0;
+    font-size: 0.9rem;
+  }
+  .footer {
+    text-align: center;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+    margin-top: 3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+  .glossary-term {
+    font-weight: 600;
+    color: var(--accent);
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>🔍 vLLM FP8 部署故障诊断报告</h1>
+<div class="subtitle">Qwen3.6-27B-FP8 引擎初始化失败 · 2026 年 6 月 23 日</div>
+
+<div class="summary-banner">
+  <h2>✅ 故障已解决</h2>
+  <p><strong>根因：</strong>FlashInfer JIT 编译缓存 (<code>~/.cache/flashinfer/</code>) 中的 <code>build.ninja</code> 损坏，导致重新编译时 include 路径指向不存在的 <code>~/3rd/vllm/.venv/</code> 目录。<br>
+  <strong>修复：</strong>清除 JIT 缓存后重新启动，FlashInfer 使用 deploy venv 的正确路径重新编译成功。<br>
+  <strong>总启动时间：</strong>124 秒 &nbsp;·&nbsp; <strong>当前 GPU 占用：</strong>71.7 GB / 95.6 GB</p>
+</div>
+
+<!-- 系统环境 -->
+<div class="card">
+  <h3><span class="icon">🖥️</span> 系统环境</h3>
+  <table>
+    <tr><th>组件</th><th>版本 / 状态</th></tr>
+    <tr><td>GPU</td><td>NVIDIA RTX PRO 6000 Blackwell (95.6 GB)</td></tr>
+    <tr><td>CUDA Driver</td><td>595.71.05</td></tr>
+    <tr><td>CUDA Toolkit</td><td>13.2</td></tr>
+    <tr><td>vLLM</td><td>0.21.0 (pip 安装)</td></tr>
+    <tr><td>Torch</td><td>2.11.0+cu130</td></tr>
+    <tr><td>FlashInfer</td><td>0.6.8.post1（纯源码，无预编译 .so）</td></tr>
+    <tr><td>flash-attn</td><td><span class="tag tag-danger">未安装</span>（start.sh 有保护校验）</td></tr>
+    <tr><td>模型</td><td>Qwen3.6-27B-FP8（文件完整）</td></tr>
+    <tr><td>磁盘空间</td><td>354 GB 剩余</td></tr>
+    <tr><td>deploy venv</td><td><code>~/deploy/vllm-prod/.venv/</code></td></tr>
+  </table>
+</div>
+
+<!-- 故障时间线 -->
+<div class="card">
+  <h3><span class="icon">⏱️</span> 完整时间线</h3>
+  <div class="timeline">
+    <div class="timeline-item success">
+      <div class="time">一两个月前</div>
+      <div class="desc">完成初始部署，FlashInfer JIT 缓存成功建立于 <code>~/.cache/flashinfer/</code></div>
+    </div>
+    <div class="timeline-item">
+      <div class="time">昨天</div>
+      <div class="desc">整理了 <code>~/3rd/</code> 下的项目，将 <code>~/3rd/vllm/</code> 移至 <code>~/3rd/llm_inference/vllm/</code><br>
+      <span style="color:var(--text-muted);font-size:0.85rem;">→ JIT 缓存中的 <code>build.ninja</code> 被意外损坏（mv 操作对锁/缓存文件的影响）</span></div>
+    </div>
+    <div class="timeline-item danger">
+      <div class="time">凌晨 ~3:00</div>
+      <div class="desc">计划任务自动关机，系统正常</div>
+    </div>
+    <div class="timeline-item danger">
+      <div class="time">早上 ~9:00-10:00</div>
+      <div class="desc"><strong>冷启动系统 → 首次触发故障</strong><br>
+      FlashInfer 发现 build.ninja 损坏 → 尝试重新编译 → include 路径指向已失效的旧路径 → Engine init 失败</div>
+    </div>
+    <div class="timeline-item danger">
+      <div class="time">12:21 PM</div>
+      <div class="desc">手动重启，故障仍然存在</div>
+    </div>
+    <div class="timeline-item success">
+      <div class="time">修复时间</div>
+      <div class="desc"><strong>清除 JIT 缓存 → 重新启动 → 124 秒后完全恢复</strong></div>
+    </div>
+  </div>
+</div>
+
+<!-- 错误链路 -->
+<div class="card">
+  <h3><span class="icon">🔗</span> 完整错误链路 (Error Chain)</h3>
+  <div class="error-chain">
+    <span class="ok">vllm_fp8 start</span><br>
+    <span class="arrow">→</span> systemctl --user start vllm-fp8<br>
+    <span class="arrow">→</span> /bin/bash ~/deploy/vllm-prod/start.sh<br>
+    <span class="arrow">→</span> source .venv/bin/activate<br>
+    <span class="arrow">→</span> vllm serve ... (Python PID 9025)<br>
+    <span class="arrow">→</span> EngineCore._initialize_kv_caches()<br>
+    <span class="arrow">→</span> GPUWorker.determine_available_memory()<br>
+    <span class="arrow">→</span> model_runner._warmup_and_capture()<br>
+    <span class="arrow">→</span> flashinfer/jit/cpp_ext.py → run_ninja()<br>
+    <span class="fail">→ ❌ fatal error: flashinfer/attention/prefill.cuh: No such file or directory</span><br>
+    <span class="fail">→ ❌ RuntimeError: Ninja build failed</span><br>
+    <span class="fail">→ ❌ RuntimeError: Engine core initialization failed</span><br>
+    <span class="fail">→ ❌ 进程退出 → systemd FAILURE</span>
+  </div>
+
+  <h3 style="margin-top:1rem;">📄 nvcc -isystem 路径（问题来源）</h3>
+  <p style="font-size:0.9rem;color:var(--text-muted);margin-bottom:0.5rem;">编译命令中 include 路径指向了已移动的旧 venv：</p>
+  <pre>-isystem /home/xuefeiz2/3rd/vllm/.venv/lib/python3.12/site-packages/tvm_ffi/include
+-isystem /home/xuefeiz2/3rd/vllm/.venv/lib/python3.12/site-packages/flashinfer/data/include
+-isystem /home/xuefeiz2/3rd/vllm/.venv/lib/python3.12/site-packages/flashinfer/data/cutlass/include
+-isystem /home/xuefeiz2/3rd/vllm/.venv/lib/python3.12/site-packages/flashinfer/data/spdlog/include</pre>
+  <div class="note">
+    <strong>🌲 注意：</strong><code>~/3rd/vllm/.venv/</code> 目录本身仍然存在，但 JIT 缓存的 <code>build.ninja</code> 已损坏（为空），导致 FlashInfer 无法验证缓存有效性，触发重新编译，而重新编译时路径解析异常。
+  </div>
+</div>
+
+<!-- 根因分析 -->
+<div class="grid-2">
+  <div class="card">
+    <h3><span class="icon">🎯</span> 根因</h3>
+    <p style="font-size:0.9rem;margin-bottom:0.75rem;">FlashInfer JIT 编译缓存的 <code>build.ninja</code> 文件损坏。</p>
+    <table>
+      <tr><th>缓存位置</th><td><code>~/.cache/flashinfer/0.6.8.post1/</code></td></tr>
+      <tr><th>build.ninja</th><td><span class="tag tag-danger">损坏（为空）</span></td></tr>
+      <tr><th>已编译 .so 文件</th><td><span class="tag tag-success">仍然存在</span></td></tr>
+      <tr><th>JIT 日志</th><td>为空</td></tr>
+      <tr><th>触发条件</th><td>系统冷启动后 warmup 触发</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3><span class="icon">💡</span> 直接诱因</h3>
+    <p style="font-size:0.9rem;margin-bottom:0.75rem;">将 <code>~/3rd/vllm/</code> 移动到 <code>~/3rd/llm_inference/vllm/</code> 时，可能因文件锁、写入顺序等原因损坏了 JIT 缓存中的构建元数据。</p>
+    <table>
+      <tr><th>旧路径</th><td><code>~/3rd/vllm/.venv/</code>（仍存在）</td></tr>
+      <tr><th>新路径</th><td><code>~/3rd/llm_inference/vllm/.venv/</code></td></tr>
+      <tr><th>deploy venv</th><td><code>~/deploy/vllm-prod/.venv/</code>（独立，不受影响）</td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- 关键概念澄清 -->
+<div class="card">
+  <h3><span class="icon">📚</span> 关键概念澄清</h3>
+  <table>
+    <tr>
+      <th style="width:20%;">flash-attn</th>
+      <td>
+        Dao 团队的原版 FlashAttention 库。安装时需编译整个 C++ 工程，<strong>会 OOM 导致本机崩溃</strong>。<br>
+        <span class="tag tag-danger">本机未安装</span> &nbsp; <code>start.sh</code> 中有专门阻断逻辑。
+      </td>
+    </tr>
+    <tr>
+      <th>flashinfer</th>
+      <td>
+        独立的 Attention Kernel JIT 编译库。vLLM 0.21.0 v1 默认使用。<strong>无预编译 .so</strong>，运行时逐个编译小 CUDA kernel（每个几秒）。<br>
+        <span class="tag tag-warning">本机已安装 0.6.8.post1</span> &nbsp; 清除缓存后重编译安全，不会 OOM。
+      </td>
+    </tr>
+    <tr>
+      <th><code>VLLM_ATTENTION_BACKEND=TORCH_SDPA</code></th>
+      <td>
+        在 vLLM 0.21.0 中<strong>不生效</strong>。此 env var 未被识别——vLLM v1 仅支持 <code>FLASHINFER</code>、<code>TRITON_ATTN</code> 等后端。<br>
+        <code>TORCH_SDPA</code> 仅定义为空字符串，注释："only used for ViT"。<br>
+        <span class="tag tag-warning">建议移除 systemd service 中此环境变量</span>
+      </td>
+    </tr>
+  </table>
+</div>
+
+<!-- 验证结果 -->
+<div class="card">
+  <h3><span class="icon">✅</span> 修复验证结果</h3>
+  <table>
+    <tr><th>验证项</th><th>状态</th><th>数据</th></tr>
+    <tr>
+      <td>GPU 显存占用</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>71,718 MiB / 97,887 MiB（约 70 GB）</td>
+    </tr>
+    <tr>
+      <td>vLLM API (:9070)</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>返回 <code>Qwen3.6-27B-FP8</code> 模型</td>
+    </tr>
+    <tr>
+      <td>cc-switch Proxy (:15721)</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>全部 model alias 正常映射</td>
+    </tr>
+    <tr>
+      <td>FlashInfer Backend</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td><code>Using FLASHINFER attention backend</code></td>
+    </tr>
+    <tr>
+      <td>torch.compile 缓存</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>5.79 s 加载已编译图</td>
+    </tr>
+    <tr>
+      <td>Warmup</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>6.91 s</td>
+    </tr>
+    <tr>
+      <td>总启动时间</td>
+      <td><span class="tag tag-success">通过</span></td>
+      <td>124 秒</td>
+    </tr>
+  </table>
+</div>
+
+<!-- 修复操作记录 -->
+<div class="card">
+  <h3><span class="icon">🔧</span> 执行的修复操作</h3>
+  <pre style="margin-bottom:0.5rem;"># 1. 停止僵尸进程
+pkill -9 -f 'vllm serve.*Qwen'
+pkill -9 -f 'cc-switch-proxy'
+pkill -9 -f 'watchdog.sh'
+pkill -9 -f 'vllm-metrics-scraper'
+systemctl --user reset-failed vllm-fp8
+
+# 2. 清除损坏的 JIT 缓存
+rm -rf ~/.cache/flashinfer/
+
+# 3. 重启 vLLM
+vllm_fp8 start
+# → 124 秒后就绪，GPU 占用 71.7 GB</pre>
+  <div class="note">
+    <strong>💡 未来类似问题的快速排查：</strong>如果 vLLM 启动后立即退出、GPU 显存几乎为 0、journalctl 中出现 <code>Ninja build failed</code> 或 <code>flashinfer/.../prefill.cuh</code> 错误，直接清除 <code>~/.cache/flashinfer/</code> 后重启即可。
+  </div>
+</div>
+
+<!-- 当前进程状态 -->
+<div class="card">
+  <h3><span class="icon">📊</span> 当前运行状态</h3>
+  <table>
+    <tr><th>进程</th><th>PID</th><th>状态</th></tr>
+    <tr><td>vLLM serve</td><td>30237</td><td><span class="tag tag-success">运行中</span></td></tr>
+    <tr><td>cc-switch-proxy</td><td>31976</td><td><span class="tag tag-success">运行中</span></td></tr>
+    <tr><td>watchdog</td><td>31984</td><td><span class="tag tag-success">运行中</span></td></tr>
+    <tr><td>vllm-metrics-scraper</td><td>—</td><td><span class="tag tag-success">运行中</span></td></tr>
+    <tr><td>systemd vllm-fp8</td><td>—</td><td><span class="tag tag-success">active (running)</span></td></tr>
+  </table>
+</div>
+
+<div class="footer">
+  生成于 2026-06-23 &nbsp;·&nbsp; Buffy (DeepSeek V4 Flash) &nbsp;·&nbsp; vLLM-prod
+</div>
+
+</div>
+</body>
+</html>

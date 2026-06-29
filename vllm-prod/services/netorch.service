@@ -1,0 +1,14 @@
+[Unit]
+Description=Network Orchestrator Daemon
+After=clash-verge-mihomo.service
+
+[Service]
+Type=simple
+ExecStart=/home/xuefeiz2/projects/netorch/bin/netorch
+Restart=always
+RestartSec=10
+Environment=HOME=/home/xuefeiz2
+Environment=PATH=/home/xuefeiz2/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,19 @@
+[Unit]
+Description=System Guardian Daemon (GPU/VLLM/System Health Monitor)
+After=network.target nvidia-persistenced.service kdump-tools.service
+
+[Service]
+Type=simple
+User=xuefeiz2
+Group=xuefeiz2
+Environment=HOME=/home/xuefeiz2
+WorkingDirectory=/home/xuefeiz2/guardian
+ExecStart=/usr/bin/python3 /home/xuefeiz2/guardian/guardian.py
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=sysguard
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,526 @@
+#!/usr/bin/env bash
+set -eu
+
+# ─── State files ──────────────────────────────────────────────
+
+CRASH_WATCHER_PID_FILE="$HOME/vllm-logs/crash_watcher.pid"
+CRASH_STATE_FILE="$HOME/vllm-logs/vllm_crash.state"
+SCRAPER_PID_FILE="$HOME/vllm-logs/scraper.pid"
+
+# ─── Helpers ──────────────────────────────────────────────────
+
+ensure_scraper() {
+    if [ -f "$SCRAPER_PID_FILE" ]; then
+        local old
+        old=$(cat "$SCRAPER_PID_FILE")
+        if kill -0 "$old" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    nohup vllm-metrics-scraper > /dev/null 2>&1 &
+    sleep 1
+    if [ -f "$SCRAPER_PID_FILE" ]; then
+        echo "[SCRAPER]  started (PID $(cat "$SCRAPER_PID_FILE"))"
+    else
+        echo "[SCRAPER]  failed to start"
+    fi
+}
+
+ensure_crash_watcher() {
+    if [ -f "$CRASH_WATCHER_PID_FILE" ]; then
+        local old
+        old=$(cat "$CRASH_WATCHER_PID_FILE")
+        if kill -0 "$old" 2>/dev/null; then
+            return 0
+        fi
+    fi
+    nohup vllm-crash-watcher > /dev/null 2>&1 &
+    sleep 0.5
+    if [ -f "$CRASH_WATCHER_PID_FILE" ]; then
+        echo "[WATCHER] started (PID $(cat "$CRASH_WATCHER_PID_FILE"))"
+    else
+        echo "[WATCHER] failed to start"
+    fi
+}
+
+stop_scraper() {
+    if [ -f "$SCRAPER_PID_FILE" ]; then
+        local pid
+        pid=$(cat "$SCRAPER_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null && echo "[SCRAPER]  stopped" || true
+        fi
+        rm -f "$SCRAPER_PID_FILE"
+    fi
+}
+
+stop_crash_watcher() {
+    if [ -f "$CRASH_WATCHER_PID_FILE" ]; then
+        local pid
+        pid=$(cat "$CRASH_WATCHER_PID_FILE")
+        if kill -0 "$pid" 2>/dev/null; then
+            kill "$pid" 2>/dev/null && echo "[WATCHER] stopped" || true
+        fi
+        rm -f "$CRASH_WATCHER_PID_FILE"
+    fi
+}
+
+# ─── Commands ─────────────────────────────────────────────────
+
+start() {
+    local MODEL_PATH="models/Qwen3.6-27B-FP8"
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        echo "Already running (PID $(pgrep -f "vllm serve.*$MODEL_PATH"))"
+        exit 0
+    fi
+
+    echo "Starting Qwen3.6-27B-FP8 on :9070 (via systemd)..."
+    systemctl --user start vllm-fp8
+
+    echo "[TRACE]   logging session start..."
+    vllm-trace-helper start $$ $$
+
+    ensure_scraper
+
+    # ─── cc-switch proxy + watchdog ──
+    WAIT_START=$(date +%s)
+    TIMEOUT=180
+    echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
+    while true; do
+      WAIT_ELAPSED=$(( $(date +%s) - WAIT_START ))
+      if [ "$WAIT_ELAPSED" -ge "$TIMEOUT" ]; then
+        echo "[vLLM]    TIMEOUT after ${TIMEOUT}s — vLLM failed to start."
+        echo "[vLLM]    Check: systemctl --user status vllm-fp8"
+        echo "[vLLM]    Check: journalctl --user -u vllm-fp8 -n 50"
+        exit 1
+      fi
+      if curl -sf http://localhost:9070/v1/models >/dev/null 2>&1; then
+        echo "[vLLM]    ready in ${WAIT_ELAPSED}s"
+        break
+      fi
+      sleep 1
+    done
+
+    pkill -f "cc-switch-proxy.py" 2>/dev/null || true
+    sleep 0.5
+    nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
+      --port 15721 --upstream http://localhost:9070 \
+      >> /tmp/cc-switch-proxy.log 2>&1 &
+    echo "[PROXY]   started (PID $!, port 15721 -> vLLM:9070)"
+
+    pkill -f "watchdog.sh" 2>/dev/null || true
+    sleep 0.5
+    nohup ~/deploy/vllm-prod/watchdog.sh >> /tmp/watchdog.log 2>&1 &
+    echo "[WATCHDOG] started (PID $!)"
+}
+
+stop() {
+    local MODEL_PATH="models/Qwen3.6-27B-FP8"
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        VLLM_PID=$(pgrep -f "vllm serve.*$MODEL_PATH")
+        echo "Stopping vllm (PID $VLLM_PID)..."
+
+        systemctl --user stop vllm-fp8
+
+        # Stop helpers
+        stop_scraper
+        stop_crash_watcher
+
+        # Stop cc-switch proxy + watchdog
+        pkill -f "cc-switch-proxy.py" 2>/dev/null && echo "[PROXY]   stopped" || true
+        pkill -f "watchdog.sh" 2>/dev/null && echo "[WATCHDOG] stopped" || true
+
+        # Trace the stop
+        sleep 1
+        echo "[TRACE]   logging session stop..."
+        vllm-trace-helper stop "manual_stop" "$VLLM_PID"
+    else
+        # vLLM not running — clean up helpers anyway
+        stop_scraper
+        stop_crash_watcher
+        pkill -f "cc-switch-proxy.py" 2>/dev/null || true
+        pkill -f "watchdog.sh" 2>/dev/null || true
+        echo "vLLM not running (helpers stopped)"
+    fi
+}
+
+status() {
+    echo "═══════════════════════════════════════════════════"
+    echo "  vLLM FP8 Status — $(date '+%H:%M:%S %Z')"
+    echo "═══════════════════════════════════════════════════"
+
+    # systemd service
+    echo ""
+    local sd_state
+    sd_state=$(systemctl --user is-active vllm-fp8 2>/dev/null || echo "inactive")
+    echo "  systemd   : $sd_state (auto-start: enabled)"
+
+    # vLLM process
+    local MODEL_PATH="models/Qwen3.6-27B-FP8"
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        local vpid
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH")
+        echo "  vLLM      : running (PID $vpid)"
+    else
+        echo "  vLLM      : stopped"
+    fi
+
+    # Scraper
+    echo -n "  Scraper   : "
+    if [ -f "$SCRAPER_PID_FILE" ]; then
+        local spid
+        spid=$(cat "$SCRAPER_PID_FILE")
+        if kill -0 "$spid" 2>/dev/null; then
+            echo "running (PID $spid)"
+        else
+            echo "dead (stale PID $spid)"
+        fi
+    else
+        echo "not started"
+    fi
+
+    # Crash watcher → now handled by systemd
+    echo "  Restart   : systemd (on-failure, 10s delay)"
+
+    # GPU
+    echo ""
+    echo "── GPU ────────────────────────────────────────────"
+    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
+
+    # Live metrics
+    echo ""
+    echo "── Live Metrics ───────────────────────────────────"
+    if LIVE=$(curl -sf --max-time 3 http://localhost:9070/metrics 2>/dev/null); then
+        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+        echo "  KV Cache    : ${KV:-N/A}"
+        echo "  Running     : ${RR:-N/A}"
+        echo "  Waiting     : ${RW:-N/A}"
+    else
+        echo "  ⚠ metrics endpoint unreachable"
+    fi
+
+    # Proxy + Watchdog
+    echo ""
+    echo "── Claude Code Proxy ──────────────────────────────"
+    echo -n "  Proxy     : "
+    if pgrep -f "cc-switch-proxy.py" >/dev/null 2>&1; then
+        echo "running (PID $(pgrep -f cc-switch-proxy.py))"
+    else
+        echo "stopped"
+    fi
+    echo -n "  Watchdog  : "
+    if pgrep -f "watchdog.sh" >/dev/null 2>&1; then
+        echo "running (PID $(pgrep -f watchdog.sh))"
+    else
+        echo "stopped"
+    fi
+
+    echo ""
+    echo "═══════════════════════════════════════════════════"
+}
+
+report() {
+    TODAY=$(date +%Y-%m-%d)
+
+    echo "═══════════════════════════════════════════════════"
+    echo "  vLLM FP8 Quick Report — $TODAY $(date +%H:%M)"
+    echo "═══════════════════════════════════════════════════"
+
+    echo ""
+    echo "── GPU Status ─────────────────────────────────────"
+    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null
+
+    echo ""
+    echo "── Live vLLM Metrics ──────────────────────────────"
+    if LIVE=$(curl -sf http://localhost:9070/metrics 2>/dev/null); then
+        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+        echo "  KV Cache usage    : ${KV:-N/A}"
+        echo "  Requests running  : ${RR:-N/A}"
+        echo "  Requests waiting  : ${RW:-N/A}"
+    else
+        echo "  ⚠ vLLM metrics endpoint not available"
+    fi
+
+    LOG_FILE="$HOME/vllm-logs/metrics-$TODAY.log"
+    echo ""
+    echo "── Today's Log Summary ────────────────────────────"
+    if [ -f "$LOG_FILE" ]; then
+        TOTAL_LINES=$(wc -l < "$LOG_FILE")
+        echo "  Total samples     : $TOTAL_LINES (every 15s)"
+        echo "  Coverage          : $(( TOTAL_LINES / 480 )) hours ~ $(( TOTAL_LINES * 15 / 60 )) minutes"
+
+        # Token stats (cumulative from vLLM)
+        FIRST_LINE=$(head -1 "$LOG_FILE")
+        LAST_LINE=$(tail -1 "$LOG_FILE")
+        FIRST_PROMPT=$(echo "$FIRST_LINE" | cut -d',' -f6)
+        LAST_PROMPT=$(echo "$LAST_LINE" | cut -d',' -f6)
+        FIRST_GEN=$(echo "$FIRST_LINE" | cut -d',' -f7)
+        LAST_GEN=$(echo "$LAST_LINE" | cut -d',' -f7)
+        FIRST_CACHE=$(echo "$FIRST_LINE" | cut -d',' -f21)
+        LAST_CACHE=$(echo "$LAST_LINE" | cut -d',' -f21)
+
+        TOTAL_PROMPT=$(awk "BEGIN{printf \"%.0f\", $LAST_PROMPT - $FIRST_PROMPT}" 2>/dev/null || echo "0")
+        TOTAL_GEN=$(awk "BEGIN{printf \"%.0f\", $LAST_GEN - $FIRST_GEN}" 2>/dev/null || echo "0")
+        TOTAL_CACHE=$(awk "BEGIN{printf \"%.0f\", $LAST_CACHE - $FIRST_CACHE}" 2>/dev/null || echo "0")
+        TOTAL_COST=$(awk "BEGIN{
+            prompt=$TOTAL_PROMPT; gen=$TOTAL_GEN; cache=$TOTAL_CACHE;
+            printf \"%.2f\", (prompt-cache)*0.10/1000000 + gen*0.40/1000000 + cache*0.01/1000000
+        }" 2>/dev/null || echo "0")
+        echo "  Input tokens      : $TOTAL_PROMPT"
+        echo "  Output tokens     : $TOTAL_GEN"
+        echo "  Cache hits        : $TOTAL_CACHE"
+        echo "  Est. cost (¥)     : ¥$TOTAL_COST (DS V4 flash)"
+
+        RECENT=$(tail -480 "$LOG_FILE")
+        RECENT_LINES=$(echo "$RECENT" | wc -l)
+
+        if [ "$RECENT_LINES" -gt 1 ]; then
+            KV_PEAK=$(echo "$RECENT" | cut -d',' -f3 | sort -rn | head -1)
+            echo "  KV Cache peak     : ${KV_PEAK:-N/A}"
+
+            RUN_PEAK=$(echo "$RECENT" | cut -d',' -f4 | sort -rn | head -1)
+            echo "  Running peak      : ${RUN_PEAK:-N/A}"
+
+            WAIT_PEAK=$(echo "$RECENT" | cut -d',' -f5 | sort -rn | head -1)
+            echo "  Waiting peak      : ${WAIT_PEAK:-0}"
+
+            GPU_PEAK=$(echo "$RECENT" | cut -d',' -f24 | sort -rn | head -1)
+            echo "  GPU Util peak     : ${GPU_PEAK:-N/A}%"
+
+            RECENT_FIRST_GT=$(echo "$RECENT" | head -1 | cut -d',' -f7)
+            RECENT_LAST_GT=$(echo "$RECENT" | tail -1 | cut -d',' -f7)
+            DURATION_S=$(( RECENT_LINES * 15 ))
+            if [ "$RECENT_LINES" -gt 1 ] && [ -n "$RECENT_FIRST_GT" ] && [ -n "$RECENT_LAST_GT" ]; then
+                GEN_TP=$(awk "BEGIN{printf \"%.1f\", ($RECENT_LAST_GT - $RECENT_FIRST_GT) / $DURATION_S}" 2>/dev/null || echo "N/A")
+                echo "  Gen throughput    : ${GEN_TP} tok/s"
+            fi
+
+            RECENT_PROMPT_F=$(echo "$RECENT" | head -1 | cut -d',' -f6)
+            RECENT_PROMPT_L=$(echo "$RECENT" | tail -1 | cut -d',' -f6)
+            RECENT_CACHE_F=$(echo "$RECENT" | head -1 | cut -d',' -f21)
+            RECENT_CACHE_L=$(echo "$RECENT" | tail -1 | cut -d',' -f21)
+            HOURLY_PROMPT=$(awk "BEGIN{printf \"%.0f\", $RECENT_PROMPT_L - $RECENT_PROMPT_F}" 2>/dev/null || echo "0")
+            HOURLY_GEN=$(awk "BEGIN{printf \"%.0f\", $RECENT_LAST_GT - $RECENT_FIRST_GT}" 2>/dev/null || echo "0")
+            HOURLY_CACHE=$(awk "BEGIN{printf \"%.0f\", $RECENT_CACHE_L - $RECENT_CACHE_F}" 2>/dev/null || echo "0")
+            HOURLY_COST=$(awk "BEGIN{
+                p=$HOURLY_PROMPT; g=$HOURLY_GEN; c=$HOURLY_CACHE;
+                printf \"%.2f\", (p-c)*0.10/1000000 + g*0.40/1000000 + c*0.01/1000000
+            }" 2>/dev/null || echo "0")
+            if [ "$RECENT_LINES" -ge 120 ]; then
+                echo "  ────────────────────────"
+                echo "  Last hour (peak):"
+                echo "    Input      : $HOURLY_PROMPT"
+                echo "    Output     : $HOURLY_GEN"
+                echo "    Cache hits : $HOURLY_CACHE"
+                echo "    Cost (¥)   : $HOURLY_COST"
+                echo "    Throughput : ${GEN_TP} tok/s"
+            fi
+        fi
+    else
+        echo "  ⚠ No metrics log for today"
+    fi
+
+    echo ""
+    echo "── Scanner Notes ──────────────────────────────────"
+    if [ -f "/tmp/sisyphus-scanner.log" ]; then
+        tail -10 /tmp/sisyphus-scanner.log
+    else
+        echo "  (no scan log yet)"
+    fi
+
+    echo ""
+}
+
+full_report() {
+    echo "Generating HTML report..."
+    vllm-report --range 7
+    REPORT_FILE="$HOME/vllm-logs/reports/report-$(date +%Y-%m-%d).html"
+    if [ -f "$REPORT_FILE" ]; then
+        echo "Report saved to: $REPORT_FILE"
+    fi
+}
+
+cleanup_logs() {
+    find "$HOME/vllm-logs" -name "metrics-*.log" -mtime +30 -delete 2>/dev/null || true
+    find "$HOME/vllm-logs/reports" -name "report-*.html" -mtime +30 -delete 2>/dev/null || true
+    find "$HOME/vllm-logs/traces" -name "trace-*.log" -mtime +90 -delete 2>/dev/null || true
+    find "$HOME/vllm-logs/traces" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    find "$HOME/vllm-logs/traces" -mindepth 2 -type d -empty -delete 2>/dev/null || true
+    echo "Cleaned logs > 30 days, traces > 90 days"
+}
+
+# ─── Trace viewing commands ──────────────────────────────────
+
+TRACE_BASE="$HOME/vllm-logs/traces"
+
+trace_view() {
+    local subcmd="${1:-help}"
+    case "$subcmd" in
+        today)
+            TODAY=$(date +%Y-%m-%d)
+            WEEK=$(date +%Y-W%V)
+            TRACE_FILE="$TRACE_BASE/$WEEK/trace-$TODAY.log"
+            if [ -f "$TRACE_FILE" ]; then
+                cat "$TRACE_FILE"
+            else
+                echo "No trace for today ($TODAY) in $WEEK"
+            fi
+            ;;
+        yesterday)
+            YESTERDAY=$(date -d 'yesterday' +%Y-%m-%d 2>/dev/null || date -v-1d +%Y-%m-%d)
+            WEEK=$(date -d 'yesterday' +%Y-W%V 2>/dev/null || date -v-1d +%Y-W%V)
+            TRACE_FILE="$TRACE_BASE/$WEEK/trace-$YESTERDAY.log"
+            if [ -f "$TRACE_FILE" ]; then
+                cat "$TRACE_FILE"
+            else
+                echo "No trace for $YESTERDAY in $WEEK"
+            fi
+            ;;
+        week)
+            WEEK=$(date +%Y-W%V)
+            WEEK_DIR="$TRACE_BASE/$WEEK"
+            if [ -d "$WEEK_DIR" ]; then
+                echo "=== Week $WEEK ==="
+                echo "Files: $(ls "$WEEK_DIR" 2>/dev/null | wc -l) days"
+                echo ""
+                cat "$WEEK_DIR"/trace-*.log 2>/dev/null
+            else
+                echo "No trace directory for week $WEEK"
+            fi
+            ;;
+        crash)
+            echo "═══════════════════════════════════════════════════"
+            echo "  Crash Log Search — last 7 days"
+            echo "═══════════════════════════════════════════════════"
+            local found=0
+            for wf in "$TRACE_BASE"/*/trace-*.log; do
+                [ -f "$wf" ] || continue
+                MOD_TIME=$(stat -c %Y "$wf" 2>/dev/null || echo 0)
+                NOW=$(date +%s)
+                if [ $(( NOW - MOD_TIME )) -le 604800 ]; then
+                    if grep -q "CRASH" "$wf" 2>/dev/null; then
+                        found=1
+                        echo ""
+                        echo "--- $(basename "$wf") in $(basename "$(dirname "$wf")") ---"
+                        grep -n "CRASH\|crash" "$wf" 2>/dev/null | tail -20
+                    fi
+                fi
+            done
+            if [ "$found" -eq 0 ]; then
+                echo ""
+                echo "  ✓ No crashes found in last 7 days"
+            fi
+            echo ""
+            echo "═══════════════════════════════════════════════════"
+            ;;
+        summary)
+            echo "═══════════════════════════════════════════════════"
+            echo "  Trace Summary — All Weeks"
+            echo "═══════════════════════════════════════════════════"
+            local total_starts=0
+            local total_stops=0
+            local total_crashes=0
+            for wf in "$TRACE_BASE"/*/trace-*.log; do
+                [ -f "$wf" ] || continue
+                local s=$(grep -c "SESSION START" "$wf" 2>/dev/null) || s=0
+                local p=$(grep -c "SESSION STOP" "$wf" 2>/dev/null) || p=0
+                local c=$(grep -c "CRASH" "$wf" 2>/dev/null) || c=0
+                total_starts=$((total_starts + s))
+                total_stops=$((total_stops + p))
+                total_crashes=$((total_crashes + c))
+                if [ "$s" -gt 0 ] || [ "$c" -gt 0 ]; then
+                    printf "  %-12s %-30s  starts:%-3s stops:%-3s crashes:%s\n" \
+                        "$(basename "$(dirname "$wf")")" "$(basename "$wf")" "$s" "$p" "$c"
+                fi
+            done
+            echo ""
+            echo "  Totals: $total_starts starts, $total_stops stops, $total_crashes crashes"
+            if [ "$total_starts" -gt "$total_stops" ]; then
+                local unclosed=$((total_starts - total_stops))
+                echo "  ⚠ $unclosed unclosed session(s) (started but never stopped cleanly)"
+            else
+                echo "  ✓ All sessions properly closed"
+            fi
+            echo "═══════════════════════════════════════════════════"
+            ;;
+        tail)
+            local lines="${2:-50}"
+            TODAY=$(date +%Y-%m-%d)
+            WEEK=$(date +%Y-W%V)
+            TRACE_FILE="$TRACE_BASE/$WEEK/trace-$TODAY.log"
+            if [ -f "$TRACE_FILE" ]; then
+                echo "=== Tail of $(basename "$TRACE_FILE") ==="
+                tail -n "$lines" "$TRACE_FILE"
+            else
+                local latest
+                latest=$(find "$TRACE_BASE" -name "trace-*.log" -type f -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | awk '{print $2}')
+                if [ -n "$latest" ]; then
+                    echo "=== Tail of nearest trace: $(basename "$latest") ==="
+                    tail -n "$lines" "$latest"
+                else
+                    echo "No trace files found"
+                fi
+            fi
+            ;;
+        list|dirs)
+            echo "=== Trace Directory Structure ==="
+            if [ -d "$TRACE_BASE" ]; then
+                find "$TRACE_BASE" -type d | sort | while read -r d; do
+                    local depth=$(( $(echo "$d" | tr -cd '/' | wc -c) - $(echo "$TRACE_BASE" | tr -cd '/' | wc -c) ))
+                    local indent="  "
+                    for ((i=0; i<depth; i++)); do indent="$indent  "; done
+                    local files
+                    files=$(find "$d" -maxdepth 1 -name "trace-*.log" 2>/dev/null | wc -l)
+                    local size
+                    size=$(du -sh "$d" 2>/dev/null | cut -f1)
+                    echo "${indent}$(basename "$d")/  ($files files, $size)"
+                done
+            else
+                echo "  No traces directory yet"
+            fi
+            ;;
+        *)
+            echo "Usage: vllm_fp8 trace [today|yesterday|week|crash|summary|tail|list]"
+            echo ""
+            echo "  today          - show today's trace"
+            echo "  yesterday      - show yesterday's trace"
+            echo "  week           - show current week's traces"
+            echo "  crash          - search last 7 days for crashes"
+            echo "  summary        - aggregated start/stop/crash counts"
+            echo "  tail [N]       - tail N lines of latest trace (default 50)"
+            echo "  list           - show directory structure with sizes"
+            ;;
+    esac
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────
+
+case "${1:-usage}" in
+    start|"") start ;;
+    stop|kill) stop ;;
+    status) status ;;
+    report) report ;;
+    trace) trace_view "${2:-help}" ;;
+    full-report) full_report ;;
+    cleanup) cleanup_logs ;;
+    *)
+        echo "Usage: vllm_fp8 [start|stop|status|report|trace|full-report|cleanup]"
+        echo ""
+        echo "  start           - launch vLLM + scraper + crash watcher"
+        echo "  stop            - stop vLLM + all helpers"
+        echo "  status          - vLLM + helpers + GPU + live metrics"
+        echo "  report          - today's token/cost/throughput summary"
+        echo ""
+        echo "  trace today     - today's lifecycle log"
+        echo "  trace crash     - search crashes in last 7 days"
+        echo "  trace summary   - aggregated session stats"
+        echo "  trace tail [N]  - tail latest trace"
+        echo ""
+        echo "  full-report     - generate HTML report (7 days)"
+        echo "  cleanup         - delete old logs (>30d) and traces (>90d)"
+        ;;
+esac

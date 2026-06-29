@@ -1,0 +1,53 @@
+From 4b5069dd71c037bfed988b0f05d48e801abddfec Mon Sep 17 00:00:00 2001
+From: Xuefei-Zhang <xuefei1.zhang@gmail.com>
+Date: Tue, 23 Jun 2026 18:24:59 +0800
+Subject: [PATCH 2/3] fix: use TRITON_ATTN instead of TORCH_SDPA (TORCH_SDPA
+ only works for ViT, crashes on decoder models)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+TRITON_ATTN is pure Triton kernels — no FP8 attention kernels, no
+uncalibrated scaling factor issues. Replaces the broken
+--attention-backend TORCH_SDPA which would crash at startup.
+---
+ start.sh | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/start.sh b/start.sh
+index 3ca30a6..8279d1d 100755
+--- a/start.sh
++++ b/start.sh
+@@ -4,7 +4,10 @@ set -eu
+ source ~/deploy/vllm-prod/.venv/bin/activate
+ 
+ # 关键设置：
+-# 1. attention-backend 通过 CLI --attention-backend TORCH_SDPA 强制指定（vLLM 0.21.0 已废弃 VLLM_ATTENTION_BACKEND 环境变量）
++# 1. attention-backend 通过 CLI --attention-backend TRITON_ATTN 强制指定
++#    - vLLM 0.21.0 已废弃 VLLM_ATTENTION_BACKEND 环境变量
++#    - TORCH_SDPA 只对 ViT 有效，decoder 模型只能用 TRITON_ATTN / FLEX_ATTENTION / FLASHINFER
++#    - TRITON_ATTN: 纯 Triton 内核，无 FP8 attention kernel，避免 uncalibrated scaling factors 问题
+ # 2. VLLM_USE_PRECOMPILED_FUSED_MOE=1 -> 尝试使用预编译的 MoE 内核 (如果 vLLM 包里有的话)
+ export VLLM_USE_PRECOMPILED_FUSED_MOE=1
+ 
+@@ -30,7 +33,7 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
+ fi
+ # ─────────────────────────────────────────────────────────────
+ 
+-echo "Starting Qwen3.6-27B-FP8 with TORCH_SDPA attention backend..."
++echo "Starting Qwen3.6-27B-FP8 with TRITON_ATTN attention backend..."
+ 
+ ##vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
+ ##  --host 0.0.0.0 \
+@@ -47,7 +50,7 @@ echo "Starting Qwen3.6-27B-FP8 with TORCH_SDPA attention backend..."
+ ##  --reasoning-parser qwen3
+ 
+ vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
+-  --attention-backend TORCH_SDPA \
++  --attention-backend TRITON_ATTN \
+   --host 0.0.0.0 \
+   --port 9070 \
+   --chat-template /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja \
+-- 
+2.43.0
+

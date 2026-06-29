@@ -1,0 +1,14 @@
+[Unit]
+Description=Qwen3.6-35B-A3B-GGUF via llama-server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/xuefeiz2/deploy/qwen35b-prod/start.sh
+Restart=on-failure
+RestartSec=10
+WorkingDirectory=/home/xuefeiz2/deploy/qwen35b-prod
+
+[Install]
+WantedBy=default.target

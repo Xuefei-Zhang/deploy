@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Qwen3.6-27B-FP8 (Zero-Compile Mode)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=vllm-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/vllm-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/vllm-prod
+
+[Install]
+WantedBy=default.target

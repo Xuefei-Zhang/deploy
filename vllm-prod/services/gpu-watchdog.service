@@ -1,0 +1,12 @@
+[Unit]
+Description=Blackwell GPU Health Watchdog
+After=nvidia-stability.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gpu-watchdog.sh
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

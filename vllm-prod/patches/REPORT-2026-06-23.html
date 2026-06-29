@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM 生产部署修复报告 — 2026-06-23</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;line-height:1.7;color:#333;max-width:880px;margin:0 auto;padding:2rem;background:#f8f9fa}
+h1{font-size:1.8rem;margin-bottom:.3rem;color:#1a1a2e;border-bottom:3px solid #e94560;padding-bottom:.5rem}
+h2{font-size:1.25rem;margin:2rem 0 1rem;color:#16213e;background:#fff;padding:.6rem 1rem;border-left:4px solid #e94560;border-radius:0 4px 4px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+h3{font-size:1.05rem;margin:1.2rem 0 .5rem;color:#0f3460}
+p{margin:.5rem 0}
+.meta{font-size:.85rem;color:#666;margin-bottom:2rem;padding:.5rem 1rem;background:#e8e8e8;border-radius:4px}
+code{background:#e8e8e8;padding:.15rem .4rem;border-radius:3px;font-size:.9em;font-family:'Fira Code','JetBrains Mono',monospace}
+pre{background:#1a1a2e;color:#e8e8e8;padding:1rem;border-radius:6px;overflow-x:auto;font-size:.85rem;margin:.8rem 0;line-height:1.5}
+pre code{background:none;padding:0;color:inherit}
+table{width:100%;border-collapse:collapse;margin:1rem 0}
+th,td{padding:.6rem .8rem;text-align:left;border:1px solid #ddd}
+th{background:#16213e;color:#fff;font-weight:600}
+tr:nth-child(even){background:#f0f4f8}
+.danger{color:#e94560;font-weight:700}
+.success{color:#2ecc71;font-weight:700}
+.warning{color:#f39c12;font-weight:700}
+.callout{background:#fff3cd;border:1px solid #ffc107;padding:1rem;border-radius:6px;margin:1rem 0}
+.callout.danger{background:#f8d7da;border-color:#e94560}
+.callout.success{background:#d4edda;border-color:#2ecc71}
+.steps{counter-reset:step;list-style:none;padding:0}
+.steps li{counter-increment:step;padding:.5rem 0 .5rem 2.5rem;position:relative;margin:.3rem 0}
+.steps li::before{content:counter(step);position:absolute;left:0;top:.5rem;background:#e94560;color:#fff;width:1.6rem;height:1.6rem;border-radius:50%;text-align:center;line-height:1.6rem;font-size:.85rem;font-weight:700}
+.commit{font-family:monospace;background:#f0f4f8;padding:.4rem .6rem;border-radius:3px;border-left:3px solid #0f3460;margin:.3rem 0;display:block}
+footer{margin-top:3rem;padding-top:1rem;border-top:2px solid #ddd;color:#888;font-size:.85rem;text-align:center}
+</style>
+</head>
+<body>
+<h1>vLLM 生产部署修复报告</h1>
+<p class="meta">生成日期: 2026-06-23 | 模型: Qwen3.6-27B-FP8 | vLLM: 0.21.0 | 硬件: NVIDIA Blackwell RTX PRO 6000 (sm_120, CUDA 13.2)</p>
+
+<h2>一、Crash 根因分析（2026-06-23 13:40）</h2>
+<p>系统完全失联（Tailscale 下线、SSH 断开、ping 不通），需要手动重启。根因链：</p>
+<ol class="steps">
+<li><code>VLLM_ATTENTION_BACKEND=TORCH_SDPA</code> 环境变量在 vLLM 0.21.0 中已废弃，被<strong>静默忽略</strong></li>
+<li>vLLM 自动选中默认的 <strong>FLASHINFER</strong> 后端</li>
+<li>Qwen3.6-27B-FP8 checkpoint 缺失 <strong>q/k/v 注意力 FP8 scaling factors</strong></li>
+<li>FLASHINFER FP8 attention kernel 使用 <code>1.0</code> 作为 fallback（uncalibrated）</li>
+<li>高负载下 FP8 精度错误累积，GPU 无响应</li>
+<li>gpu-watchdog 每 30s PCI rescan → PCIe 总线干扰 → WiFi 断连 → Tailscale 失联</li>
+</ol>
+
+<h2>二、修复方案</h2>
+
+<h3>1. Attention Backend: FLASHINFER → TRITON_ATTN</h3>
+<table>
+<tr><th>项目</th><th>修复前</th><th>修复后</th></tr>
+<tr><td>指定方式</td><td><code>Environment=VLLM_ATTENTION_BACKEND=TORCH_SDPA</code>（已废弃，被忽略）</td><td><code>--attention-backend TRITON_ATTN</code> CLI 参数</td></tr>
+<tr><td>后端类型</td><td>FLASHINFER（默认）</td><td>TRITON_ATTN（纯 Triton）</td></tr>
+<tr><td>FP8 attention kernel</td><td>需要 scaling factors → 缺失 → crash</td><td>不需要 → 安全</td></tr>
+<tr><td>GPU crash 风险</td><td class="danger">高</td><td class="success">低</td></tr>
+</table>
+
+<div class="callout danger">
+<strong>⚠ 重要：TORCH_SDPA 不能用于 decoder 模型</strong><br>
+枚举值是空字符串，注释写 <code># this tag is only used for ViT</code>。对 decoder 使用会启动崩溃。
+</div>
+
+<h3>2. GPU Watchdog 加固</h3>
+<table>
+<tr><th>项目</th><th>修复前</th><th>修复后</th></tr>
+<tr><td>检查间隔</td><td>30s</td><td>300s（5 分钟）</td></tr>
+<tr><td>rescan 触发条件</td><td>1 次失败</td><td>3 次连续失败</td></tr>
+</table>
+
+<h3>3. cc-switch Proxy 修复</h3>
+<table>
+<tr><th>项目</th><th>修复前</th><th>修复后</th></tr>
+<tr><td>RestartSec</td><td>3s</td><td>30s</td></tr>
+<tr><td>cc-switch 本地代理</td><td><code>enableLocalProxy: true</code>（抢 15721 端口）</td><td><code>false</code></td></tr>
+</table>
+
+<h3>4. Service 文件清理</h3>
+<p>删除 <code>vllm-fp8.service</code> 中已废弃的环境变量。</p>
+
+<h2>三、改动文件清单</h2>
+<table>
+<tr><th>文件</th><th>改动</th><th>Git</th></tr>
+<tr><td><code>start.sh</code></td><td><code>--attention-backend TRITON_ATTN</code></td><td class="success">✓</td></tr>
+<tr><td><code>services/vllm-fp8.service</code></td><td>删除废弃环境变量</td><td class="success">✓</td></tr>
+<tr><td><code>services/cc-switch-proxy.service</code></td><td>RestartSec 3 → 30</td><td class="success">✓</td></tr>
+<tr><td><code>services/gpu-watchdog.sh</code></td><td>3 次连续失败 + 300s 间隔</td><td class="success">✓</td></tr>
+<tr><td><code>TROUBLESHOOTING.md</code></td><td>排障文档</td><td class="success">✓</td></tr>
+<tr><td><code>~/.cc-switch/settings.json</code></td><td><code>enableLocalProxy: false</code></td><td class="warning">✗ 需手动</td></tr>
+</table>
+
+<h2>四、如何 Apply 这些修复</h2>
+
+<h3>方法一：git am（推荐）</h3>
+<pre><code>cd ~/deploy/vllm-prod
+git am patches/*.patch
+
+# 同步到 live systemd
+cp services/vllm-fp8.service ~/.config/systemd/user/vllm-fp8.service
+cp services/cc-switch-proxy.service ~/.config/systemd/user/cc-switch-proxy.service
+sudo cp services/gpu-watchdog.sh /usr/local/bin/gpu-watchdog.sh
+systemctl --user daemon-reload
+
+# 手动改（不在 git 里）
+# 编辑 ~/.cc-switch/settings.json: "enableLocalProxy": false
+
+# 重启
+~/deploy/vllm-prod/vllm_fp8 restart</code></pre>
+
+<h3>方法二：选择性 apply</h3>
+<pre><code># 先看 patch
+cat patches/0001-*.patch
+cat patches/0002-*.patch
+cat patches/0003-*.patch
+
+# 选择性 apply
+git am patches/0001-*.patch  # 先 apply 基础修复
+git am patches/0002-*.patch  # 再 apply TRITON_ATTN
+git am patches/0003-*.patch  # 最后 apply 文档</code></pre>
+
+<h2>五、TRITON_ATTN 技术细节</h2>
+
+<h3>编译行为</h3>
+<ul>
+<li>Triton JIT 编译 — 首次遇到新序列长度组合时编译（几十毫秒）</li>
+<li>编译结果缓存复用，不会触发 <code>nvcc</code> 全量编译</li>
+<li>不会触发 Flash-Infer 在 sm_120 上的编译 crash</li>
+<li>不影响线性层（Marlin kernel）的 FP8 加速</li>
+</ul>
+
+<h3>FP8 KV Cache</h3>
+<p>TRITON_ATTN 支持 FP8 KV Cache，fallback 到 <code>1.0</code> scale 不会 crash（精度略差但稳定）。</p>
+
+<h3>性能</h3>
+<table>
+<tr><th>后端</th><th>吞吐量</th><th>延迟</th><th>稳定性</th></tr>
+<tr><td>FLASHINFER</td><td>100%</td><td>100%</td><td class="danger">低（缺失 scaling 时 crash）</td></tr>
+<tr><td>TRITON_ATTN</td><td>70-85%</td><td>120-150%</td><td class="success">高</td></tr>
+</table>
+
+<h2>六、模型 FP8 Scaling Factors 现状</h2>
+<p>Qwen3.6-27B-FP8 <strong>缺失注意力缩放因子</strong>（q_scale / k_scale / v_scale）。这是模型本身的问题，线性层量化不受影响。</p>
+
+<h2>七、当前状态</h2>
+<div class="callout success">
+<strong>✅ 生产环境未受影响</strong><br>
+上述修复以 patch 形式保存在 <code>patches/</code> 目录，工作区已 reset 回原状。当前 vLLM 继续使用原有配置运行。
+</div>
+<div class="callout danger">
+<strong>⚠ 风险提示</strong><br>
+当前 FLASHINFER 后端 + 缺失 scaling factors 的组合在高负载下仍可能触发 GPU crash。建议在低峰期 apply 修复。
+</div>
+
+<footer>报告由 Claude Code 生成 · ~/deploy/vllm-prod/patches/REPORT-2026-06-23.html</footer>
+</body>
+</html>

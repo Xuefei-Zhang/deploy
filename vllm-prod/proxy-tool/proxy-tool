@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# ── Constants ──────────────────────────────────────────────────────────────────
+SERVICE_NAME="cc-switch-proxy"
+PORT=15721
+SERVICE_DIR="$HOME/.config/systemd/user"
+SERVICE_FILE="${SERVICE_DIR}/${SERVICE_NAME}.service"
+LITELLM_CONFIG="$HOME/deploy/vllm-prod/litellm-proxy-config.yaml"
+CC_SWITCH_SCRIPT="$HOME/deploy/vllm-prod/cc-switch-proxy.py"
+UPSTREAM="http://localhost:9070"
+
+# ── Helpers ────────────────────────────────────────────────────────────────────
+
+write_service() {
+  local mode="$1"
+  local desc cmd
+
+  case "$mode" in
+    litellm)
+      desc="LiteLLM Proxy (port ${PORT})"
+      cmd="/usr/bin/litellm --config ${LITELLM_CONFIG} --port ${PORT} --num_workers 1"
+      ;;
+    cc-switch)
+      desc="CC-Switch Proxy (port ${PORT})"
+      cmd="/usr/bin/python3 ${CC_SWITCH_SCRIPT} --port ${PORT} --upstream ${UPSTREAM}"
+      ;;
+  esac
+
+  mkdir -p "$SERVICE_DIR"
+  cat > "$SERVICE_FILE" <<EOF
+[Unit]
+Description=${desc}
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${cmd}
+Restart=always
+RestartSec=30
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
+EOF
+}
+
+detect_mode() {
+  if [[ ! -f "$SERVICE_FILE" ]]; then
+    echo "none"
+    return
+  fi
+  local execstart
+  execstart=$(grep -m1 '^ExecStart=' "$SERVICE_FILE" | cut -d= -f2-)
+  if echo "$execstart" | grep -q 'litellm'; then
+    echo "litellm"
+  elif echo "$execstart" | grep -q 'cc-switch\|python3.*cc-switch'; then
+    echo "cc-switch"
+  else
+    echo "unknown"
+  fi
+}
+
+wait_for_port() {
+  local max_wait=${1:-30}
+  local elapsed=0
+  while (( elapsed < max_wait )); do
+    if ss -tlnp "sport = :${PORT}" 2>/dev/null | grep -q "${PORT}"; then
+      return 0
+    fi
+    sleep 1
+    elapsed=$(( elapsed + 1 ))
+  done
+  return 1
+}
+
+# ── Commands ───────────────────────────────────────────────────────────────────
+
+cmd_switch() {
+  local mode="${1:-}"
+  if [[ -z "$mode" ]]; then
+    echo "Error: mode required (litellm | cc-switch)" >&2
+    exit 1
+  fi
+  if [[ "$mode" != "litellm" && "$mode" != "cc-switch" ]]; then
+    echo "Error: invalid mode '${mode}' (must be litellm or cc-switch)" >&2
+    exit 1
+  fi
+
+  # Check prerequisites
+  if [[ "$mode" == "litellm" && ! -f "$LITELLM_CONFIG" ]]; then
+    echo "Error: LiteLLM config not found: $LITELLM_CONFIG" >&2
+    exit 1
+  fi
+  if [[ "$mode" == "cc-switch" && ! -f "$CC_SWITCH_SCRIPT" ]]; then
+    echo "Error: cc-switch script not found: $CC_SWITCH_SCRIPT" >&2
+    exit 1
+  fi
+
+  echo "Switching to ${mode}..."
+  write_service "$mode"
+  systemctl --user daemon-reload
+  systemctl --user enable "$SERVICE_NAME"
+  systemctl --user restart "$SERVICE_NAME"
+
+  if wait_for_port 30; then
+    echo "✓ ${mode} started on port ${PORT}"
+  else
+    echo "✗ Timed out waiting for port ${PORT}" >&2
+    echo "Check status with: proxy-tool status" >&2
+    exit 1
+  fi
+}
+
+cmd_status() {
+  local mode
+  mode=$(detect_mode)
+
+  echo "Service: ${SERVICE_NAME}"
+  echo "Mode:    ${mode}"
+  echo "Port:    ${PORT}"
+  echo ""
+
+  if systemctl --user is-active "$SERVICE_NAME" &>/dev/null; then
+    echo "State:   active (running)"
+  else
+    echo "State:   inactive"
+  fi
+
+  echo ""
+  systemctl --user status "$SERVICE_NAME" --no-pager 2>/dev/null || true
+}
+
+cmd_logs() {
+  local lines="${1:-50}"
+  journalctl --user -u "$SERVICE_NAME" -n "$lines" --no-pager -f
+}
+
+cmd_start() {
+  echo "Starting ${SERVICE_NAME}..."
+  systemctl --user start "$SERVICE_NAME"
+  echo "Started."
+}
+
+cmd_stop() {
+  echo "Stopping ${SERVICE_NAME}..."
+  systemctl --user stop "$SERVICE_NAME"
+  echo "Stopped."
+}
+
+cmd_restart() {
+  echo "Restarting ${SERVICE_NAME}..."
+  systemctl --user restart "$SERVICE_NAME"
+  echo "Restarted."
+}
+
+cmd_help() {
+  cat <<EOF
+Usage: proxy-tool <command> [args]
+
+Commands:
+  switch <litellm|cc-switch>  Switch proxy mode (generates service, restarts)
+  status                      Show current mode and service status
+  logs [lines]                View logs (default: 50 lines, then follow)
+  start                       Start the proxy service
+  stop                        Stop the proxy service
+  restart                     Restart the proxy service
+  help                        Show this help
+
+Service: ${SERVICE_NAME}
+Port:    ${PORT}
+EOF
+}
+
+# ── Dispatch ───────────────────────────────────────────────────────────────────
+
+case "${1:-help}" in
+  switch)  cmd_switch "${2:-}" ;;
+  status)  cmd_status ;;
+  logs)    cmd_logs "${2:-50}" ;;
+  start)   cmd_start ;;
+  stop)    cmd_stop ;;
+  restart) cmd_restart ;;
+  help|--help|-h) cmd_help ;;
+  *)
+    echo "Unknown command: $1" >&2
+    cmd_help >&2
+    exit 1
+    ;;
+esac

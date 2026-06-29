@@ -1,0 +1,28 @@
+services:
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: vllm-prometheus
+    network_mode: host  # 直接访问宿主机 9070
+    command: --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=:9091
+    volumes:
+      - /home/xuefeiz2/deploy/vllm-grafana/prometheus.yaml:/etc/prometheus/prometheus.yml
+      - prometheus-data:/prometheus
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: vllm-grafana
+    depends_on:
+      - prometheus
+    network_mode: host  # 直接访问宿主机 3000
+    volumes:
+      - ${HOME}/deploy/vllm-grafana/provisioning:/etc/grafana/provisioning
+      - ${HOME}/deploy/vllm-grafana/dashboards:/etc/grafana/dashboards
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+
+volumes:
+  prometheus-data:
+  grafana-data:
