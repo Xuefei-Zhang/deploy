@@ -18,6 +18,7 @@ dist/
 # IDE
 .vscode/
 .idea/
+.serena/
 *.swp
 *.swo
 *~
