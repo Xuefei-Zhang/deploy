@@ -1,0 +1,448 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Deploy Proxy 架构解析</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--bd:#30363d;--tx:#c9d1d9;--mu:#8b949e;--gr:#3fb950;--rd:#f85149;--or:#d29922;--bl:#58a6ff;--pu:#bc8cff;--cy:#76e3ea}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:'SF Mono',Consolas,monospace;background:var(--bg);color:var(--tx);line-height:1.7;padding:2rem;max-width:1200px;margin:0 auto}
+h1{font-size:1.8rem;color:var(--cy);margin-bottom:.3rem}
+h2{font-size:1.4rem;color:var(--bl);border-bottom:1px solid var(--bd);padding-bottom:.4rem;margin:2rem 0 .8rem}
+h3{font-size:1.05rem;color:var(--pu);margin:1.2rem 0 .5rem}
+.sub{color:var(--mu);font-size:.85rem;margin-bottom:1.5rem}
+code{background:#1c2333;padding:.12em .35em;border-radius:3px;font-size:.9em;color:var(--or)}
+pre{background:#0a0e14;border:1px solid var(--bd);border-radius:6px;padding:.8rem;overflow-x:auto;margin:.6rem 0;font-size:.82rem;line-height:1.5}
+pre code{background:none;padding:0;color:var(--tx)}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:8px;padding:1rem;margin:.8rem 0}
+table{width:100%;border-collapse:collapse;margin:.8rem 0}
+th,td{padding:.5rem .7rem;border:1px solid var(--bd);font-size:.85rem;text-align:left}
+th{background:#1c2333;color:var(--cy)}
+tr:hover{background:#1c2333}
+.tag{display:inline-block;padding:.1em .45em;border-radius:10px;font-size:.72rem;font-weight:600;margin:0 .15em}
+.g{background:#238636}.r{background:#da3633}.o{background:#9e6a03}.b{background:#1f6feb}.p{background:#8957e5}
+.OK{background:#0a1a0a;border-left:3px solid var(--gr);color:var(--gr);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem}
+.BAD{background:#1a0a0a;border-left:3px solid var(--rd);color:var(--rd);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem}
+.pile{display:flex;align-items:center;gap:0;overflow-x:auto;margin:1rem 0}
+.pile .n{background:var(--card);border:2px solid var(--bd);border-radius:8px;padding:.8rem;min-width:150px;text-align:center;flex-shrink:0}
+.pile .n .t{font-weight:700;margin-bottom:.15rem}
+.pile .n .d{font-size:.73rem;color:var(--mu)}
+.pile .a{font-size:1.2rem;color:var(--mu);padding:0 .5rem;text-align:center}
+.pile .a .dl{display:block;font-size:.58rem;color:var(--mu);margin-top:.15rem}
+.step{display:flex;gap:.8rem;margin:.6rem 0}
+.step .sn{background:var(--bd);color:var(--cy);border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:.78rem;flex-shrink:0;margin-top:2px}
+.step .sc{flex:1}
+</style>
+</head>
+<body>
+
+<h1>Deploy Proxy 架构全面解析</h1>
+<p class="sub">Claude Code → 本地模型 中间链路 / 切换逻辑 / 解耦 Porting 方案</p>
+
+<!-- ============================ -->
+<h2>1. 当前部署拓扑</h2>
+<!-- ============================ -->
+
+<p><code>~/deploy/</code> 整体是一个 <strong>总开关</strong> —— 自己不跑模型，只是指向下面 3 个子目录里的真实部署：</p>
+
+<pre><code>deploy/                          ← 总入口（model-deploy/ 是总开关 CLI）
+├── model-deploy/                ← 总开关：deploy start/stop/status（无模型逻辑）
+│   └── config.yaml              ← 定义 profile，指向下面 3 个路径
+│
+├── vllm-prod/                   ← vLLM + Qwen3.6-27B-FP8（Claude Code 主力模型）
+├── qwopus-prod/                 ← vLLM + Qwopus3.6-27B-v2-FP8（Opus 风格微调版）
+└── qwen35b-prod/                ← llama.cpp + Qwen3.6-35B-A3B-GGUF（4-bit MoE）
+
+├── proxy-switch/                ← 思路："以后 proxy 切换管我" → 但只做了健康检查
+└── vllm-grafana/                ← Prometheus + Grafana 监控</code></pre>
+
+<p>3 个模型部署共享 <strong>端口 9070</strong>，互斥运行，一次只能跑一个。</p>
+
+<div class="BAD">🔑 核心问题：代理层和切换逻辑（cc-switch-proxy.py、proxy-tool）散落在 <code>vllm-prod/</code> 里，但代理是基础设施概念，不属于任何具体模型。</div>
+
+<!-- ============================ -->
+<h2>2. Claude Code → 模型的全链路请求流程</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>2.1 vllm-prod 链（Claude Code 主力链 — 有代理层）</h3>
+
+<div class="pile">
+  <div class="n">
+    <div class="t">Claude Code</div>
+    <div class="d">v2.1+<br>Anthropic API</div>
+  </div>
+  <div class="a">→<span class="dl">:15721<br>Anthropic</span></div>
+  <div class="n">
+    <div class="t">Proxy 层</div>
+    <div class="d">模式 A: cc-switch<br>模式 B: LiteLLM</div>
+  </div>
+  <div class="a">→<span class="dl">:9070<br>HTTP</span></div>
+  <div class="n">
+    <div class="t">vLLM 服务</div>
+    <div class="d">Qwen3.6-27B-FP8<br>:9070</div>
+  </div>
+</div>
+
+<p><strong>链路 A — cc-switch-proxy（当前模式，Python 单文件）</strong></p>
+<ul>
+<li><span class="tag b">脚本路径：</span> <code>vllm-prod/cc-switch-proxy.py</code>（~200 行 aiohttp）</li>
+<li><span class="tag b">功能：</span> 模型名映射 <code>claude-opus-4-8</code> → <code>Qwen3.6-27B-FP8</code>，System 消息拆分，SSE 透传</li>
+<li><span class="tag b">进程：</span> systemd user 服务 <code>cc-switch-proxy.service</code></li>
+<li><span class="tag b">端口：</span> 15721</li>
+</ul>
+
+<p><strong>链路 B — LiteLLM（备用模式，写好了但未验证）</strong></p>
+<ul>
+<li><span class="tag o">配置：</span> <code>vllm-prod/litellm-proxy-config.yaml</code>（模型映射 YAML）</li>
+<li><span class="tag o">启动：</span> <code>litellm --config &lt;config&gt; --port 15721</code> 标准 LiteLLM 启动</li>
+<li><span class="tag o">进程：</span> 同一个 systemd 服务（ExecStart 被覆盖），模式互斥</li>
+<li><span class="tag o">端口：</span> 15721（同端口）</li>
+</ul>
+
+</div>
+
+<div class="card">
+<h3>2.2 qwopus-prod 链（无代理，直连）</h3>
+<div class="pile">
+  <div class="n">
+    <div class="t">Claude Code</div>
+    <div class="d">改 BASE_URL</div>
+  </div>
+  <div class="a">→<span class="dl">:9070<br>OpenAI API</span></div>
+  <div class="n">
+    <div class="t">vLLM 服务</div>
+    <div class="d">qwopus 模型<br>:9070</div>
+  </div>
+</div>
+
+<h3>2.3 qwen35b-prod 链（无代理，直连）</h3>
+<div class="pile">
+  <div class="n">
+    <div class="t">Claude Code</div>
+    <div class="d">改 BASE_URL</div>
+  </div>
+  <div class="a">→<span class="dl">:9070<br>OpenAI API</span></div>
+  <div class="n">
+    <div class="t">llama-server</div>
+    <div class="d">GGUF 模型<br>:9070</div>
+  </div>
+</div>
+</div>
+
+<!-- ============================ -->
+<h2>3. 切换逻辑到底在哪里</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>3.1 切换代码的真实位置</h3>
+<pre><code>vllm-prod/
+├── cc-switch-proxy.py            ← 代理逻辑（~200 行 Python aiohttp）
+├── litellm-proxy-config.yaml     ← LiteLLM 模型映射配置
+└── proxy-tool/
+    └── proxy-tool                 ← 切换脚本（写 systemd，切换模式）</code></pre>
+
+<h3>3.2 切换的代码实现</h3>
+<pre><code># 切换代理模式
+proxy-tool switch cc-switch    # 切换到 cc-switch 模式（Python 单文件代理）
+proxy-tool switch litellm      # 切换到 LiteLLM 模式
+
+# 查看当前模式
+proxy-tool status              # 显示: cc-switch / litellm
+
+# 管理进程
+proxy-tool start               # 启动代理
+proxy-tool stop                # 停止代理
+proxy-tool restart             # 重启代理
+proxy-tool logs [N]            # 查看日志</code></pre>
+
+<h3>3.3 proxy-tool 的切换机制</h3>
+<pre><code># proxy-tool switch &lt;mode&gt; 核心逻辑：
+
+write_service() {
+    case "$mode" in
+        litellm)
+            desc="LiteLLM Proxy (port 15721)"
+            cmd="/usr/bin/litellm --config ${LITELLM_CONFIG} --port 15721 --num_workers 1"
+            ;;
+        cc-switch)
+            desc="CC-Switch Proxy (port 15721)"
+            cmd="/usr/bin/python3 ${CC_SWITCH_SCRIPT} --port 15721 --upstream http://localhost:9070"
+            ;;
+    esac
+    # 写入 ~/.config/systemd/user/cc-switch-proxy.service
+    # ExecStart=被覆盖为对应的 cmd
+}
+
+# 然后：
+systemctl --user daemon-reload
+systemctl --user enable cc-switch-proxy
+systemctl --user restart cc-switch-proxy
+# 等待端口 15721 起来</code></pre>
+
+<div class="BAD">🔴 核心矛盾：代理切换代码放在 <code>vllm-prod/</code>（它是模型部署），但代理是基础设施概念，不属于任何模型。每次切都要去 vllm-prod 目录操作。<span class="tag r">路径耦合</span></div>
+
+</div>
+
+<!-- ============================ -->
+<h2>4. 当前各模块职责矩阵</h2>
+<!-- ============================ -->
+
+<table>
+<tr><th>功能</th><th>物理位置</th><th>职责</th><th>实际做的事</th></tr>
+<tr><td>模型名映射</td><td><code>vllm-prod/cc-switch-proxy.py</code></td><td>Python aiohttp 代理</td><td>claude-* → Qwen3.6-27B-FP8，System 拆分，SSE 透传（~200 行）</td></tr>
+<tr><td>模型名映射</td><td><code>vllm-prod/litellm-proxy-config.yaml</code></td><td>LiteLLM 模型映射</td><td>vllm/claude-opus-4-8 → Qwen3.6-27B-FP8（YAML 格式）</td></tr>
+<tr><td>模式切换</td><td><code>vllm-prod/proxy-tool/proxy-tool</code></td><td>切换脚本</td><td>写 systemd 服务文件，切换 ExecStart，重启 service，等待端口</td></tr>
+<tr><td>健康检查</td><td><code>proxy-switch/deploy.sh</code></td><td>健康检查入口</td><td>读 profile JSON，检查引擎+代理+模型文件是否存在</td></tr>
+<tr><td>健康检查</td><td><code>proxy-switch/core/health_check.py</code></td><td>健康检查逻辑</td><td>vLLM 指标查询、llama-server 模型列表、代理端口检查</td></tr>
+<tr><td>端到端测试</td><td><code>proxy-switch/core/sub_agent_test.py</code></td><td>E2E 测试</td><td>claude --print 端到端测试</td></tr>
+<tr><td>总开关</td><td><code>model-deploy/deploy</code></td><td>总开关 CLI</td><td>start/stop/status/list（走 config.yaml profile）</td></tr>
+</table>
+
+<!-- ============================ -->
+<h2>5. 为什么 proxy-switch 里没有真正的切换逻辑</h2>
+<!-- ============================ -->
+
+<p><code>proxy-switch/</code> 的定位是 <strong>"部署验证框架"</strong>，它做的事情是：</p>
+
+<pre><code>1. 读 vllm-prod.json    → 记录代理信息
+2. 读 qwopus-prod.json   → 记录代理信息
+3. 读 qwen35b-prod.json  → 记录代理信息
+4. 检查引擎健康（vLLM / llama-server）
+5. 检查代理健康（cc-switch / LiteLLM）
+6. 检查模型文件是否存在
+7. 输出报告</code></pre>
+
+<p>它是一个 <strong>读配置 + 做检查</strong> 的角色。配置里描述了代理信息，但代理代码本身<strong>被写在 vllm-prod 里</strong>。</p>
+
+<div class="OK">结论：proxy-switch 是"读配置 + 做检查"的角色，不是"管代理"。切换代码在 vllm-prod/proxy-tool 里。</div>
+
+<!-- ============================ -->
+<h2>6. Porting 方案：解耦</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>6.1 问题诊断</h3>
+
+<p><code>vllm-prod/</code> 做了两件事：</p>
+<ol>
+<li><span class="tag g">属于它</span> 部署 Qwen3.6-27B-FP8（模型、启动、服务）</li>
+<li><span class="tag r">不属于它</span> 管 Claude Code 到 vLLM 之间的代理切换</li>
+</ol>
+
+<p>目标：把第 2 件事移到 <code>proxy-switch/</code>，<code>vllm-prod/</code> 只关心自己的模型。</p>
+
+<h3>6.2 迁移步骤</h3>
+
+<div class="step">
+<div class="sn">1</div>
+<div class="sc"><strong>代码迁移到 proxy-switch/</strong>
+<pre><code># 三个文件从 vllm-prod/ 移到 proxy-switch/
+cp vllm-prod/cc-switch-proxy.py          proxy-switch/cc-switch-proxy.py
+cp vllm-prod/litellm-proxy-config.yaml   proxy-switch/litellm-proxy-config.yaml
+cp vllm-prod/proxy-tool/proxy-tool       proxy-switch/proxy-tool</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">2</div>
+<div class="sc"><strong>修改 proxy-tool 硬编码路径</strong>
+<pre><code># 当前（错的）：
+CC_SWITCH_SCRIPT="$HOME/deploy/vllm-prod/cc-switch-proxy.py"
+LITELLM_CONFIG="$HOME/deploy/vllm-prod/litellm-proxy-config.yaml"
+
+# 改为（对的）：
+CC_SWITCH_SCRIPT="$HOME/deploy/proxy-switch/cc-switch-proxy.py"
+LITELLM_CONFIG="$HOME/deploy/proxy-switch/litellm-proxy-config.yaml"</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">3</div>
+<div class="sc"><strong>修改 cc-switch-proxy.py 硬编码路径</strong>
+<pre><code># 当前（错的）：模型硬编码为 Qwen3.6-27B-FP8（只在 vllm-prod 用）
+UPSTREAM = "http://localhost:9070"
+
+# 改为：通过命令行参数灵活传入
+# cc-switch-proxy.py --upstream http://localhost:9070  # 仍用，但不再硬编码模型</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">4</div>
+<div class="sc"><strong>更新 model-deploy/config.yaml</strong>
+<pre><code>profiles:
+  vllm-prod:
+    engine: vllm
+    model: Qwen3.6-27B-FP8
+    ...
+    proxy:  # 代理配置指向 proxy-switch/
+      type: cc-switch
+      port: 15721
+      script: ~/deploy/proxy-switch/cc-switch-proxy.py
+      config: ~/deploy/proxy-switch/litellm-proxy-config.yaml
+
+  qwopus-prod:
+    engine: vllm
+    model: Qwopus3.6-27B-v2-FP8
+    ...
+    proxy:  # qwopus 也能用同一个代理
+      type: cc-switch
+      port: 15721
+      script: ~/deploy/proxy-switch/cc-switch-proxy.py
+      config: ~/deploy/proxy-switch/litellm-proxy-config.yaml
+
+  qwen35b-prod:
+    engine: llama-server
+    proxy: null  # 不需要代理</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">5</div>
+<div class="sc"><strong>更新 proxy-switch/core/health_check.py</strong>
+<pre><code># 加入代理特定检查
+def check_proxy(proxy_port, proxy_type):
+    import urllib.request
+    url = f"http://localhost:{proxy_port}/v1/models"
+    # cc-switch 和 LiteLLM 都支持 /v1/models 端点
+    # 所以检查方式一样</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">6</div>
+<div class="sc"><strong>创建 symlink 到 PATH</strong>
+<pre><code># 把 proxy-tool 也加到 PATH
+ln -sf ~/deploy/proxy-switch/proxy-tool ~/.local/bin/proxy-tool</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">7</div>
+<div class="sc"><strong>验证</strong>
+<pre><code># 测试两种模式都能切换
+proxy-tool switch cc-switch
+curl http://localhost:15721/v1/models   # 应返回模型列表
+
+proxy-tool switch litellm
+curl http://localhost:15721/v1/models   # 应返回模型列表</code></pre></div>
+</div>
+
+<div class="step">
+<div class="sn">8</div>
+<div class="sc"><strong>清理旧文件</strong>
+<pre><code># vllm-prod/ 里保留：start.sh, vllm-fp8, services/, docs/ 等模型相关文件
+# 删除迁移走的文件：
+rm vllm-prod/cc-switch-proxy.py
+rm vllm-prod/litellm-proxy-config.yaml
+rm -rf vllm-prod/proxy-tool/</code></pre></div>
+</div>
+
+</div>
+
+<div class="card">
+<h3>6.3 迁移后的拓扑</h3>
+<pre><code>deploy/
+├── model-deploy/                      ← 总开关 CLI（不变）
+│   └── config.yaml                    ← profile 指向模型 + proxy
+│
+├── proxy-switch/                      ← 代理管理（新增）
+│   ├── cc-switch-proxy.py             ← 代理（从 vllm-prod/ 迁移来）
+│   ├── litellm-proxy-config.yaml     ← LiteLLM 配置（从 vllm-prod/ 迁移来）
+│   ├── proxy-tool                     ← 切换脚本（从 vllm-prod/ 迁移来）
+│   ├── deploy.sh                      ← 健康检查（不变的）
+│   ├── profiles/                      ← profile 配置
+│   └── core/                          ← 健康检查逻辑
+│
+├── vllm-prod/                         ← vLLM + 模型（删掉了代理代码）
+│   ├── start.sh                       ← 模型启动（保留）
+│   ├── vllm-fp8                       ← CLI 管理（保留）
+│   └── services/                      ← systemd 服务（保留）
+│
+├── qwopus-prod/                       ← vLLM + 模型（不变）
+├── qwen35b-prod/                      ← llama.cpp + 模型（不变）
+└── vllm-grafana/                      ← 监控（不变）</code></pre>
+
+<h3>6.4 迁移后的命令</h3>
+<pre><code># 模型管理（model-deploy 总开关）
+deploy start vllm-prod          # 启动 Qwen3.6-27B-FP8
+deploy start qwopus-prod        # 启动 Qwopus
+deploy start qwen35b-prod       # 启动 GGUF
+deploy status vllm-prod         # 查看状态
+deploy stop vllm-prod           # 停止
+
+# 代理切换（proxy-switch 管理）
+proxy-tool switch cc-switch     # 切换到 cc-switch 模式
+proxy-tool switch litellm       # 切换到 LiteLLM 模式
+proxy-tool status               # 当前模式
+proxy-tool start                # 启动
+proxy-tool stop                 # 停止
+
+# 模型各自的状态 CLI
+vllm_fp8 status                 # vllm-prod 状态
+qwopus status                   # qwopus-prod 状态
+qwen35b status                  # qwen35b-prod 状态
+
+# 健康检查（proxy-switch 框架）
+cd proxy-switch && ./deploy.sh --profile vllm-prod   # 健康检查 + 代理检查</code></pre>
+
+</div>
+
+<!-- ============================ -->
+<h2>7. Claude Code 切换代理路径</h2>
+<!-- ============================ -->
+
+<div class="card">
+
+<p>Claude Code 的 <code>ANTHROPIC_BASE_URL</code> 始终指向 <code>http://127.0.0.1:15721</code>，代理层负责路由到不同的模型：</p>
+
+<pre><code>Claude Code
+    ↓ :15721 (ANTHROPIC_BASE_URL)
+    │
+    ┌─────────────────────┐
+    │  cc-switch-proxy    │ ← 当前（200 行 Python）
+    │  或                  │
+    │  LiteLLM             │ ← 备用
+    │  port 15721          │
+    └─────────────────────┘
+    ↓ :9070
+    │
+    ┌──────────────────────┐
+    │  vLLM 服务           │ ← 哪个模型在跑
+    │  Qwen3.6-27B-FP8     │    就看它
+    │  或 qwopus 或 ...    │
+    └──────────────────────┘
+    ↓ GPU
+</code></pre>
+
+</div>
+
+<!-- ============================ -->
+<h2>8. 当前各模型方案对比</h2>
+<!-- ============================ -->
+
+<table>
+<tr><th>项目</th><th>vllm-prod</th><th>qwopus-prod</th><th>qwen35b-prod</th></tr>
+<tr><td>模型</td><td>Qwen3.6-27B-FP8</td><td>Qwopus3.6-27B-v2-FP8</td><td>Qwen3.6-35B-A3B-GGUF</td></tr>
+<tr><td>引擎</td><td>vLLM 0.21.0</td><td>vLLM 0.21.0</td><td>llama.cpp</td></tr>
+<tr><td>端口</td><td>9070</td><td>9070</td><td>9070</td></tr>
+<tr><td>显存</td><td>~29 GB</td><td>~29 GB</td><td>~9 GB</td></tr>
+<tr><td>代理</td><td>cc-switch / LiteLLM（15721）</td><td>无</td><td>无</td></tr>
+<tr><td>venv</td><td>~/deploy/vllm-prod/.venv/</td><td>共享 vllm-prod 的venv/</td><td>不需要</td></tr>
+<tr><td>启动</td><td>start.sh / vllm-fp8</td><td>start.sh / qwopus</td><td>start.sh / qwen35b</td></tr>
+</table>
+
+<!-- ============================ -->
+<h2>9. 迁移完成检查</h2>
+<!-- ============================ -->
+
+<div class="card">
+<div class="OK">✅ 迁移完成标准：</div>
+<ol>
+<li><code>proxy-tool switch cc-switch</code> — 切换到 cc-switch 模式，代理启动，curl 返回模型列表</li>
+<li><code>proxy-tool switch litellm</code> — 切换到 LiteLLM 模式，代理启动，curl 返回模型列表</li>
+<li><code>deploy start qwen35b</code> — 启动 GGUF 模型，无代理</li>
+<li><code>deploy start vllm-prod</code> — 启动 Qwen3.6-27B-FP8 模型，代理自动启动</li>
+<li><code>./deploy.sh --profile vllm-prod --sub-agent</code> — 全链路健康检查通过</li>
+<li>vllm-prod/ 里没有 cc-switch-proxy.py，没有 proxy-tool，没有 litellm 配置</li>
+</ol>
+</div>
+
+</body>
+</html>
