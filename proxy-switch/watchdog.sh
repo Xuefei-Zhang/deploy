@@ -4,7 +4,7 @@ while true; do
   if ! pgrep -f "cc-switch-proxy.py" >/dev/null 2>&1; then
     if curl -sf http://localhost:9070/v1/models >/dev/null 2>&1; then
       echo "$(date): Proxy not running, restarting..."
-      nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
+      nohup python3 ~/deploy/proxy-switch/cc-switch-proxy.py \
         --port 15721 --upstream http://localhost:9070 \
         >> /tmp/cc-switch-proxy.log 2>&1 &
     else

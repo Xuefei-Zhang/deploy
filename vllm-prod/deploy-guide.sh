@@ -6,7 +6,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROXY_TOOL="$SCRIPT_DIR/proxy-tool/proxy-tool"
 LITELLM_PORT=15721
 VLLM_PORT=9070
-LITELLM_CONFIG="$HOME/deploy/vllm-prod/litellm-proxy-config.yaml"
+LITELLM_CONFIG="$HOME/deploy/proxy-switch/litellm-proxy-config.yaml"
 DIAG_DIR="$SCRIPT_DIR/.scratch/diagnostics"
 SUB_AGENT_TIMEOUT=180
 

@@ -6,8 +6,8 @@ SERVICE_NAME="cc-switch-proxy"
 PORT=15721
 SERVICE_DIR="$HOME/.config/systemd/user"
 SERVICE_FILE="${SERVICE_DIR}/${SERVICE_NAME}.service"
-LITELLM_CONFIG="$HOME/deploy/vllm-prod/litellm-proxy-config.yaml"
-CC_SWITCH_SCRIPT="$HOME/deploy/vllm-prod/cc-switch-proxy.py"
+LITELLM_CONFIG="$HOME/deploy/proxy-switch/litellm-proxy-config.yaml"
+CC_SWITCH_SCRIPT="$HOME/deploy/proxy-switch/cc-switch-proxy.py"
 UPSTREAM="http://localhost:9070"
 
 # ── Helpers ────────────────────────────────────────────────────────────────────

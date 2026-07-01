@@ -87,7 +87,7 @@ tr:hover{background:#1c2333}
 
 <p><strong>链路 A — cc-switch-proxy（当前模式，Python 单文件）</strong></p>
 <ul>
-<li><span class="tag b">脚本路径：</span> <code>vllm-prod/cc-switch-proxy.py</code>（~200 行 aiohttp）</li>
+<li><span class="tag b">脚本路径：</span> <code>proxy-switch/cc-switch-proxy.py</code>（~200 行 aiohttp）</li>
 <li><span class="tag b">功能：</span> 模型名映射 <code>claude-opus-4-8</code> → <code>Qwen3.6-27B-FP8</code>，System 消息拆分，SSE 透传</li>
 <li><span class="tag b">进程：</span> systemd user 服务 <code>cc-switch-proxy.service</code></li>
 <li><span class="tag b">端口：</span> 15721</li>
@@ -95,7 +95,7 @@ tr:hover{background:#1c2333}
 
 <p><strong>链路 B — LiteLLM（备用模式，写好了但未验证）</strong></p>
 <ul>
-<li><span class="tag o">配置：</span> <code>vllm-prod/litellm-proxy-config.yaml</code>（模型映射 YAML）</li>
+<li><span class="tag o">配置：</span> <code>proxy-switch/litellm-proxy-config.yaml</code>（模型映射 YAML）</li>
 <li><span class="tag o">启动：</span> <code>litellm --config &lt;config&gt; --port 15721</code> 标准 LiteLLM 启动</li>
 <li><span class="tag o">进程：</span> 同一个 systemd 服务（ExecStart 被覆盖），模式互斥</li>
 <li><span class="tag o">端口：</span> 15721（同端口）</li>
@@ -191,9 +191,9 @@ systemctl --user restart cc-switch-proxy
 
 <table>
 <tr><th>功能</th><th>物理位置</th><th>职责</th><th>实际做的事</th></tr>
-<tr><td>模型名映射</td><td><code>vllm-prod/cc-switch-proxy.py</code></td><td>Python aiohttp 代理</td><td>claude-* → Qwen3.6-27B-FP8，System 拆分，SSE 透传（~200 行）</td></tr>
-<tr><td>模型名映射</td><td><code>vllm-prod/litellm-proxy-config.yaml</code></td><td>LiteLLM 模型映射</td><td>vllm/claude-opus-4-8 → Qwen3.6-27B-FP8（YAML 格式）</td></tr>
-<tr><td>模式切换</td><td><code>vllm-prod/proxy-tool/proxy-tool</code></td><td>切换脚本</td><td>写 systemd 服务文件，切换 ExecStart，重启 service，等待端口</td></tr>
+<tr><td>模型名映射</td><td><code>proxy-switch/cc-switch-proxy.py</code></td><td>Python aiohttp 代理</td><td>claude-* → Qwen3.6-27B-FP8，System 拆分，SSE 透传（~200 行）</td></tr>
+<tr><td>模型名映射</td><td><code>proxy-switch/litellm-proxy-config.yaml</code></td><td>LiteLLM 模型映射</td><td>vllm/claude-opus-4-8 → Qwen3.6-27B-FP8（YAML 格式）</td></tr>
+<tr><td>模式切换</td><td><code>proxy-switch/proxy-tool/proxy-tool</code></td><td>切换脚本</td><td>写 systemd 服务文件，切换 ExecStart，重启 service，等待端口</td></tr>
 <tr><td>健康检查</td><td><code>proxy-switch/deploy.sh</code></td><td>健康检查入口</td><td>读 profile JSON，检查引擎+代理+模型文件是否存在</td></tr>
 <tr><td>健康检查</td><td><code>proxy-switch/core/health_check.py</code></td><td>健康检查逻辑</td><td>vLLM 指标查询、llama-server 模型列表、代理端口检查</td></tr>
 <tr><td>端到端测试</td><td><code>proxy-switch/core/sub_agent_test.py</code></td><td>E2E 测试</td><td>claude --print 端到端测试</td></tr>
@@ -216,7 +216,7 @@ systemctl --user restart cc-switch-proxy
 
 <p>它是一个 <strong>读配置 + 做检查</strong> 的角色。配置里描述了代理信息，但代理代码本身<strong>被写在 vllm-prod 里</strong>。</p>
 
-<div class="OK">结论：proxy-switch 是"读配置 + 做检查"的角色，不是"管代理"。切换代码在 vllm-prod/proxy-tool 里。</div>
+<div class="OK">结论：proxy-switch 是"读配置 + 做检查"的角色，不是"管代理"。切换代码在 proxy-switch/proxy-tool 里。</div>
 
 <!-- ============================ -->
 <h2>6. Porting 方案：解耦</h2>
@@ -239,17 +239,17 @@ systemctl --user restart cc-switch-proxy
 <div class="sn">1</div>
 <div class="sc"><strong>代码迁移到 proxy-switch/</strong>
 <pre><code># 三个文件从 vllm-prod/ 移到 proxy-switch/
-cp vllm-prod/cc-switch-proxy.py          proxy-switch/cc-switch-proxy.py
-cp vllm-prod/litellm-proxy-config.yaml   proxy-switch/litellm-proxy-config.yaml
-cp vllm-prod/proxy-tool/proxy-tool       proxy-switch/proxy-tool</code></pre></div>
+cp proxy-switch/cc-switch-proxy.py          proxy-switch/cc-switch-proxy.py
+cp proxy-switch/litellm-proxy-config.yaml   proxy-switch/litellm-proxy-config.yaml
+cp proxy-switch/proxy-tool/proxy-tool       proxy-switch/proxy-tool</code></pre></div>
 </div>
 
 <div class="step">
 <div class="sn">2</div>
 <div class="sc"><strong>修改 proxy-tool 硬编码路径</strong>
 <pre><code># 当前（错的）：
-CC_SWITCH_SCRIPT="$HOME/deploy/vllm-prod/cc-switch-proxy.py"
-LITELLM_CONFIG="$HOME/deploy/vllm-prod/litellm-proxy-config.yaml"
+CC_SWITCH_SCRIPT="$HOME/deploy/proxy-switch/cc-switch-proxy.py"
+LITELLM_CONFIG="$HOME/deploy/proxy-switch/litellm-proxy-config.yaml"
 
 # 改为（对的）：
 CC_SWITCH_SCRIPT="$HOME/deploy/proxy-switch/cc-switch-proxy.py"

@@ -153,7 +153,7 @@ cd vllm-grafana && docker compose down       # Stop monitoring stack
 }
 ```
 
-**2. cc-switch-proxy.py** (`vllm-prod/cc-switch-proxy.py`):
+**2. cc-switch-proxy.py** (`proxy-switch/cc-switch-proxy.py`):
 - Python aiohttp server on port 15721
 - Maps any `claude-*` model request → `Qwen3.6-27B-FP8`
 - Splits `system` messages for vLLM's Anthropic API
@@ -161,7 +161,7 @@ cd vllm-grafana && docker compose down       # Stop monitoring stack
 - 600s total timeout, 30s connect timeout
 - systemd service with `Restart=always`
 
-**3. Watchdog** (`vllm-prod/watchdog.sh`):
+**3. Watchdog** (`proxy-switch/watchdog.sh`):
 - Runs every 15 seconds
 - Checks proxy process + vLLM `/v1/models` health
 - Auto-restarts proxy if vLLM is alive
@@ -290,9 +290,9 @@ Previous per-directory git history is backed up in `.git-backup/` directories (i
 | `proxy-switch/core/health_check.py` | vLLM metrics + llama-server + proxy checkers |
 | `proxy-switch/core/sub_agent_test.py` | End-to-end Claude Code test |
 | `vllm-prod/vllm_fp8` | Main CLI: start/stop/status/report/trace |
-| `vllm-prod/cc-switch-proxy.py` | Claude Code ↔ vLLM proxy (port 15721) |
+| `proxy-switch/cc-switch-proxy.py` | Claude Code ↔ vLLM proxy (port 15721) |
 | `vllm-prod/start.sh` | vLLM serve entry point with all args |
-| `vllm-prod/watchdog.sh` | 15s health check + auto-restart loop |
+| `proxy-switch/watchdog.sh` | 15s health check + auto-restart loop |
 | `vllm-prod/CLAUDE-CODE-LOCAL-SETUP.md` | Full Claude Code configuration reference |
 | `qwopus-prod/qwopus` | Qwopus CLI: start/stop/status/restart |
 | `qwopus-prod/start.sh` | Qwopus vLLM entry point |

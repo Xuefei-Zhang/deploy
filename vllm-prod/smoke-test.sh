@@ -2,7 +2,7 @@
 set -euo pipefail
 # Smoke test: verify both cc-switch and litellm proxy modes respond
 
-PROXY_TOOL="$HOME/deploy/vllm-prod/proxy-tool/proxy-tool"
+PROXY_TOOL="$HOME/deploy/proxy-switch/proxy-tool/proxy-tool"
 PORT=15721
 failures=0
 

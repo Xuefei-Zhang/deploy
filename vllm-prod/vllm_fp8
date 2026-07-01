@@ -82,7 +82,7 @@ start() {
 
     ensure_scraper
 
-    # ─── cc-switch proxy + watchdog ──
+    # ─── Wait for vLLM to be ready ──
     WAIT_START=$(date +%s)
     TIMEOUT=180
     echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
@@ -101,17 +101,9 @@ start() {
       sleep 1
     done
 
-    pkill -f "cc-switch-proxy.py" 2>/dev/null || true
-    sleep 0.5
-    nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
-      --port 15721 --upstream http://localhost:9070 \
-      >> /tmp/cc-switch-proxy.log 2>&1 &
-    echo "[PROXY]   started (PID $!, port 15721 -> vLLM:9070)"
-
-    pkill -f "watchdog.sh" 2>/dev/null || true
-    sleep 0.5
-    nohup ~/deploy/vllm-prod/watchdog.sh >> /tmp/watchdog.log 2>&1 &
-    echo "[WATCHDOG] started (PID $!)"
+    # ─── Proxy: managed separately by proxy-switch/deploy.sh ──
+    # ─── To start proxy manually: proxy-tool start (or systemd handles it) ──
+    echo "[PROXY]   managed separately — run 'proxy-tool start' or check systemd"
 }
 
 stop() {
@@ -126,9 +118,7 @@ stop() {
         stop_scraper
         stop_crash_watcher
 
-        # Stop cc-switch proxy + watchdog
-        pkill -f "cc-switch-proxy.py" 2>/dev/null && echo "[PROXY]   stopped" || true
-        pkill -f "watchdog.sh" 2>/dev/null && echo "[WATCHDOG] stopped" || true
+        # Note: proxy is managed separately by proxy-switch/proxy-tool
 
         # Trace the stop
         sleep 1
@@ -138,8 +128,6 @@ stop() {
         # vLLM not running — clean up helpers anyway
         stop_scraper
         stop_crash_watcher
-        pkill -f "cc-switch-proxy.py" 2>/dev/null || true
-        pkill -f "watchdog.sh" 2>/dev/null || true
         echo "vLLM not running (helpers stopped)"
     fi
 }
@@ -201,21 +189,10 @@ status() {
         echo "  ⚠ metrics endpoint unreachable"
     fi
 
-    # Proxy + Watchdog
+    # Proxy — managed separately by proxy-switch/proxy-tool
     echo ""
     echo "── Claude Code Proxy ──────────────────────────────"
-    echo -n "  Proxy     : "
-    if pgrep -f "cc-switch-proxy.py" >/dev/null 2>&1; then
-        echo "running (PID $(pgrep -f cc-switch-proxy.py))"
-    else
-        echo "stopped"
-    fi
-    echo -n "  Watchdog  : "
-    if pgrep -f "watchdog.sh" >/dev/null 2>&1; then
-        echo "running (PID $(pgrep -f watchdog.sh))"
-    else
-        echo "stopped"
-    fi
+    echo "  Proxy     : managed by proxy-switch/proxy-tool (run 'proxy-tool status')"
 
     echo ""
     echo "═══════════════════════════════════════════════════"
@@ -510,7 +487,7 @@ case "${1:-usage}" in
     *)
         echo "Usage: vllm_fp8 [start|stop|status|report|trace|full-report|cleanup]"
         echo ""
-        echo "  start           - launch vLLM + scraper + crash watcher"
+        echo "  start           - launch vLLM + scraper + crash watcher (proxy managed by proxy-tool)"
         echo "  stop            - stop vLLM + all helpers"
         echo "  status          - vLLM + helpers + GPU + live metrics"
         echo "  report          - today's token/cost/throughput summary"

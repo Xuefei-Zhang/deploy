@@ -8,9 +8,9 @@
   "proxy_port": 15721,
   "proxy_type": "cc-switch/litellm",
   "proxy_tool": "proxy-tool",
-  "proxy_tool_path": "/home/xuefeiz2/deploy/vllm-prod/proxy-tool/proxy-tool",
-  "litellm_config": "/home/xuefeiz2/deploy/vllm-prod/litellm-proxy-config.yaml",
-  "cc_switch_script": "/home/xuefeiz2/deploy/vllm-prod/cc-switch-proxy.py",
+  "proxy_tool_path": "/home/xuefeiz2/deploy/proxy-switch/proxy-tool/proxy-tool",
+  "litellm_config": "/home/xuefeiz2/deploy/proxy-switch/litellm-proxy-config.yaml",
+  "cc_switch_script": "/home/xuefeiz2/deploy/proxy-switch/cc-switch-proxy.py",
   "health_endpoint": "/metrics",
   "metrics_prefix": "vllm:",
   "description": "vLLM with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch"
