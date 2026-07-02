@@ -1,32 +1,260 @@
 model_list:
-  - model_name: claude-opus-4-8
+  # All opencode anthropic models — maps to Qwen3.6-27B-FP8
+  - model_name: claude-fable-5
     litellm_params:
       model: openai/Qwen3.6-27B-FP8
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
-  - model_name: claude-opus-4-7
-    litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
-      api_key: sk-vllm-local
-  - model_name: claude-sonnet-4-6
-    litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
-      api_key: sk-vllm-local
-  - model_name: claude-sonnet-4-5
-    litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
-      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
   - model_name: claude-haiku-4-5
     litellm_params:
       model: openai/Qwen3.6-27B-FP8
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
-  - model_name: Qwen3.6-27B-FP8
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-haiku-4-5-20251001
     litellm_params:
       model: openai/Qwen3.6-27B-FP8
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
-litellm_master_key: sk-litellm-proxy
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-0
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-1
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-1-20250805
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-20250514
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-5
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-5-20251101
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-6
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-6-fast
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-7
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-7-fast
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-8
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-8-fast
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-0
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-20250514
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-5
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-5-20250929
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-6
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-5
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # Direct model name for non-Claude Code clients
+  - model_name: 'Qwen3.6-27B-FP8'
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # Alias for testing
+  - model_name: fast
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+litellm_settings:
+  # Concurrency limiting — smooths burst into steady stream.
+  # LiteLLM queues excess requests and sends them as slots free up.
+  max_num_seqs: 8
+
+  # Callbacks — enables built-in telemetry features
+  callbacks: ["prometheus"]
+
+  # Token/spend tracking — records every request's token count and cost
+  store_api_calls: true
+
+  # Request timeout in seconds
+  request_timeout: 600
+
+  # Retry policy
+  retry:
+    max_retries: 2
+    retry_delay: 1.0
+
+  # Response caching — disabled by default.
+  # To enable: set to true. LiteLLM will cache deterministic responses.
+  cache: false
+
+# API keys for per-agent isolation
+api_keys:
+  - key: sk-litellm-proxy
+    metadata:
+      name: "proxy-key"
+      description: "Default proxy API key"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+      - 'Qwen3.6-27B-FP8'
+      - fast
+
+  - key: sk-agent-01
+    metadata:
+      name: "agent-01"
+      description: "Claude Code agent session 01"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+
+  - key: sk-agent-02
+    metadata:
+      name: "agent-02"
+      description: "Claude Code agent session 02"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+
+# Rate limiting (optional — uncomment to enable)
+# global_settings:
+#   rate_limit:
+#     requests: 100
+#     time_window: 60
+
+# Model pricing for spend tracking (optional)
+# model_info:
+#   - model_name: claude-opus-4-8
+#     pricing:
+#       input: 0.015
+#       output: 0.06

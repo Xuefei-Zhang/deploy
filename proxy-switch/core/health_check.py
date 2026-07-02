@@ -44,6 +44,28 @@ def check_vllm_metrics(port: int = 9070, timeout: int = 5) -> HealthResult:
         return HealthResult(healthy=False, engine="vllm", metrics={}, details=f"vLLM unreachable: {e}")
 
 
+# Alias: auto-detect engine and health-check it (replaces hard-coded paths)
+def check_backend(port: int = 9070, timeout: int = 5) -> HealthResult:
+    """Auto-detect engine type and health-check accordingly."""
+    from core.backend_detect import detect
+    info = detect(port, timeout)
+    # Probe the right endpoint based on detected engine
+    url = None
+    try:
+        if info.has_metrics:
+            url = f"http://localhost:{port}/metrics"
+        elif info.supports_openai_api:
+            url = f"http://localhost:{port}/v1/models"
+        else:
+            url = f"http://localhost:{port}/health"
+        req = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            resp.read()
+        return HealthResult(healthy=True, engine=info.engine, metrics={"model": info.model, "api_base": info.api_base}, details=f"{info.engine} healthy on port {port}, model={info.model}")
+    except Exception as e:
+        return HealthResult(healthy=False, engine=info.engine or "unknown", metrics={"model": info.model}, details=f"{info.engine or 'unknown'} port {port} unhealthy: {e}")
+
+
 def check_llama_server(port: int = 9070, timeout: int = 5) -> HealthResult:
     """通过 /v1/models 端点验证 llama-server 健康状态"""
     url = f"http://localhost:{port}/v1/models"

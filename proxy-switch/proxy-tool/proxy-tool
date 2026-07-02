@@ -6,8 +6,10 @@ SERVICE_NAME="cc-switch-proxy"
 PORT=15721
 SERVICE_DIR="$HOME/.config/systemd/user"
 SERVICE_FILE="${SERVICE_DIR}/${SERVICE_NAME}.service"
-LITELLM_CONFIG="$HOME/deploy/proxy-switch/litellm-proxy-config.yaml"
-CC_SWITCH_SCRIPT="$HOME/deploy/proxy-switch/cc-switch-proxy.py"
+PROXY_SWITCH_DIR="$HOME/deploy/proxy-switch"
+LITELLM_TEMPLATE="${PROXY_SWITCH_DIR}/litellm-proxy-config.template.yaml"
+LITELLM_CONFIG="${PROXY_SWITCH_DIR}/litellm-proxy-config.yaml"
+CC_SWITCH_SCRIPT="${PROXY_SWITCH_DIR}/cc-switch-proxy.py"
 UPSTREAM="http://localhost:9070"
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -89,9 +91,14 @@ cmd_switch() {
   fi
 
   # Check prerequisites
-  if [[ "$mode" == "litellm" && ! -f "$LITELLM_CONFIG" ]]; then
-    echo "Error: LiteLLM config not found: $LITELLM_CONFIG" >&2
-    exit 1
+  if [[ "$mode" == "litellm" ]]; then
+    # Auto-generate config with correct backend model
+    echo "Auto-detecting backend model..."
+    python3 "${PROXY_SWITCH_DIR}/core/generate-litellm-config.py" --template "${LITELLM_TEMPLATE}" --output "${LITELLM_CONFIG}" || {
+      echo "Error: LiteLLM config generation failed (backend unreachable?)" >&2
+      exit 1
+    }
+    echo "Config generated: $(grep -m1 'model: openai/' "$LITELLM_CONFIG" | head -1)"
   fi
   if [[ "$mode" == "cc-switch" && ! -f "$CC_SWITCH_SCRIPT" ]]; then
     echo "Error: cc-switch script not found: $CC_SWITCH_SCRIPT" >&2

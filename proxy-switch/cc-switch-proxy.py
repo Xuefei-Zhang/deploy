@@ -23,8 +23,10 @@ MODEL_MAP = {
     "claude-haiku-4-5": "Qwen3.6-27B-FP8",
 }
 
+DEFAULT_MODEL = "Qwen3.6-27B-FP8"
+
 def resolve_model(requested):
-    return MODEL_MAP.get(requested, requested)
+    return MODEL_MAP.get(requested, DEFAULT_MODEL)
 
 class ProxyClient:
     def __init__(self):
@@ -62,7 +64,7 @@ async def proxy_post(path, request, is_anthropic=True):
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"}
 
     session = await client.get_session()
-    log.info(f">>> {path} model={resolved_model} stream={is_stream}")
+    log.info(f">>> {path} model={resolved_model} stream={is_stream} body_chars={len(json.dumps(data))}")
 
     async with session.post(upstream_url, json=data, headers=headers) as resp:
         if resp.status != 200:
@@ -79,16 +81,18 @@ async def proxy_post(path, request, is_anthropic=True):
             try:
                 async for chunk in resp.content.iter_chunked(4096):
                     await resp_obj.write(chunk)
-            except (ConnectionError, asyncio.CancelledError, Exception):
-                pass
+            except (ConnectionError, asyncio.CancelledError, Exception) as e:
+                log.warning(f"Stream broken for {path}: {type(e).__name__}: {e}")
             return resp_obj
         else:
             body = await resp.text()
             return web.Response(status=200, text=body, content_type="application/json")
 
 async def handle_messages(request):
+    raw = await request.text()
+    log.info(f"handle_messages request body size: {len(raw)} chars")
     try:
-        data = await request.json()
+        data = json.loads(raw)
     except json.JSONDecodeError:
         return web.json_response({"error": "Invalid JSON"}, status=400)
     msgs = data.get("messages", [])
@@ -129,7 +133,7 @@ async def proxy_post_with_data(path, request, data, is_anthropic):
         headers = {"Content-Type": "application/json", "Authorization": f"Bearer {API_KEY}"}
 
     session = await client.get_session()
-    log.info(f">>> {path} model={resolved_model} stream={is_stream}")
+    log.info(f">>> {path} model={resolved_model} stream={is_stream} body_chars={len(json.dumps(data))}")
 
     async with session.post(upstream_url, json=data, headers=headers) as resp:
         if resp.status != 200:
@@ -146,8 +150,8 @@ async def proxy_post_with_data(path, request, data, is_anthropic):
             try:
                 async for chunk in resp.content.iter_chunked(4096):
                     await resp_obj.write(chunk)
-            except (ConnectionError, asyncio.CancelledError, Exception):
-                pass
+            except (ConnectionError, asyncio.CancelledError, Exception) as e:
+                log.warning(f"Stream broken for {path}: {type(e).__name__}: {e}")
             return resp_obj
         else:
             body = await resp.text()

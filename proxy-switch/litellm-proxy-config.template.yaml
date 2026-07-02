@@ -1,0 +1,274 @@
+model_list:
+  # All opencode anthropic models — maps to {{BACKEND_MODEL}}
+  - model_name: claude-fable-5
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-haiku-4-5
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-haiku-4-5-20251001
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-0
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-1
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-1-20250805
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-20250514
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-5
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-5-20251101
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-6
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-6-fast
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-7
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-7-fast
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-8
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-opus-4-8-fast
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-0
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-20250514
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-5
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-5-20250929
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-4-6
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  - model_name: claude-sonnet-5
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # Direct model name for non-Claude Code clients
+  - model_name: '{{BACKEND_MODEL}}'
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # Alias for testing
+  - model_name: fast
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+litellm_settings:
+  # Concurrency limiting — smooths burst into steady stream.
+  # LiteLLM queues excess requests and sends them as slots free up.
+  max_num_seqs: 8
+
+  # Callbacks — enables built-in telemetry features
+  callbacks: ["prometheus"]
+
+  # Token/spend tracking — records every request's token count and cost
+  store_api_calls: true
+
+  # Request timeout in seconds
+  request_timeout: 600
+
+  # Retry policy
+  retry:
+    max_retries: 2
+    retry_delay: 1.0
+
+  # Response caching — disabled by default.
+  # To enable: set to true. LiteLLM will cache deterministic responses.
+  cache: false
+
+# API keys for per-agent isolation
+api_keys:
+  - key: sk-litellm-proxy
+    metadata:
+      name: "proxy-key"
+      description: "Default proxy API key"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+      - '{{BACKEND_MODEL}}'
+      - fast
+
+  - key: sk-agent-01
+    metadata:
+      name: "agent-01"
+      description: "Claude Code agent session 01"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+
+  - key: sk-agent-02
+    metadata:
+      name: "agent-02"
+      description: "Claude Code agent session 02"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+
+# ─── Rate Limiting (optional — uncomment to enable) ───
+# general_settings:
+#   master_key: sk-litellm-proxy
+#   rate_limit:
+#     messages_per_minute: 60
+#     token_limit_per_minute: 100000
+#     max_parallel_requests: 10
+
+# ─── Model Pricing (for spend tracking accuracy) ───
+# Uncomment to enable cost tracking:
+# model_info:
+#   - model_name: claude-opus-4-8
+#     litellm_params:
+#       input_cost_per_token: 0.000015
+#       output_cost_per_token: 0.000060
+#       max_tokens: 8192
+#   - model_name: claude-sonnet-4-6
+#     litellm_params:
+#       input_cost_per_token: 0.000003
+#       output_cost_per_token: 0.000015
+#       max_tokens: 8192
+#   - model_name: claude-haiku-4-5
+#     litellm_params:
+#       input_cost_per_token: 0.00000025
+#       output_cost_per_token: 0.00000125
+#       max_tokens: 8192

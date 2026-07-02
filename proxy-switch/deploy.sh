@@ -75,6 +75,7 @@ from core.health_check import (
     check_vllm_metrics,
     check_llama_server,
     check_proxy_health,
+    check_backend,
     print_health_result,
 )
 from core.sub_agent_test import run_sub_agent_test, SubAgentResult
@@ -85,13 +86,25 @@ def check_profile(profile_name: str) -> dict:
     config = load_profile(profile_name)
     results = {}
 
-    # 推理引擎检查
+    # 推理引擎检查 — auto-detect first, then fall back to profile config
     engine = config.get("engine", "vllm")
     port = config.get("port", 9070)
     model_path = config.get("model_path", "")
     model = config.get("model", "?")
 
-    if engine == "vllm":
+    # Auto-detect engine on port (no hard-coding)
+    auto_result = check_backend(port)
+    detected_engine = auto_result.engine
+
+    if detected_engine != "unknown" and auto_result.healthy:
+        # Use auto-detected engine info (handles mismatch between profile config and reality)
+        results["engine"] = {
+            "healthy": auto_result.healthy,
+            "engine": detected_engine,
+            "metrics": auto_result.metrics,
+            "details": auto_result.details,
+        }
+    elif engine == "vllm":
         result = check_vllm_metrics(port)
         results["engine"] = {
             "healthy": result.healthy,
