@@ -19,7 +19,7 @@ write_service() {
   case "$mode" in
     litellm)
       desc="LiteLLM Proxy (port ${PORT})"
-      cmd="/usr/bin/litellm --config ${LITELLM_CONFIG} --port ${PORT} --num_workers 1"
+      cmd="$HOME/.venv/bin/litellm --config ${LITELLM_CONFIG} --port ${PORT} --num_workers 1"
       ;;
     cc-switch)
       desc="CC-Switch Proxy (port ${PORT})"
