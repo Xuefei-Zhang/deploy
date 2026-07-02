@@ -1,0 +1,494 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Deploy 运维手册</title>
+<style>
+:root {
+  --bg: #0d1117; --card: #161b22; --bd: #30363d;
+  --tx: #c9d1d9; --mu: #8b949e; --gr: #3fb950;
+  --rd: #f85149; --or: #d29922; --bl: #58a6ff;
+  --pu: #bc8cff; --cy: #76e3ea;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+  background: var(--bg); color: var(--tx); line-height: 1.7;
+  padding: 2rem; max-width: 1000px; margin: 0 auto;
+}
+h1{font-size:1.8rem;color:var(--cy);margin-bottom:.3rem}
+h2{
+  font-size:1.4rem;color:var(--bl);
+  border-bottom:1px solid var(--bd);padding-bottom:.4rem;
+  margin:2rem 0 .8rem;
+}
+h3{font-size:1.05rem;color:var(--pu);margin:1.2rem 0 .5rem}
+.sub{color:var(--mu);font-size:.85rem;margin-bottom:1.5rem}
+code{
+  background:#1c2333;padding:.12em .35em;border-radius:3px;
+  font-size:.9em;color:var(--or);
+}
+pre{
+  background:#0a0e14;border:1px solid var(--bd);border-radius:6px;
+  padding:.8rem;overflow-x:auto;margin:.6rem 0;font-size:.82rem;line-height:1.5;
+}
+pre code{background:none;padding:0;color:var(--tx)}
+.card{
+  background:var(--card);border:1px solid var(--bd);
+  border-radius:8px;padding:1rem;margin:.8rem 0;
+}
+.ok{background:#0a1a0a;border-left:3px solid var(--gr);color:var(--gr);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem}
+.bad{background:#1a0a0a;border-left:3px solid var(--rd);color:var(--rd);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem}
+.warn{background:#1a1a0a;border-left:3px solid var(--or);color:var(--or);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem}
+table{width:100%;border-collapse:collapse;margin:.8rem 0}
+th,td{padding:.5rem .7rem;border:1px solid var(--bd);font-size:.85rem;text-align:left}
+th{background:#1c2333;color:var(--cy)}
+tr:hover{background:#1c2333}
+.tag{display:inline-block;padding:.1em .45em;border-radius:10px;font-size:.72rem;font-weight:600;margin:0 .15em}
+.g{background:#238636}.r{background:#da3633}.o{background:#9e6a03}.b{background:#1f6feb}.p{background:#8957e5}
+.pile{display:flex;align-items:center;gap:0;overflow-x:auto;margin:1rem 0}
+.pile .n{background:var(--card);border:2px solid var(--bd);border-radius:8px;padding:.8rem;min-width:150px;text-align:center;flex-shrink:0}
+.pile .n .t{font-weight:700;margin-bottom:.15rem}
+.pile .n .d{font-size:.73rem;color:var(--mu)}
+.pile .a{font-size:1.2rem;color:var(--mu);padding:0 .5rem;text-align:center}
+.pile .a .dl{display:block;font-size:.58rem;color:var(--mu);margin-top:.15rem}
+.cmd{background:#0a0e14;border:1px solid var(--bd);border-radius:6px;padding:.6rem 1rem;margin:.3rem 0;font-family:'SF Mono',Consolas,monospace;font-size:.85rem;color:var(--cy);display:inline-block}
+.cmd::before{content:"$ ";color:var(--mu)}
+.step{display:flex;gap:.8rem;margin:.6rem 0}
+.step .sn{background:var(--bd);color:var(--cy);border-radius:50%;width:24px;height:24px;display:flex;align-items:center;justify-content:center;font-size:.78rem;flex-shrink:0;margin-top:2px}
+.step .sc{flex:1}
+.tip{background:#1a1a2a;border-left:3px solid var(--pu);padding:.5rem;border-radius:4px;margin:.5rem 0;font-size:.85rem;color:var(--pu)}
+</style>
+</head>
+<body>
+
+<h1>🔧 Deploy 运维手册</h1>
+<p class="sub">Claude Code → 本地大模型 完整链路操作指南</p>
+
+<!-- ============================ -->
+<h2>目录</h2>
+<!-- ============================ -->
+
+<ol>
+  <li><a href="#arch" style="color:var(--bl)">架构总览</a></li>
+  <li><a href="#daily" style="color:var(--bl)">日常使用</a></li>
+  <li><a href="#model" style="color:var(--bl)">切换模型</a></li>
+  <li><a href="#proxy" style="color:var(--bl)">切换代理 (Proxy)</a></li>
+  <li><a href="#both" style="color:var(--bl)">链路两端联动切换</a></li>
+  <li><a href="#troubleshoot" style="color:var(--bl)">问题排查</a></li>
+  <li><a href="#reference" style="color:var(--bl)">命令速查表</a></li>
+</ol>
+
+<!-- ============================ -->
+<h2 id="arch">1. 架构总览</h2>
+<!-- ============================ -->
+
+<p>整个系统分为两层，每层有独立的生命周期管理工具：</p>
+
+<div class="pile">
+  <div class="n">
+    <div class="t">Claude Code</div>
+    <div class="d">ANTHROPIC_BASE_URL<br>= :15721</div>
+  </div>
+  <div class="a">→<span class="dl">:15721<br>Anthropic API</span></div>
+  <div class="n">
+    <div class="t">Proxy 层</div>
+    <div class="d"><b>proxy-tool</b> 管理<br>cc-switch / LiteLLM</div>
+  </div>
+  <div class="a">→<span class="dl">:9070<br>HTTP</span></div>
+  <div class="n">
+    <div class="t">模型层</div>
+    <div class="d"><b>vllm_fp8 / qwopus / qwen35b</b> 管理<br>vLLM / llama.cpp</div>
+  </div>
+</div>
+
+<table>
+<tr><th>层</th><th>管理工具</th><th>端口</th><th>可选引擎</th></tr>
+<tr><td>Proxy 层</td><td><code>proxy-tool</code></td><td>15721</td><td>cc-switch / LiteLLM</td></tr>
+<tr><td>模型层 - vLLM</td><td><code>vllm_fp8</code> / <code>qwopus</code></td><td>9070</td><td>vLLM + Qwen3.6-27B-FP8 / Qwopus</td></tr>
+<tr><td>模型层 - llama.cpp</td><td><code>qwen35b</code></td><td>9070</td><td>llama-server + Qwen3.6-35B-A3B-GGUF</td></tr>
+</table>
+
+<div class="tip">
+💡 <b>端口 9070 互斥</b>：三个模型共享端口 9070，一次只能跑一个。切换模型前必须先停掉当前模型。
+</div>
+
+<!-- ============================ -->
+<h2 id="daily">2. 日常使用</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>2.1 启动完整链路（模型 + Proxy）</h3>
+
+<p><b>步骤 1：启动模型</b></p>
+<pre><code>vllm_fp8 start              # 启动 Qwen3.6-27B-FP8（默认模型）
+# 或
+qwen35b start               # 启动 Qwen3.6-35B-A3B-GGUF
+# 或
+qwopus start                 # 启动 Qwopus</code></pre>
+
+<p>等待控制台输出 <code>[vLLM] ready in XXs</code> 或 <code>Ready in XXs</code>。</p>
+
+<p><b>步骤 2：启动 Proxy（如果只跑了一层）</b></p>
+<pre><code>proxy-tool switch cc-switch  # 切换到 cc-switch 模式（会写 service + 启动）</code></pre>
+
+<p><b>步骤 3：验证链路</b></p>
+<pre><code>curl http://localhost:15721/v1/models     # 应返回模型列表
+curl http://localhost:15721/health         # 应返回 {"status":"ok"}
+
+# 验证 Anthropic API 格式可用
+curl -X POST http://localhost:15721/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{"model":"claude-sonnet-4-6","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}'</code></pre>
+
+<div class="ok">
+✅ 完整链路就绪后，Claude Code 设置 <code>ANTHROPIC_BASE_URL=http://127.0.0.1:15721</code> 即可使用。
+</div>
+</div>
+
+<div class="card">
+<h3>2.2 查看状态</h3>
+
+<pre><code># 模型状态
+vllm_fp8 status             # vLLM 模型状态 + GPU + 实时指标
+qwopus status               # Qwopus 模型状态
+qwen35b status              # qwen35b 模型状态
+
+# Proxy 状态
+proxy-tool status           # 当前模式 (cc-switch/litellm) + systemd 状态
+
+# 统一健康检查
+cd proxy-switch && ./deploy.sh --profile vllm-prod   # 全链路健康检查</code></pre>
+</div>
+
+<div class="card">
+<h3>2.3 停止链路</h3>
+
+<pre><code># 停止模型（不影响 Proxy）
+vllm_fp8 stop               # 停止 vLLM 模型
+qwen35b stop                # 停止 llama.cpp 模型
+
+# 停止 Proxy（不影响模型）
+proxy-tool stop             # 停止 Proxy 服务
+
+# 全部停止
+proxy-tool stop && vllm_fp8 stop</code></pre>
+</div>
+
+<div class="card">
+<h3>2.4 查看日志</h3>
+
+<pre><code>proxy-tool logs [行数]       # 查看 Proxy 日志（默认 50 行，-f 持续跟踪）
+journalctl --user -u vllm-fp8 -n 50 --no-pager   # vLLM 日志
+journalctl --user -u qwen35b -n 50 --no-pager    # llama.cpp 日志
+
+# 生成模型使用报告
+vllm_fp8 report             # 今日 Token / 成本 / 吞吐量摘要</code></pre>
+</div>
+
+<!-- ============================ -->
+<h2 id="model">3. 切换模型</h2>
+<!-- ============================ -->
+
+<p>系统支持三个模型，共享端口 9070，一次只能跑一个。</p>
+
+<table>
+<tr><th>命令</th><th>模型</th><th>引擎</th><th>显存</th></tr>
+<tr><td><code>vllm_fp8</code></td><td>Qwen3.6-27B-FP8</td><td>vLLM</td><td>~29 GB</td></tr>
+<tr><td><code>qwopus</code></td><td>Qwopus3.6-27B-v2-FP8</td><td>vLLM</td><td>~29 GB</td></tr>
+<tr><td><code>qwen35b</code></td><td>Qwen3.6-35B-A3B-GGUF</td><td>llama-server</td><td>~9 GB</td></tr>
+</table>
+
+<div class="card">
+<h3>3.1 标准切换流程</h3>
+
+<div class="step">
+<div class="sn">1</div>
+<div class="sc"><b>停当前模型</b>
+<pre><code>vllm_fp8 stop</code></pre>
+<div class="tip">⚠️ 停模型后端口 9070 释放，Proxy 层不受影响，只是上游暂时不可达。</div>
+</div>
+</div>
+
+<div class="step">
+<div class="sn">2</div>
+<div class="sc"><b>启动目标模型</b>
+<pre><code>qwen35b start               # 切换到 GGUF 模型（显存占用少）
+# 或
+qwopus start                 # 切换到 Qwopus 模型
+
+# 等待输出 "Ready in XXs"</code></pre>
+</div>
+</div>
+
+<div class="step">
+<div class="sn">3</div>
+<div class="sc"><b>验证</b>
+<pre><code>curl http://localhost:9070/v1/models   # 新模型应在列表中</code></pre>
+</div>
+</div>
+
+</div>
+
+<div class="card">
+<h3>3.2 特殊场景：启用 YaRN 长上下文</h3>
+
+<pre><code># 使用 model-deploy 统一 CLI 启动（支持 YaRN）
+deploy start --profile qwen35b --yarn     # GGUF + YaRN (1M context)
+deploy start --profile vllm-prod --yarn   # vLLM + YaRN</code></pre>
+
+<div class="warn">
+⚠️ YaRN 会占用更多显存，确保 GPU 内存充足。
+</div>
+</div>
+
+<!-- ============================ -->
+<h2 id="proxy">4. 切换代理 (Proxy)</h2>
+<!-- ============================ -->
+
+<p>Proxy 层位于 Claude Code 和模型之间，负责模型名映射和请求格式转换。</p>
+
+<table>
+<tr><th>模式</th><th>说明</th><th>适用场景</th></tr>
+<tr><td><b>cc-switch</b> ✅ 推荐</td><td>Python aiohttp 单文件代理（~200 行）</td><td>日常使用，轻量稳定，秒级启动</td></tr>
+<tr><td><b>LiteLLM</b></td><td>标准 LiteLLM 代理（需安装 litellm）</td><td>需要更完善的 API 兼容性时备用</td></tr>
+</table>
+
+<div class="card">
+<h3>4.1 切换 Proxy 模式</h3>
+
+<pre><code># 切换到 cc-switch 模式
+proxy-tool switch cc-switch
+
+# 切换到 LiteLLM 模式
+proxy-tool switch litellm
+
+# 查看当前模式
+proxy-tool status</code></pre>
+
+<p><b>切换过程（约 5-30 秒）：</b></p>
+<ol>
+  <li>停止当前 Proxy</li>
+  <li>重新生成 systemd service 文件（写入正确路径）</li>
+  <li>启动新 Proxy</li>
+  <li>等待端口 15721 就绪</li>
+</ol>
+
+<div class="ok">
+✅ 切换 Proxy <b>不影响</b>模型层运行，模型继续监听 9070。
+</div>
+</div>
+
+<div class="card">
+<h3>4.2 Proxy 日常管理</h3>
+
+<pre><code>proxy-tool switch cc-switch   # ⭐ 切换并启动（最常用）
+proxy-tool start              # 启动（使用现有 service 文件）
+proxy-tool stop               # 停止
+proxy-tool restart            # 重启
+proxy-tool status             # 查看状态和当前模式
+proxy-tool logs               # 查看日志（-f 持续跟踪）</code></pre>
+
+<div class="bad">
+🚨 <b>重要：</b>如果文件路径有变化（如重构后），务必用 <code>proxy-tool switch</code> 而非 <code>proxy-tool start</code>。<br>
+<code>switch</code> 会重新生成 systemd service 文件，<code>start</code> 只启动现有的 service。
+</div>
+</div>
+
+<!-- ============================ -->
+<h2 id="both">5. 链路两端联动切换</h2>
+<!-- ============================ -->
+
+<p>在不同模型和 Proxy 组合间切换的完整流程：</p>
+
+<div class="card">
+<h3>5.1 切换模型 + Proxy 保持 cc-switch</h3>
+
+<pre><code># 最常见场景：换模型，Proxy 不动
+vllm_fp8 stop                # 停旧模型
+qwen35b start                # 启新模型
+# Proxy 继续在 15721，自动转发到新模型（端口 9070 不变）</code></pre>
+
+<div class="ok">
+✅ 这是最流畅的场景。模型换了，Proxy 不用动，Claude Code 也不用动。
+</div>
+</div>
+
+<div class="card">
+<h3>5.2 切换 Proxy + 模型保持不变</h3>
+
+<pre><code># Proxy 切换，模型不动
+proxy-tool switch litellm     # 换到 LiteLLM
+# 模型继续在 9070，Proxy 换到 15721 用 LiteLLM</code></pre>
+
+<div class="ok">
+✅ Proxy 切换不影响模型运行，切换期间（5-30 秒）Claude Code 请求会失败，重试即可。
+</div>
+</div>
+
+<div class="card">
+<h3>5.3 完整链路切换（全换）</h3>
+
+<pre><code># 场景：从 vLLM + cc-switch → llama.cpp + LiteLLM
+
+# 1. 停旧模型
+vllm_fp8 stop
+
+# 2. 启新模型
+qwen35b start
+
+# 3. 切换 Proxy
+proxy-tool switch litellm
+
+# 4. 验证
+curl http://localhost:15721/v1/models   # 应返回模型列表
+curl http://localhost:15721/health        # 应返回 {"status":"ok"}</code></pre>
+
+<div class="tip">
+💡 可以先启动模型再切换 Proxy（顺序无关），但模型必须先在 9070 就绪，否则 Proxy 启动后健康检查会看到上游不可达。
+</div>
+</div>
+
+<div class="card">
+<h3>5.4 链路拓扑速查</h3>
+
+<table>
+<tr><th>链路</th><th>Claude Code →</th><th>Proxy →</th><th>模型</th><th>适用场景</th></tr>
+<tr><td><b>vLLM + cc-switch</b></td><td>:15721</td><td>cc-switch</td><td>Qwen3.6-27B-FP8</td><td><span class="tag g">日常主力</span></td></tr>
+<tr><td><b>vLLM + LiteLLM</b></td><td>:15721</td><td>LiteLLM</td><td>Qwen3.6-27B-FP8</td><td>验证 LiteLLM 兼容性</td></tr>
+<tr><td><b>llama.cpp + cc-switch</b></td><td>:15721</td><td>cc-switch</td><td>Qwen3.6-35B-A3B-GGUF</td><td>省显存（~9 GB）</td></tr>
+<tr><td><b>直连（无 Proxy）</b></td><td>:9070</td><td>无</td><td>任意模型</td><td>调试、快速测试</td></tr>
+</table>
+
+<p>Claude Code 的 <code>ANTHROPIC_BASE_URL</code> 决定了走哪条链路：</p>
+<pre><code>ANTHROPIC_BASE_URL=http://127.0.0.1:15721    # 走 Proxy（日常推荐）
+ANTHROPIC_BASE_URL=http://127.0.0.1:9070     # 直连模型（调试用）</code></pre>
+</div>
+
+<!-- ============================ -->
+<h2 id="troubleshoot">6. 问题排查</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>6.1 Proxy 启动失败（exit code 2）</h3>
+
+<div class="bad">
+症状：<code>proxy-tool status</code> 显示 State: inactive，systemd 日志显示 exit-code
+</div>
+<p><b>原因：</b>systemd service 文件中 <code>ExecStart</code> 路径指向了一个不存在的文件。</p>
+<p><b>修复：</b></p>
+<pre><code>proxy-tool switch cc-switch    # ⭐ 重新生成 service 文件（路径自动修正）</code></pre>
+</div>
+
+<div class="card">
+<h3>6.2 API 连接失败 / Claude Code 报错</h3>
+
+<div class="bad">
+症状：Claude Code 显示 "API connection failed" 或重试多次后放弃
+</div>
+<p><b>步骤 1：检查 Proxy 是否在运行</b></p>
+<pre><code>proxy-tool status              # State: active (running) 应为绿色
+curl http://localhost:15721/health   # 应返回 {"status":"ok"}</code></pre>
+
+<p><b>步骤 2：检查模型是否在运行</b></p>
+<pre><code>curl http://localhost:9070/v1/models   # 应返回模型列表</code></pre>
+
+<p><b>步骤 3：检查 Proxy 日志</b></p>
+<pre><code>proxy-tool logs 20            # 看最近的 20 行日志</code></pre>
+
+<div class="warn">
+⚠️ 常见错误：vLLM 返回 500 "max context length exceeded" → 说明上下文超限了。<br>
+解法：在新会话中使用，或调小 <code>max_tokens</code>，或启动时加大 <code>--max-model-len</code>。
+</div>
+</div>
+
+<div class="card">
+<h3>6.3 端口冲突</h3>
+
+<div class="bad">
+症状：启动模型时提示端口已占用
+</div>
+<pre><code>ss -tlnp | grep 9070          # 看谁占用了 9070
+ss -tlnp | grep 15721         # 看谁占用了 15721
+
+# 如果不需要当前进程，可以停掉
+vllm_fp8 stop                 # 停 vLLM
+proxy-tool stop               # 停 Proxy</code></pre>
+</div>
+
+<div class="card">
+<h3>6.4 查看完整诊断信息</h3>
+
+<pre><code># 统一健康检查（推荐）
+cd proxy-switch && ./deploy.sh --profile vllm-prod
+
+# 带端到端测试的健康检查
+cd proxy-switch && ./deploy.sh --profile vllm-prod --sub-agent
+
+# 单独检查每个组件
+curl http://localhost:15721/health         # Proxy 健康
+curl http://localhost:15721/v1/models      # Proxy 模型列表
+curl http://localhost:9070/v1/models       # 模型层模型列表
+nvidia-smi                                 # GPU 状态</code></pre>
+</div>
+
+<!-- ============================ -->
+<h2 id="reference">7. 命令速查表</h2>
+<!-- ============================ -->
+
+<div class="card">
+<h3>模型管理</h3>
+<table>
+<tr><th>命令</th><th>说明</th></tr>
+<tr><td><code>vllm_fp8 start</code></td><td>启动 Qwen3.6-27B-FP8 (vLLM)</td></tr>
+<tr><td><code>vllm_fp8 stop</code></td><td>停止</td></tr>
+<tr><td><code>vllm_fp8 status</code></td><td>状态 + GPU + 实时指标</td></tr>
+<tr><td><code>vllm_fp8 report</code></td><td>今日使用报告</td></tr>
+<tr><td><code>qwopus start</code></td><td>启动 Qwopus (vLLM)</td></tr>
+<tr><td><code>qwopus stop</code></td><td>停止</td></tr>
+<tr><td><code>qwen35b start</code></td><td>启动 Qwen3.6-35B-A3B-GGUF (llama.cpp)</td></tr>
+<tr><td><code>qwen35b stop</code></td><td>停止</td></tr>
+<tr><td><code>deploy start --profile &lt;name&gt; [--yarn]</code></td><td>统一 CLI 启动（支持 YaRN）</td></tr>
+<tr><td><code>deploy stop --profile &lt;name&gt;</code></td><td>统一 CLI 停止</td></tr>
+<tr><td><code>deploy status</code></td><td>统一状态查看</td></tr>
+<tr><td><code>deploy list</code></td><td>列出所有可用 profile</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h3>Proxy 管理</h3>
+<table>
+<tr><th>命令</th><th>说明</th></tr>
+<tr><td><code>proxy-tool switch cc-switch</code></td><td>⭐ 切换并启动 cc-switch 模式</td></tr>
+<tr><td><code>proxy-tool switch litellm</code></td><td>切换到 LiteLLM 模式</td></tr>
+<tr><td><code>proxy-tool start</code></td><td>启动现有 service</td></tr>
+<tr><td><code>proxy-tool stop</code></td><td>停止</td></tr>
+<tr><td><code>proxy-tool restart</code></td><td>重启</td></tr>
+<tr><td><code>proxy-tool status</code></td><td>查看状态 + 模式</td></tr>
+<tr><td><code>proxy-tool logs [N]</code></td><td>查看日志（-f 持续跟踪）</td></tr>
+</table>
+</div>
+
+<div class="card">
+<h3>健康检查 &amp; 调试</h3>
+<table>
+<tr><th>命令</th><th>说明</th></tr>
+<tr><td><code>cd proxy-switch && ./deploy.sh --profile vllm-prod</code></td><td>全链路健康检查</td></tr>
+<tr><td><code>cd proxy-switch && ./deploy.sh --sub-agent</code></td><td>全链路 + 端到端测试</td></tr>
+<tr><td><code>curl localhost:15721/health</code></td><td>Proxy 健康</td></tr>
+<tr><td><code>curl localhost:15721/v1/models</code></td><td>Proxy 模型列表</td></tr>
+<tr><td><code>curl localhost:9070/v1/models</code></td><td>模型层模型列表</td></tr>
+<tr><td><code>nvidia-smi</code></td><td>GPU 状态</td></tr>
+<tr><td><code>ss -tlnp</code></td><td>端口监听状态</td></tr>
+</table>
+</div>
+
+<hr style="border-color:var(--bd);margin:2rem 0">
+
+<footer style="color:var(--mu);font-size:.8rem;text-align:center">
+<p>Generated on 2026-07-02 — Deploy Ops Guide</p>
+</footer>
+
+</body>
+</html>

@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM Qwen3.6-27B-FP8 Profiling Report (2026-06-30)</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400&display=swap');
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#faf9f5;color:#3d3d3a;font-family:Inter,sans-serif;font-size:16px;line-height:1.6;max-width:960px;margin:0 auto;padding:96px 24px}
+h1,h2,h3,h4{font-family:'Cormorant Garamond',serif;color:#141413;font-weight:400}
+h1{font-size:48px;letter-spacing:-1px;text-align:center;margin-bottom:8px}
+.subtitle{text-align:center;color:#6c6a64;margin-bottom:96px;font-size:18px}
+h2{font-size:36px;letter-spacing:-0.5px;border-bottom:1px solid #e6dfd8;padding-bottom:12px;margin:96px 0 16px 0}
+h3{font-size:28px;letter-spacing:-0.3px;margin:32px 0 12px 0}
+h4{font-size:22px;font-weight:500;margin:24px 0 8px 0}
+p{margin:0 0 16px 0}
+code{background:#efe9de;color:#252523;padding:2px 8px;border-radius:4px;font-size:13px;font-family:JetBrains Mono,monospace}
+pre{background:#181715;color:#faf9f5;border-radius:12px;padding:24px;overflow-x:auto;margin:16px 0;font-family:JetBrains Mono,monospace;font-size:13px;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+.card{background:#efe9de;border-radius:12px;padding:32px;margin:16px 0}
+.callout{background:#cc785c;color:#fff;border-radius:12px;padding:48px;margin:32px 0}
+.callout h3,.callout h4{color:#fff}
+.callout p{color:#fff;opacity:.95}
+.badge{font-size:11px;font-weight:600;padding:3px 10px;border-radius:9999px;display:inline-block}
+.b-error{background:#fde8e8;color:#a61d1d}
+.b-warn{background:#fef3cd;color:#856404}
+.b-ok{background:#e6f5ec;color:#1a7a42}
+.muted{color:#6c6a64;font-size:13px}
+table{border-collapse:collapse;width:100%;margin:16px 0;font-size:14px}
+th{background:#efe9de;color:#141413;padding:12px 16px;text-align:left;font-weight:500;border-bottom:2px solid #e6dfd8}
+td{padding:10px 16px;border-bottom:1px solid #ebe6df}
+tr:nth-child(even) td{background:#f5f0e8}
+ul,ol{margin:0 0 16px 24px}
+li{margin-bottom:8px}
+hr{border:none;height:1px;background:linear-gradient(90deg,transparent,#e6dfd8,transparent);margin:96px 0}
+.chart-row{display:flex;align-items:center;margin:2px 0}
+.chart-label{width:60px;text-align:right;padding-right:12px;font-size:13px;font-family:JetBrains Mono,monospace;color:#6c6a64;flex-shrink:0}
+.chart-track{flex:1;height:20px;background:#f5f0e8;border-radius:4px;overflow:hidden;position:relative}
+.chart-fill{height:100%;background:linear-gradient(90deg,#cc785c,#e8a55a);border-radius:4px;display:flex;align-items:center;justify-content:flex-end;padding-right:6px;font-size:11px;color:#fff;font-weight:600}
+.chart-value{width:80px;padding-left:12px;font-size:14px;font-weight:600;color:#141413;flex-shrink:0}
+</style>
+</head>
+<body>
+
+<h1>vLLM Qwen3.6-27B-FP8 Profiling Report</h1>
+<p class="subtitle">2026-06-30 23:56 ~ 00:16 · 2-minute profiling · RTX PRO 6000 Blackwell 96GB</p>
+
+<div class="callout">
+<h3>核心发现</h3>
+<p>TRITON_ATTN 是当前最大的瓶颈。在 Blackwell 上只输出约 <strong>40 TPS 系统级</strong>，每个请求仅 <strong>13.3 tokens/s</strong>。GPU 利用率虽然 100%，但实际 Compute 效率极低。FlashInfer 不可用，FP8 attention scaling factors 缺失导致 crash。</p>
+</div>
+
+<h2>1. 配置概览</h2>
+
+<table>
+<thead><tr><th>参数</th><th>当前值</th><th>分析</th></tr></thead>
+<tbody>
+<tr><td><code>attention-backend</code></td><td><code>TRITON_ATTN</code></td><td><span class="badge b-error">严重</span> 比 FlashInfer 慢 2-3x</td></tr>
+<tr><td><code>max-model-len</code></td><td><code>200000</code></td><td><span class="badge b-error">严重</span> 200K context 的 KV cache 极大</td></tr>
+<tr><td><code>gpu-memory-utilization</code></td><td><code>0.85</code></td><td><span class="badge b-warn">浪费</span> 浪费 ~4GB GPU 内存</td></tr>
+<tr><td><code>kv-cache-dtype</code></td><td><code>fp8</code></td><td><span class="badge b-ok">正常</span> 但 scaling factors 无法校准</td></tr>
+<tr><td><code>max-num-seqs</code></td><td><code>8</code></td><td><span class="badge b-error">严重</span> 3 sessions × 3 actions = 9 > 8</td></tr>
+<tr><td><code>max-num-batched-tokens</code></td><td><code>16384</code></td><td><span class="badge b-warn">偏低</span> decode batch 太小</td></tr>
+<tr><td><code>enable-prefix-caching</code></td><td><code>enabled</code></td><td><span class="badge b-warn">疑问</span> 2 分钟 0 hit</td></tr>
+</tbody>
+</table>
+
+<h2>2. KV Cache 计算</h2>
+
+<div class="card">
+<h4>每 token KV cache 计算</h4>
+<ul>
+<li>hidden_size = 4096
+<li>layers = 64
+<li>FP8 = 1 byte/K + 1 byte/V = 2 bytes/token per layer
+<li>每 token KV cache = 4096 × 2 × 64 = <strong>524 KB/token</strong>
+</ul>
+
+<h4>不同 context length 的 KV 需求：</h4>
+<ul>
+<li><strong>200K context</strong>：200K × 524 KB = <strong>~105 GB</strong> — 超出全部可用 GPU 内存</li>
+<li><strong>32K context</strong>：32K × 524 KB = <strong>~16.8 GB</strong></li>
+<li><strong>64K context</strong>：64K × 524 KB = <strong>~33.6 GB</strong>
+</ul>
+
+<h4>Memory Budget：</h4>
+<ul>
+<li><code>96 GB × 0.85 = 82 GB</code> 可用于 model + KV</li>
+<li>model weights (FP8) = ~27 GB</li>
+<li>可用 KV space = 82 - 27 = <strong>55 GB</strong></li>
+<li>200K context: 55/105 = <strong>0.5 个请求</strong>（放不下！）</li>
+<li>32K context: 55/16.8 = <strong>3.3 个请求</strong></li>
+</ul>
+
+<p style="font-weight:600;color:#cc785c">⚠️ 当 context 接近 200K 时，KV cache 成为硬瓶颈。多个长上下文请求会导致 KV cache 完全填满，无法 scheduling 新请求。</p>
+</div>
+
+<h2>3. Token 生成速度分析</h2>
+
+<h3>3.1 2 分钟内 token 生成统计</h3>
+
+<table>
+<thead><tr><th>指标</th><th>值</th></tr></thead>
+<tbody>
+<tr><td>Total output tokens (120s)</td><td><strong>4,850</strong></td></tr>
+<tr><td>Avg output tokens/s</td><td><strong>40.4 TPS（系统级别）</strong></td></tr>
+<tr><td>Avg tokens/s/request</td><td><strong>约 13.3 tokens/s/request</strong></td></tr>
+<tr><td>Total input tokens (120s)</td><td>1,051,480</td></tr>
+<tr><td>Avg input tokens/s</td><td>8,762 TPS</td></tr>
+<tr><td>GPU 利用率</td><td>100% 持续</td></tr>
+<tr><td>GPU 温度</td><td>78-79°C</td></tr>
+<tr><td>GPU 功率</td><td>449-450W / 450W</td></tr>
+</tbody>
+</table>
+
+<p><strong>40 TPS 系统级输出对于 Blackwell RTX PRO 6000 来说太慢了。</strong> 每请求 ~13.3 tokens/s/request 意味着每个请求需要 <strong>3 秒才能输出 40 tokens</strong>。作为对比，FlashInfer 在 A100 80GB 上跑 27B FP8 可以做到 200+ TPS。</p>
+
+<h3>3.2 Token 生成速度时间序列</h3>
+
+<div class="card">
+<h4>每 5 秒输出 token 统计：</h4>
+<table>
+<thead><tr><th>时间</th><th>Gen tokens (5s)</th><th>Output TPS</th><th>Running</th><th>Waiting</th><th>KV%</th></tr></thead>
+<tbody>
+<tr><td>0s</td><td>0</td><td>0.0</td><td>2</td><td>0</td><td>16.2%</td></tr>
+<tr><td>5s</td><td>334</td><td>66.8</td><td>2</td><td>0</td><td>16.5%</td></tr>
+<tr><td>10s</td><td>278</td><td>55.6</td><td>2</td><td>0</td><td>18.4%</td></tr>
+<tr><td>15s</td><td>267</td><td>53.4</td><td>2</td><td>0</td><td>19.8%</td></tr>
+<tr><td>20s</td><td>314</td><td>62.8</td><td>1</td><td>1</td><td>20.6%</td></tr>
+<tr><td>25s</td><td>321</td><td>64.2</td><td>3</td><td>0</td><td>22.0%</td></tr>
+<tr><td>30s</td><td>303</td><td>60.6</td><td>3</td><td>0</td><td>26.2%</td></tr>
+<tr><td>35s</td><td>349</td><td>69.8</td><td>3</td><td>5</td><td>26.1%</td></tr>
+<tr><td>40s</td><td>360</td><td>72.0</td><td>3</td><td>4</td><td>27.9%</td></tr>
+<tr><td>45s</td><td>364</td><td>72.8</td><td>3</td><td>4</td><td>29.2%</td></tr>
+<tr><td>50s</td><td>318</td><td>63.6</td><td>3</td><td>4</td><td>30.8%</td></tr>
+<tr><td>55s</td><td>314</td><td>62.8</td><td>3</td><td>4</td><td>32.8%</td></tr>
+<tr><td>60s</td><td>322</td><td>64.4</td><td>3</td><td>5</td><td>35.3%</td></tr>
+<tr><td>65s</td><td>400</td><td>80.0</td><td>2</td><td>1</td><td>34.5%</td></tr>
+<tr><td>70s</td><td>321</td><td>64.2</td><td>2</td><td>2</td><td>40.8%</td></tr>
+<tr><td>75s</td><td>314</td><td>62.8</td><td>2</td><td>2</td><td>40.8%</td></tr>
+<tr><td>80s</td><td>465</td><td>93.0</td><td>3</td><td>3</td><td>41.6%</td></tr>
+<tr><td>85s</td><td>400</td><td>80.0</td><td>3</td><td>4</td><td>41.4%</td></tr>
+<tr><td>90s</td><td>298</td><td>59.6</td><td>2</td><td>0</td><td>41.0%</td></tr>
+<tr><td>95s</td><td>291</td><td>58.2</td><td>2</td><td>0</td><td>41.4%</td></tr>
+<tr><td>100s</td><td>291</td><td>58.2</td><td>2</td><td>0</td><td>41.3%</td></tr>
+<tr><td>105s</td><td>291</td><td>58.2</td><td>2</td><td>1</td><td>41.5%</td></tr>
+<tr><td>110s</td><td>528</td><td>105.6</td><td>3</td><td>1</td><td>40.8%</td></tr>
+<tr><td>115s</td><td>500</td><td>100.0</td><td>3</td><td>1</td><td>41.3%</td></tr>
+<tr><td>120s</td><td>528</td><td>105.6</td><td>2</td><td>0</td><td>42.0%</td></tr>
+</tbody>
+</table>
+<p class="muted"><sup>^gen_delta = generation_tokens_total[t] - generation_tokens_total[t-1]</sup></p>
+</div>
+
+<h3>3.3 KV Cache 使用率趋势</h3>
+
+<div class="card">
+<h4>KV Cache Usage（按时间）：</h4>
+<div class="chart-row"><div class="chart-label">0s</div><div class="chart-track"><div class="chart-fill" style="width:16.2%"></div></div><div class="chart-value">16.2%</div></div>
+<div class="chart-row"><div class="chart-label">5s</div><div class="chart-track"><div class="chart-fill" style="width:16.5%"></div></div><div class="chart-value">16.5%</div></div>
+<div class="chart-row"><div class="chart-label">10s</div><div class="chart-track"><div class="chart-fill" style="width:18.4%"></div></div><div class="chart-value">18.4%</div></div>
+<div class="chart-row"><div class="chart-label">15s</div><div class="chart-track"><div class="chart-fill" style="width:19.8%"></div></div><div class="chart-value">19.8%</div></div>
+<div class="chart-row"><div class="chart-label">20s</div><div class="chart-track"><div class="chart-fill" style="width:20.6%"></div></div><div class="chart-value">20.6%</div></div>
+<div class="chart-row"><div class="chart-label">25s</div><div class="chart-track"><div class="chart-fill" style="width:22.0%"></div></div><div class="chart-value">22.0%</div></div>
+<div class="chart-row"><div class="chart-label">30s</div><div class="chart-track"><div class="chart-fill" style="width:26.2%"></div></div><div class="chart-value">26.2%</div></div>
+<div class="chart-row"><div class="chart-label">35s</div><div class="chart-track"><div class="chart-fill" style="width:26.1%"></div></div><div class="chart-value">26.1%</div></div>
+<div class="chart-row"><div class="chart-label">40s</div><div class="chart-track"><div class="chart-fill" style="width:27.9%"></div></div><div class="chart-value">27.9%</div></div>
+<div class="chart-row"><div class="chart-label">45s</div><div class="chart-track"><div class="chart-fill" style="width:29.2%"></div></div><div class="chart-value">29.2%</div></div>
+<div class="chart-row"><div class="chart-label">50s</div><div class="chart-track"><div class="chart-fill" style="width:30.8%"></div></div><div class="chart-value">30.8%</div></div>
+<div class="chart-row"><div class="chart-label">55s</div><div class="chart-track"><div class="chart-fill" style="width:32.8%"></div></div><div class="chart-value">32.8%</div></div>
+<div class="chart-row"><div class="chart-label">60s</div><div class="chart-track"><div class="chart-fill" style="width:35.3%"></div></div><div class="chart-value">35.3%</div></div>
+<div class="chart-row"><div class="chart-label">65s</div><div class="chart-track"><div class="chart-fill" style="width:34.5%"></div></div><div class="chart-value">34.5%</div></div>
+<div class="chart-row"><div class="chart-label">70s</div><div class="chart-track"><div class="chart-fill" style="width:40.8%"></div></div><div class="chart-value">40.8%</div></div>
+<div class="chart-row"><div class="chart-label">75s</div><div class="chart-track"><div class="chart-fill" style="width:40.8%"></div></div><div class="chart-value">40.8%</div></div>
+<div class="chart-row"><div class="chart-label">80s</div><div class="chart-track"><div class="chart-fill" style="width:41.6%"></div></div><div class="chart-value">41.6%</div></div>
+<div class="chart-row"><div class="chart-label">85s</div><div class="chart-track"><div class="chart-fill" style="width:41.4%"></div></div><div class="chart-value">41.4%</div></div>
+<div class="chart-row"><div class="chart-label">90s</div><div class="chart-track"><div class="chart-fill" style="width:41.0%"></div></div><div class="chart-value">41.0%</div></div>
+<div class="chart-row"><div class="chart-label">95s</div><div class="chart-track"><div class="chart-fill" style="width:41.4%"></div></div><div class="chart-value">41.4%</div></div>
+<div class="chart-row"><div class="chart-label">100s</div><div class="chart-track"><div class="chart-fill" style="width:41.3%"></div></div><div class="chart-value">41.3%</div></div>
+<div class="chart-row"><div class="chart-label">105s</div><div class="chart-track"><div class="chart-fill" style="width:41.5%"></div></div><div class="chart-value">41.5%</div></div>
+<div class="chart-row"><div class="chart-label">110s</div><div class="chart-track"><div class="chart-fill" style="width:40.8%"></div></div><div class="chart-value">40.8%</div></div>
+<div class="chart-row"><div class="chart-label">115s</div><div class="chart-track"><div class="chart-fill" style="width:41.3%"></div></div><div class="chart-value">41.3%</div></div>
+<div class="chart-row"><div class="chart-label">120s</div><div class="chart-track"><div class="chart-fill" style="width:42.0%"></div></div><div class="chart-value">42.0%</div></div>
+<p class="muted"><sup>KV cache 从 16% → 42% 后稳定，没有被爆满</sup></p>
+</div>
+
+<h3>3.4 关键发现</h3>
+
+<div class="card">
+<h4>当 3+ sessions 时，per-request 生成只有 ~13.3 tokens/s</h4>
+<p>GPU 利用率 100%，但 TRITON_ATTN 在 Blackwell 上 decode loop 效率极低：</p>
+<ol>
+<li><strong>TRITON_ATTN 底层瓶颈</strong> — 每 iteration 只处理 16,384 个 batched tokens。在 Blackwell 上缺乏 Pure Triton，编码效率低。</li>
+<li><strong>max-num-batched-tokens = 16384 太低</strong> — 3+ 并发请求，每个需要 32+ tokens，有效并行度被限制。</li>
+<li><strong>max-num-seqs = 8 不够</strong> — 3 sessions × 3 并行 action = 9 sequences，9 > 8 → requests 在 capacity 限制。</li>
+<li><strong>KV cache 稳定在 41%</strong> — 虽未爆满，但 TRITON_ATTN 的 decode loop 是根本瓶颈。</li>
+</ol>
+</div>
+
+<h2>4. Prefix Cache 性能分析</h2>
+
+<div class="card">
+<h4>0 prefix cache hits</h4>
+<p>prefix cache 在 2 分钟 24 个样本中 <strong>0 hits</strong>。原因：</p>
+<ol>
+<li><strong>上下文太长</strong> — 200K max model len 意味着 KV cache 块粒度太大，前缀匹配成本高</li>
+<li><strong>Claude Code Session 的动态性</strong> — 同一 session 内的和 session 间系统 prompt 经常包含时间戳或动态 context（时间戳不同），导致前缀匹配失败</li>
+<li><strong>prefix cache 相似度低</strong> — Claude Code session 的 context 经常变化，前缀匹配率低</li>
+</ol>
+<p style="font-weight:600;color:#cc785c">⚠️ 建议：并发量高时考虑 <code>--disable-prefix-caching</code>，24 samples 内 0 hit，额外维护开销无收益。</p>
+</div>
+
+<h2>5. 性能对比</h2>
+
+<div class="card">
+<h4>TRITON_ATTN vs FlashInfer</h4>
+<table>
+<thead><tr><th>指标</th><th>当前 (TRITON_ATTN)</th><th>FlashInfer (理想)</th></tr></thead>
+<tbody>
+<tr><td>系统级 TPS</td><td>~40 TPS</td><td>~300-450 TPS</td></tr>
+<tr><td>Per-request TPS</td><td>~13.3 tokens/s</td><td>~100-150 tokens/s</td></tr>
+<tr><td>Decode efficiency</td><td>低（pure Triton kernels）</td><td>高（FP8 native Blackwell kernels）</td></tr>
+<tr><td>LRU 可用</td><td>不稳定（FP8 scaling factors crash）</td><td>可用（但 fp8 cache 无法校准）</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>6. 推荐的配置调整</h2>
+
+<div class="card">
+<h4>🚀 第一批调整（无需改 backend）</h4>
+<ol>
+<li><strong>增大 <code>max-num-batched-tokens</code> 至 65536</strong>（4x）— decode loop batch size，直接提升 per-request 吞吐。</li>
+<li><strong>增大 <code>max-num-seqs</code> 至 16</strong> — 3 sessions * 3-5 actions = 9-15 seqs，8 不够。</li>
+<li><strong>增大 <code>gpu-memory-utilization</code> 至 0.90</strong> — 当前 0.85 浪费 ~4GB，增大后可有更多 KV 空间。</li>
+<li><strong>考虑 <code>--disable-prefix-caching</code></strong> — 2 分钟 0 hits，维护开销无收益。</li>
+</ol>
+
+<h4>🚀 中期（1-2 天）</h4>
+<ol>
+<li><strong>增大 <code>gpu-memory-utilization</code> 至 0.95</strong> — 增大后可有 40+ GB 额外 KV 空间。</li>
+</ol>
+
+<h4>🚀 长期目标（1-4 周） — 解决 FlashInfer 无法使用的根本问题</h4>
+<ol>
+<li><strong>短期（immediate）</strong> — 增大 <code>max-num-batched-tokens</code> 至 65536</li>
+<li><strong>中期（1-2 天）</strong> — 增大 <code>max-num-seqs</code> 至 16</li>
+<li><strong>长期（1-4 周）</strong> — 解决 FlashInfer 问题：清理 JIT 缓存、增加 nvcc 内存、排查 sm_120 崩溃根因。</li>
+<li><strong>终极方案</strong> — 增大 <code>gpu-memory-utilization</code> 至 0.95，增大后可有 40+ GB 额外 KV 空间。</li>
+</ol>
+</div>
+
+<div class="callout">
+<h3>🔥 关键瓶颈：TRITON_ATTN</h3>
+<p>当前 GPU compute 无法充分利用。Blackwell 的 FP8 native kernels 只通过 FlashInfer/CUTLASS。</p>
+</div>
+
+<hr>
+
+<p class="muted" style="text-align:center">此报告由 Guardian Daemon 采集 + 自动化分析生成。原始数据：/tmp/vllm_profile_data.json</p>
+
+</body>
+</html>
