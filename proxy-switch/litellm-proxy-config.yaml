@@ -24,4 +24,9 @@ model_list:
       model: openai/Qwen3.6-27B-FP8
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
+  - model_name: Qwen3.6-27B-FP8
+    litellm_params:
+      model: openai/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
 litellm_master_key: sk-litellm-proxy
