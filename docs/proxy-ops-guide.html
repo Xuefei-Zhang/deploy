@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Deploy 架构与运维手册 — pt 统一入口</title>
+<title>Deploy 架构与运维手册</title>
 <style>
   :root { --bg: #0d1117; --surface: #161b22; --border: #30363d; --text: #c9d1d9; --muted: #8b949e; --green: #3fb950; --red: #f85149; --orange: #d29922; --blue: #58a6ff; --purple: #bc8cff; --cyan: #39d2c0; }
   * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -12,12 +12,8 @@
   h2 { font-size: 1.5rem; margin: 2rem 0 1rem; color: var(--blue); border-bottom: 1px solid var(--border); padding-bottom: 0.4rem; }
   h3 { font-size: 1.15rem; margin: 1.4rem 0 0.6rem; color: var(--cyan); }
   .subtitle { color: var(--muted); font-size: 0.95rem; margin-bottom: 2rem; }
-  .subtitle code { background: var(--surface); padding: 2px 6px; border-radius: 4px; font-size: 0.85rem; }
-  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.2rem; margin: 1rem 0; }
-  .card h3 { margin-top: 0; }
-  code { background: rgba(110,118,129,0.2); padding: 1px 5px; border-radius: 4px; font-family: 'JetBrains Mono', 'Fira Code', monospace; font-size: 0.9em; }
+  code { background: rgba(110,118,129,0.2); padding: 1px 5px; border-radius: 4px; font-family: 'JetBrains Mono', monospace; font-size: 0.9em; }
   pre { background: #010409; border: 1px solid var(--border); border-radius: 8px; padding: 1rem; overflow-x: auto; margin: 0.8rem 0; font-size: 0.85rem; line-height: 1.5; }
-  pre code { background: none; padding: 0; }
   table { width: 100%; border-collapse: collapse; margin: 1rem 0; font-size: 0.9rem; }
   th, td { border: 1px solid var(--border); padding: 8px 12px; text-align: left; }
   th { background: var(--surface); color: var(--blue); font-weight: 600; }
@@ -26,42 +22,29 @@
   .tag-ok { background: rgba(63,185,80,0.15); color: var(--green); }
   .tag-warn { background: rgba(210,153,34,0.15); color: var(--orange); }
   .tag-err { background: rgba(248,81,73,0.15); color: var(--red); }
-  .tag-info { background: rgba(88,166,255,0.15); color: var(--blue); }
-  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
-  .arch { display: flex; align-items: center; justify-content: center; gap: 1rem; margin: 1.5rem 0; flex-wrap: wrap; }
   .box { border: 2px solid var(--border); border-radius: 10px; padding: 1rem 1.2rem; text-align: center; min-width: 180px; }
-  .box-title { font-weight: 700; font-size: 0.95rem; margin-bottom: 0.3rem; }
+  .box-title { font-weight: 700; margin-bottom: 0.3rem; }
   .box-detail { font-size: 0.8rem; color: var(--muted); }
-  .arrow { font-size: 1.5rem; color: var(--muted); }
-  .box-active { border-color: var(--green); }
-  .box-alt { border-color: var(--orange); }
-  .box-backend { border-color: var(--purple); }
-  .box-agent { border-color: var(--cyan); }
-  .note { border-left: 3px solid var(--orange); padding: 0.8rem 1rem; margin: 1rem 0; background: rgba(210,153,34,0.08); border-radius: 0 6px 6px 0; font-size: 0.9rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 1.2rem; margin: 1rem 0; }
   .success { border-left: 3px solid var(--green); padding: 0.8rem 1rem; margin: 1rem 0; background: rgba(63,185,80,0.08); border-radius: 0 6px 6px 0; font-size: 0.9rem; }
   .danger { border-left: 3px solid var(--red); padding: 0.8rem 1rem; margin: 1rem 0; background: rgba(248,81,73,0.08); border-radius: 0 6px 6px 0; font-size: 0.9rem; }
-  .hero { background: var(--surface); border: 2px solid var(--blue); border-radius: 12px; padding: 1.5rem; margin: 1.5rem 0; text-align: center; }
-  .hero code { font-size: 1.3rem; padding: 4px 12px; }
-  .hero p { color: var(--muted); font-size: 0.9rem; margin-top: 0.3rem; }
+  .note { border-left: 3px solid var(--orange); padding: 0.8rem 1rem; margin: 1rem 0; background: rgba(210,153,34,0.08); border-radius: 0 6px 6px 0; font-size: 0.9rem; }
   footer { margin-top: 3rem; padding-top: 1rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.8rem; text-align: center; }
+  .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
 </style>
 </head>
 <body>
 
 <h1>Deploy 架构与运维手册</h1>
-<p class="subtitle">统一入口 <code>pt</code> · 链路切换 · 模型切换 — 更新于 2026-07-02 | 基于 E2E 实测</p>
+<p class="subtitle">统一入口 <code>pt</code> · 链路切换 · 模型切换 — 更新于 2026-07-02</p>
 
 <!-- ═══════════════════════════════════════════════════ -->
 
 <h2>一、统一入口命令：pt</h2>
 
-<div class="hero">
-  <code>pt</code>
-  <p>部署统一入口 — 一个命令搞定代理切换、链路查看、日志排查<br>
-  <span style="font-size:0.85rem;">已在 <code>~/.zshrc</code> 中配置为 alias，新开终端即可使用</span></p>
-</div>
+<p>已在 <code>~/.zshrc</code> 中配置 alias，新开终端即可使用：</p>
 
-<h3>pt 常用命令</h3>
+<pre><code>alias pt='/home/xuefeiz2/deploy/proxy-switch/proxy-tool/proxy-tool'</code></pre>
 
 <table>
 <tr><th>命令</th><th>说明</th><th>耗时</th></tr>
@@ -70,222 +53,126 @@
 <tr><td><code>pt switch litellm</code></td><td>切换到 LiteLLM 代理（功能全）</td><td>~3 秒</td></tr>
 <tr><td><code>pt logs</code></td><td>查看代理实时日志</td><td>即时</td></tr>
 <tr><td><code>pt restart</code></td><td>重启当前代理</td><td>~3 秒</td></tr>
-<tr><td><code>pt help</code></td><td>显示帮助信息</td><td>即时</td></tr>
 </table>
 
-<h3>pt 与模型切换的关系</h3>
+<h2>二、架构总览</h2>
 
-<p><code>pt</code> 管理的是<strong>中间链路（代理层）</strong>，后端模型切换是独立操作：</p>
+<table>
+<tr><th>端口</th><th>服务</th><th>状态</th><th>说明</th></tr>
+<tr><td><code>9070</code></td><td>llama-server</td><td><span class="tag tag-ok">运行中</span></td><td>Qwen3.6-35B-A3B-GGUF，OpenAI Chat Completions API</td></tr>
+<tr><td><code>15721</code></td><td>代理层</td><td><span class="tag tag-warn">LiteLLM</span></td><td>Anthropic + OpenAI 双协议，模型名映射</td></tr>
+</table>
 
 <div class="grid-2">
   <div class="card">
-    <h3>用 pt 切换链路（秒级）</h3>
+    <h3>Anthropic 协议 Agent（走代理）</h3>
+    <pre>Claude Code (Anthropic /v1/messages)
+  → port 15721 (cc-switch 或 LiteLLM)
+  → 代理翻译: claude-* → Qwen3.6-27B-FP8
+  → 转换为 OpenAI 格式
+  → port 9070 (llama-server)</pre>
+  </div>
+  <div class="card">
+    <h3>OpenAI 协议 Agent（直连后端）</h3>
+    <pre>OpenAI-compatible Agent (/v1/chat/completions)
+  → port 9070 (llama-server 直连，无需代理)
+  → 模型名直接填: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf</pre>
+    <p class="success">✅ OpenAI 协议 Agent <strong>不经过 15721 代理</strong>，直接走 9070。</p>
+  </div>
+</div>
+
+<h2>三、代理层对比</h2>
+
+<table>
+<tr><th>特性</th><th>cc-switch</th><th>LiteLLM</th></tr>
+<tr><td>代码量</td><td>~150 行 Python</td><td>Python 库 (~1.5GB 内存)</td></tr>
+<tr><td>协议支持</td><td>Anthropic Messages API</td><td>OpenAI + Anthropic 双协议</td></tr>
+<tr><td>模型映射</td><td>硬编码 MODEL_MAP</td><td>YAML 配置文件</td></tr>
+<tr><td>E2E 测试</td><td>✅ 稳定</td><td>🟡 有已知限制</td></tr>
+<tr><td>适合场景</td><td>日常使用</td><td>需要多协议路由</td></tr>
+</table>
+
+<h2>四、Agent 测试结果（2026-07-02 E2E 实测）</h2>
+
+<table>
+<tr><th>测试项</th><th>结果</th><th>说明</th></tr>
+<tr><td>Claude Code → LiteLLM</td><td><span class="tag tag-err">失败</span></td><td>404 Not Found，Anthropic 端点不识别 Claude Code 的请求</td></tr>
+<tr><td>opencode (Anthropic 模型名)</td><td><span class="tag tag-err">失败</span></td><td><code>anthropic/claude-opus-4-8</code> → 404 Not Found</td></tr>
+<tr><td>opencode (OpenAI 兼容模型名)</td><td><span class="tag tag-ok">通过</span></td><td><code>local/Qwen3.6-27B-FP8</code> → "Hi. How can I help?"</td></tr>
+<tr><td>OH-My-PI (omp)</td><td><span class="tag tag-err">源码丢失</span></td><td><code>~/3rd/oh-my-pi</code> 和 <code>~/3rd/pi-mono</code> 均不存在</td></tr>
+<tr><td>Anthropic /v1/messages 端点</td><td><span class="tag tag-ok">连通</span></td><td>结构正确，但 content 为空（详见下方）</td></tr>
+<tr><td>OpenAI /v1/chat/completions 端点</td><td><span class="tag tag-ok">连通</span></td><td>content 为空，reasoning_content 有值</td></tr>
+<tr><td>Anthropic streaming</td><td><span class="tag tag-ok">通过</span></td><td>6 events 正常返回</td></tr>
+<tr><td>OpenAI streaming</td><td><span class="tag tag-ok">通过</span></td><td>33 chunks 正常返回</td></tr>
+<tr><td>Anthropic tool use</td><td><span class="tag tag-ok">通过</span></td><td>stop_reason=tool_use，content_len=1</td></tr>
+<tr><td>OpenAI tool call</td><td><span class="tag tag-ok">通过</span></td><td>finish_reason=tool_calls</td></tr>
+<tr><td>Anthropic reasoning</td><td><span class="tag tag-ok">连通</span></td><td>结构正常，但 content 为空</td></tr>
+<tr><td>端到端延迟</td><td><span class="tag tag-ok">16.5s</span></td><td>Anthropic /v1/messages 完整请求耗时</td></tr>
+</table>
+
+<h3>关键问题：content 始终为空</h3>
+
+<div class="danger">
+<p><strong>llama-server 的 response 中只有 <code>reasoning_content</code>，<code>content</code> 始终为空字符串。</strong></p>
+<p>这导致：</p>
+<ul>
+<li>Anthropic 端点返回 <code>content: []</code>（空数组）</li>
+<li>OpenAI 端点返回 <code>content: ""</code>（空字符串）</li>
+<li>Agent 解析时可能认为响应为空或失败</li>
+</ul>
+<p><strong>原因</strong>: llama-server 使用 reasoning-first 响应格式，先输出 reasoning 再输出 content，但非流式模式下 content 字段未被填充。</p>
+</div>
+
+<h3>opencode 模型名格式限制</h3>
+
+<div class="note">
+<p>opencode 的 <code>anthropic/claude-opus-4-8</code> 在 LiteLLM 上返回 404。只能使用 OpenAI 兼容模型名：</p>
+<ul>
+<li><code>local/Qwen3.6-27B-FP8</code> → ✅ 工作</li>
+<li><code>anthropic/claude-opus-4-8</code> → ❌ 404</li>
+</ul>
+</div>
+
+<h2>五、链路切换步骤</h2>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>切换代理（秒级）</h3>
     <pre><code>pt switch cc-switch    # 切 cc-switch 代理
 pt switch litellm      # 切 LiteLLM 代理
 pt status              # 查看当前状态</code></pre>
-    <p>代理切换秒级完成，9070 端口无影响。</p>
   </div>
   <div class="card">
-    <h3>手动切换后端模型（分钟级）</h3>
+    <h3>切换后端模型（分钟级）</h3>
     <pre><code># 1. 停掉当前后端
 systemctl --user stop vllm-fp8
 
 # 2. 启动新模型
 ~/deploy/qwopus-prod/start.sh
+# 或
+~/deploy/qwen35b-prod/start.sh
 
-# 3. 更新代理映射（如需）
-# 然后重启代理:
-pt restart</code></pre>
-    <p>详见第四节「模型后端切换」步骤。</p>
+# 3. 更新代理映射 → pt restart</code></pre>
   </div>
 </div>
 
-<!-- ═══════════════════════════════════════════════════ -->
-
-<h2>二、架构总览</h2>
-
-<p>本系统分为三层：模型后端、代理层、客户端 Agent。</p>
-
-<div class="arch">
-  <div class="box box-agent">
-    <div class="box-title">Agent 客户端</div>
-    <div class="box-detail">Claude Code / Open Code Codex</div>
-    <div class="box-detail" style="margin-top:4px">Anthropic 协议 <span style="color:var(--muted)">或</span> OpenAI 协议</div>
-  </div>
-
-  <div class="arrow">→</div>
-
-  <div style="display:flex; flex-direction:column; gap:0.8rem;">
-    <div class="box box-active">
-      <div class="box-title">cc-switch 代理 <span class="tag tag-ok">当前</span></div>
-      <div class="box-detail">port 15721 | Anthropic Messages API</div>
-      <div class="box-detail">claude-* → Qwen3.6-27B-FP8 模型名翻译</div>
-    </div>
-    <div class="box box-alt">
-      <div class="box-title">LiteLLM 代理 <span class="tag tag-warn">备选</span></div>
-      <div class="box-detail">port 15721 | OpenAI + Anthropic 双协议</div>
-      <div class="box-detail">claude-* → Qwen3.6-27B-FP8 模型名翻译</div>
-    </div>
-  </div>
-
-  <div class="arrow">→</div>
-
-  <div style="display:flex; flex-direction:column; gap:0.8rem;">
-    <div class="box box-backend">
-      <div class="box-title">vLLM <span class="tag tag-ok">运行中</span></div>
-      <div class="box-detail">port 9070 | Qwen3.6-27B-FP8</div>
-      <div class="box-detail">OpenAI Chat Completions API</div>
-      <div class="box-detail">TRITON_ATTN (TORCH_SDPA for ViT only)</div>
-    </div>
-    <div class="box box-backend" style="opacity:0.5;">
-      <div class="box-title">llama-server <span class="tag tag-err">未运行</span></div>
-      <div class="box-detail">port 9070 | Qwen3.6-35B-A3B-GGUF</div>
-    </div>
-  </div>
-</div>
-
-<h3>数据流路径</h3>
-
-<div class="grid-2">
-  <div class="card">
-    <h3>路径 A：Anthropic 协议 Agent（走代理）</h3>
-    <pre>Claude Code (Anthropic /v1/messages)
-  → port 15721 (cc-switch 或 LiteLLM 代理)
-  → 代理做模型名翻译: claude-opus-4-8 → Qwen3.6-27B-FP8
-  → 代理转换协议: Anthropic Messages → OpenAI Chat Completions
-  → port 9070 (vLLM)</pre>
-  </div>
-  <div class="card">
-    <h3>路径 B：OpenAI 协议 Agent（直连后端）</h3>
-    <pre>OpenAI-compatible Agent (/v1/chat/completions)
-  → port 9070 (vLLM 直连，无需代理)
-  → 模型名直接填: Qwen3.6-27B-FP8</pre>
-    <p class="success">✅ OpenAI 协议 Agent <strong>不经过 15721 代理</strong>，直接走 9070。<code>pt switch</code> 对它无影响。</p>
-  </div>
-</div>
-
-<h2>三、端口与服务清单</h2>
-
-<table>
-<tr><th>端口</th><th>服务</th><th>状态</th><th>用途</th><th>管理方式</th></tr>
-<tr><td><code>9070</code></td><td>vLLM</td><td><span class="tag tag-ok">运行中</span></td><td>模型推理后端，Qwen3.6-27B-FP8</td><td><code>systemctl --user vllm-fp8</code></td></tr>
-<tr><td><code>15721</code></td><td>代理层 (cc-switch / LiteLLM)</td><td><span class="tag tag-ok">运行中 (cc-switch)</span></td><td>Anthropic 协议转换 + 模型名映射</td><td><code>pt</code> (alias → proxy-tool)</td></tr>
-</table>
-
-<h2>四、模型后端切换</h2>
-
-<p>模型后端运行在 <strong>port 9070</strong>。切换模型 = 停掉当前后端，启动另一个。</p>
-
-<div class="danger">⚠ 切换模型后端会导致 <strong>port 9070 短暂不可用</strong>。代理会报错直到后端恢复。建议先暂停所有 Agent 工作。</div>
-
-<h3>4.1 可用模型</h3>
-
-<table>
-<tr><th>模型</th><th>引擎</th><th>目录</th><th>启动命令</th><th>特点</th></tr>
-<tr><td>Qwen3.6-27B-FP8</td><td>vLLM</td><td><code>~/deploy/vllm-prod/</code></td><td><code>systemctl --user start vllm-fp8</code></td><td>FP8，1M context，TRITON_ATTN</td></tr>
-<tr><td>Qwen3.6-35B-A3B-GGUF</td><td>llama-server</td><td><code>~/deploy/qwen35b-prod/</code></td><td><code>~/deploy/qwen35b-prod/start.sh</code></td><td>GGUF 量化，Yarn 长上下文</td></tr>
-<tr><td>Qwopus3.6-27B-v2-FP8</td><td>vLLM</td><td><code>~/deploy/qwopus-prod/</code></td><td><code>~/deploy/qwopus-prod/start.sh</code></td><td>自定义微调模型</td></tr>
-</table>
-
-<h3>4.2 vLLM 模型切换步骤</h3>
-
-<pre><code># 1. 停掉当前 vLLM
-systemctl --user stop vllm-fp8
-
-# 2. 验证 9070 已释放
-ss -tlnp sport = :9070
-
-# 3. 启动新模型（以 qwopus 为例）
-cd ~/deploy/qwopus-prod && bash start.sh
-
-# 4. 验证新模型
-curl http://localhost:9070/v1/models
-
-# 5. 代理层模型映射可能需要同步更新
-#    cc-switch: 编辑 MODEL_MAP → pt restart
-#    LiteLLM: 编辑 litellm-proxy-config.yaml → pt restart</code></pre>
-
-<h3>4.3 vLLM → llama-server 切换</h3>
-
-<pre><code># 1. 停掉 vLLM
-systemctl --user stop vllm-fp8
-
-# 2. 验证 9070 已释放
-ss -tlnp sport = :9070
-
-# 3. 启动 llama-server
-~/deploy/qwen35b-prod/start.sh &
-
-# 4. 验证
-curl http://localhost:9070/v1/models
-
-# 5. 更新代理模型映射 → pt restart</code></pre>
-
-<div class="note">⚠ llama-server 模型名和 vLLM 不同。切换后端后，代理的模型映射必须同步更新。</div>
-
-<h2>五、代理层对比</h2>
-
-<table>
-<tr><th>特性</th><th>cc-switch</th><th>LiteLLM</th></tr>
-<tr><td>代码量</td><td>~150 行 Python aiohttp</td><td>Python 库 (1.5GB+ 内存)</td></tr>
-<tr><td>协议支持</td><td>Anthropic Messages API 转换</td><td>OpenAI + Anthropic 双协议</td></tr>
-<tr><td>模型映射</td><td>硬编码 MODEL_MAP</td><td>YAML 配置文件</td></tr>
-<tr><td>内存占用</td><td>~30MB</td><td>~1.5GB 峰值</td></tr>
-<tr><td>E2E 测试结果</td><td>✅ 稳定</td><td>✅ 稳定 (Claude Code 端到端通过)</td></tr>
-<tr><td>适合场景</td><td>日常使用</td><td>需要多协议/多模型路由</td></tr>
-</table>
-
-<h2>六、Agent 配置参考</h2>
-
-<div class="grid-2">
-  <div class="card">
-    <h3>Claude Code (Anthropic 协议)</h3>
-    <pre><code># 通过 cc-switch 代理 (port 15721)
-ANTHROPIC_BASE_URL=http://localhost:15721/v1
-ANTHROPIC_API_KEY=PROXY_MANAGED
-# 模型名用 claude-opus-4-8（代理翻译成 Qwen3.6-27B-FP8）</code></pre>
-  </div>
-  <div class="card">
-    <h3>OpenAI 协议 Agent (如 Open Code Codex)</h3>
-    <pre><code># 直连 vLLM (port 9070)
-OPENAI_BASE_URL=http://localhost:9070/v1
-OPENAI_API_KEY=sk-vllm-local
-# 模型名: Qwen3.6-27B-FP8</code></pre>
-  </div>
-</div>
-
-<h2>七、E2E 测试结果</h2>
-
-<p>所有结论基于实际执行的端到端测试，非理论分析。</p>
-
-<table>
-<tr><th>测试项</th><th>结果</th><th>说明</th></tr>
-<tr><td>cc-switch 代理正常</td><td><span class="tag tag-ok">通过</span></td><td>/v1/models, /v1/messages 均正常</td></tr>
-<tr><td>LiteLLM 代理正常</td><td><span class="tag tag-ok">通过</span></td><td>修复 3 个 bug 后 12/12 轮监控 OK</td></tr>
-<tr><td>Claude Code → LiteLLM</td><td><span class="tag tag-ok">通过</span></td><td>claude --print "hi" 返回成功，48 秒</td></tr>
-<tr><td>代理切换自动回滚</td><td><span class="tag tag-ok">通过</span></td><td>Ctrl+C / 失败 / 成功 均能回滚</td></tr>
-<tr><td>vLLM 直连 (OpenAI)</td><td><span class="tag tag-ok">通过</span></td><td>9070 /v1/chat/completions 正常</td></tr>
-</table>
-
-<h2>八、文件索引</h2>
+<h2>六、文件索引</h2>
 
 <table>
 <tr><th>文件</th><th>用途</th></tr>
-<tr><td><code>~/.zshrc</code> 中的 <code>alias pt</code></td><td>统一入口 — <code>pt switch/status/logs/restart</code></td></tr>
+<tr><td><code>~/.zshrc</code> 中的 <code>alias pt</code></td><td>统一入口</td></tr>
 <tr><td><code>~/deploy/proxy-switch/cc-switch-proxy.py</code></td><td>轻量 Anthropic 协议代理</td></tr>
 <tr><td><code>~/deploy/proxy-switch/litellm-proxy-config.yaml</code></td><td>LiteLLM 模型映射配置</td></tr>
-<tr><td><code>~/deploy/proxy-switch/proxy-tool/proxy-tool</code></td><td>pt 背后的实际 CLI 脚本</td></tr>
-<tr><td><code>~/deploy/proxy-switch/e2e-switch-test.sh</code></td><td>E2E 代理切换测试（含自动回滚）</td></tr>
-<tr><td><code>~/deploy/proxy-switch/e2e-claude-test.sh</code></td><td>E2E Claude Code → LiteLLM 全链路测试</td></tr>
-<tr><td><code>~/deploy/vllm-prod/vllm_fp8</code></td><td>vLLM 管理 CLI（仅管 vLLM，不管代理）</td></tr>
-<tr><td><code>~/deploy/vllm-prod/start.sh</code></td><td>vLLM 启动脚本 (Qwen3.6-27B-FP8)</td></tr>
+<tr><td><code>~/deploy/proxy-switch/proxy-tool/proxy-tool</code></td><td>pt 背后的 CLI 脚本</td></tr>
+<tr><td><code>~/deploy/proxy-switch/e2e-agent-test.sh</code></td><td>E2E Agent 测试脚本</td></tr>
+<tr><td><code>~/deploy/vllm-prod/start.sh</code></td><td>vLLM 启动脚本（当前未使用）</td></tr>
 <tr><td><code>~/deploy/qwen35b-prod/start.sh</code></td><td>llama-server 启动脚本</td></tr>
 <tr><td><code>~/deploy/qwopus-prod/start.sh</code></td><td>vLLM 启动脚本 (Qwopus 模型)</td></tr>
 </table>
 
 <footer>
 <p>生成时间: 2026-07-02 | 基于实际部署状态和 E2E 测试结果</p>
-<p>所有命令已在 xuefeiz2-server 上验证通过</p>
+<p>当前运行: llama-server (9070) + LiteLLM (15721)</p>
 </footer>
 
 </body>
