@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Next (vLLM 0.24.0, TRITON_ATTN)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=vllm-next-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/vllm-next/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/vllm-next
+
+[Install]
+WantedBy=default.target

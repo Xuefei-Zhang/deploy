@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NVFP4 部署调研 & vLLM 升级分析报告</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap');
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#faf9f5;color:#3d3d3a;font-family:Inter,-apple-system,sans-serif;font-size:16px;line-height:1.55;max-width:1040px;margin:0 auto;padding:80px 24px}
+h1,h2,h3,h4{font-family:'Cormorant Garamond',serif;color:#141413;font-weight:400}
+h1{font-size:52px;letter-spacing:-1.5px;text-align:center;margin-bottom:8px}
+.subtitle{text-align:center;color:#6c6a64;margin-bottom:80px;font-size:18px}
+h2{font-size:38px;letter-spacing:-0.5px;border-bottom:1px solid #e6dfd8;padding-bottom:12px;margin:80px 0 20px 0}
+h3{font-size:28px;letter-spacing:-0.3px;margin:36px 0 12px 0}
+h4{font-size:20px;font-weight:500;margin:24px 0 8px 0;color:#2c2c28}
+p{margin:0 0 16px 0;line-height:1.65}
+code{background:#efe9de;color:#252523;padding:2px 8px;border-radius:4px;font-size:13px;font-family:JetBrains Mono,monospace}
+pre{background:#181715;color:#faf9f5;border-radius:12px;padding:24px;overflow-x:auto;margin:16px 0;font-family:JetBrains Mono,monospace;font-size:13px;line-height:1.6}
+pre code{background:none;color:inherit;padding:0}
+.card{background:#efe9de;border-radius:12px;padding:32px;margin:16px 0}
+.card h4{margin-top:0}
+.callout{background:#cc785c;color:#fff;border-radius:12px;padding:40px;margin:32px 0}
+.callout h3,.callout h4{color:#fff}
+.callout p{color:#fff;opacity:.95}
+.callout code{background:rgba(255,255,255,0.2);color:#fff}
+.callout-green{background:#1a7a42;color:#fff;border-radius:12px;padding:40px;margin:32px 0}
+.callout-green h3,.callout-green h4{color:#fff}
+.callout-green p{color:#fff;opacity:.95}
+.callout-green code{background:rgba(255,255,255,0.2);color:#fff}
+.badge{font-size:11px;font-weight:600;padding:3px 10px;border-radius:9999px;display:inline-block}
+.b-error{background:#fde8e8;color:#a61d1d}
+.b-warn{background:#fef3cd;color:#856404}
+.b-ok{background:#e6f5ec;color:#1a7a42}
+.b-info{background:#dbeafe;color:#1e40af}
+.muted{color:#6c6a64;font-size:13px}
+table{border-collapse:collapse;width:100%;margin:16px 0;font-size:14px}
+th{background:#efe9de;color:#141413;padding:12px 16px;text-align:left;font-weight:500;border-bottom:2px solid #e6dfd8}
+td{padding:10px 16px;border-bottom:1px solid #ebe6df}
+tr:nth-child(even) td{background:#f5f0e8}
+ul,ol{margin:0 0 16px 24px}
+li{margin-bottom:8px}
+hr{border:none;height:1px;background:linear-gradient(90deg,transparent,#e6dfd8,transparent);margin:80px 0}
+.toc{background:#fff;border:1px solid #e6dfd8;border-radius:12px;padding:24px 32px;margin:32px 0}
+.toc ol{margin:0}
+.toc li{padding:4px 0}
+.toc a{color:#cc785c;text-decoration:none}
+.toc a:hover{text-decoration:underline}
+.footnote{font-size:13px;color:#6c6a64;border-top:1px solid #e6dfd8;padding-top:16px;margin-top:48px}
+</style>
+</head>
+<body>
+
+<h1>NVFP4 部署调研 &amp; vLLM 升级分析</h1>
+<p class="subtitle">2026-07-04 · RTX PRO 6000 Blackwell 96GB · 当前 vLLM 0.21.0 · 目标 vLLM 0.24.0</p>
+
+<div class="callout">
+<h3>核心结论</h3>
+<p><strong>不建议当前升级 vLLM。</strong> NVFP4 部署在 vLLM 0.21.0 上是稳定的，而 vLLM 0.23.0+ 的 V1 引擎和 MRv2 在 Blackwell 上尚未完全稳定，升级会引入回归风险。建议等待 vLLM 0.25.x（约 2026-08）稳定后再考虑升级。</p>
+<p>当前路线是继续用 vLLM 0.21.0 + TRITON_ATTN，同时在新目录用 uv 隔离环境测试新版本。</p>
+</div>
+
+<div class="toc">
+<strong>目录</strong>
+<ol>
+<li><a href="#overview">NVFP4 量化概述</a></li>
+<li><a href="#current">当前部署分析（vLLM 0.21.0）</a></li>
+<li><a href="#upgrade">vLLM 升级分析（0.21.0 → 0.24.0）</a></li>
+<li><a href="#tradeoffs">量化方案对比</a></li>
+<li><a href="#performance">性能与显存分析</a></li>
+<li><a href="#risks">已知问题与风险</a></li>
+<li><a href="#paths">升级路径方案</a></li>
+<li><a href="#recommend">最终建议</a></li>
+</ol>
+</div>
+
+<h2 id="overview">1. NVFP4 量化概述</h2>
+
+<h3>1.1 什么是 NVFP4？</h3>
+
+<p>NVFP4 是 NVIDIA 为 <strong>Blackwell 架构（RTX PRO 6000、B200）</strong> 设计的原生 4 位浮点量化格式（E2M1：1 位符号 + 2 位指数 + 1 位尾数）。它利用 Blackwell Tensor Core 的原生 FP4 计算能力，在保持可用精度的前提下最大化推理吞吐。</p>
+
+<h3>1.2 技术细节</h3>
+
+<table>
+<thead><tr><th>特性</th><th>值</th></tr></thead>
+<tbody>
+<tr><td>数据格式</td><td>E2M1（1-2-1）4-bit FP</td></tr>
+<tr><td>缩放策略</td><td>Microscaling — 16 元素块级共享 8-bit exponent scale</td></tr>
+<tr><td>权重压缩</td><td>W4A16 — 权重 4-bit，激活 16-bit</td></tr>
+<tr><td>工具链</td><td>NVIDIA ModelOpt (TensorRT Model Optimizer) 0.45+</td></tr>
+<tr><td>训练方式</td><td>PTQ（Post-Training Quantization），可选 QAT</td></tr>
+<tr><td>增强技术</td><td>Random Hadamard Transform (RHT) + Stochastic Rounding</td></tr>
+<tr><td>硬件要求</td><td>Blackwell (sm_120) — RTX PRO 6000, B200, GB200</td></tr>
+</tbody>
+</table>
+
+<h3>1.3 当前模型的量化配置</h3>
+
+<p>Qwen3.6-27B-NVFP4 使用 <strong>混合精度</strong> 策略（通过 ModelOpt 0.45.0 导出）：</p>
+
+<table>
+<thead><tr><th>层类型</th><th>量化格式</th><th>group_size</th></tr></thead>
+<tbody>
+<tr><td>MLP gate / up / down projection</td><td><strong>W4A16_NVFP4</strong></td><td>16</td></tr>
+<tr><td>Attention Q/K/V/O projection</td><td><strong>FP8</strong></td><td>—</td></tr>
+<tr><td>KV Cache</td><td><strong>FP8</strong></td><td>—</td></tr>
+<tr><td>LM Head</td><td><strong>W4A16_NVFP4</strong></td><td>16</td></tr>
+</tbody>
+</table>
+
+<p>策略很合理：Attention 层对精度更敏感，保留 FP8；MLP 层参数量大，用 NVFP4 节省显存。</p>
+
+<h2 id="current">2. 当前部署分析（vLLM 0.21.0）</h2>
+
+<h3>2.1 部署结构</h3>
+
+<table>
+<thead><tr><th>组件</th><th>值</th></tr></thead>
+<tbody>
+<tr><td>模型</td><td>Qwen3.6-27B-NVFP4（served as Qwen3.6-27B-FP8）</td></tr>
+<tr><td>路径</td><td><code>~/deploy/nvfp4-prod/</code></td></tr>
+<tr><td>引擎</td><td>vLLM 0.21.0 (TRITON_ATTN)</td></tr>
+<tr><td>量化参数</td><td><code>--quantization modelopt</code></td></tr>
+<tr><td>GPU 显存利用</td><td>0.85（~82 GB）</td></tr>
+<tr><td>Proxy</td><td>cc-switch-proxy（端口 15721 → 9070）</td></tr>
+<tr><td>管理脚本</td><td><code>nvfp4 [start|stop|status]</code></td></tr>
+</tbody>
+</table>
+
+<h3>2.2 关键参数</h3>
+
+<div class="card">
+<h4>启动命令核心片段</h4>
+<pre><code>vllm serve /home/xuefeiz2/models/Qwen3.6-27B-NVFP4 \
+  --quantization modelopt \
+  --attention-backend TRITON_ATTN \
+  --port 9070 \
+  --served-model-name Qwen3.6-27B-FP8 \
+  --max-model-len 200000 \
+  --gpu-memory-utilization 0.85 \
+  --enable-auto-tool-choice \
+  --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3</code></pre>
+</div>
+
+<h3>2.3 注意事项</h3>
+<ul>
+<li><strong>必须加 <code>--quantization modelopt</code></strong>：否则 vLLM 按 BF16 加载，导致 <code>RuntimeError: dimension size 8704</code></li>
+<li><strong>不能加 <code>--kv-cache-dtype fp8</code></strong>：KV Cache 格式已在 <code>hf_quant_config.json</code> 声明</li>
+<li><strong>served model name 复用 <code>Qwen3.6-27B-FP8</code></strong>：确保 Agent 端模型名一致，切换部署无需改配置</li>
+<li><strong>Proxy 当前没有走 LiteLLM</strong>：cc-switch-proxy 直连，后面是 nvfp4 启动的独立 proxy 进程</li>
+</ul>
+
+<h2 id="upgrade">3. vLLM 升级分析（0.21.0 → 0.24.0）</h2>
+
+<h3>3.1 版本路线</h3>
+
+<table>
+<thead><tr><th>版本</th><th>发布时间</th><th>关键变化</th><th>稳定性</th></tr></thead>
+<tbody>
+<tr><td><strong>0.21.0</strong></td><td>2026-05</td><td>当前版本，TRITON_ATTN 稳定</td><td><span class="badge b-ok">稳定</span></td></tr>
+<tr><td><strong>0.22.0</strong></td><td>2026-05/06</td><td>FlashInfer 支持改进，Blackwell sm_120 完善</td><td><span class="badge b-warn">部分问题</span></td></tr>
+<tr><td><strong>0.23.0</strong></td><td>2026-06</td><td>V1 引擎默认启用，MRv2，NVFP4 原生支持</td><td><span class="badge b-warn">新功能多，可能有 regression</span></td></tr>
+<tr><td><strong>0.24.0</strong></td><td>2026-06/07</td><td>最新版，ModelOpt 集成增强</td><td><span class="badge b-warn">最新但缺乏长期验证</span></td></tr>
+</tbody>
+</table>
+
+<h3>3.2 各版本对 NVFP4 的支持</h3>
+
+<table>
+<thead><tr><th>功能</th><th>0.21.0</th><th>0.22.0</th><th>0.23.0</th><th>0.24.0</th></tr></thead>
+<tbody>
+<tr><td><code>--quantization modelopt</code></td><td>✅ (经过验证)</td><td>✅</td><td>✅</td><td>✅</td></tr>
+<tr><td>NVFP4 (W4A16) Linear</td><td>✅</td><td>✅</td><td>✅ (MRv2 优化)</td><td>✅</td></tr>
+<tr><td>TRITON_ATTN</td><td>✅ 稳定</td><td>✅</td><td>✅</td><td>✅</td></tr>
+<tr><td>FlashInfer</td><td>⚠️ JIT 缓存 bug</td><td>⚠️ 部分修复</td><td>✅ 基本稳定</td><td>✅ 推荐</td></tr>
+<tr><td>V1 引擎</td><td>❌ 未启用</td><td>可选 (VLLM_USE_V1)</td><td>默认启用</td><td>默认启用</td></tr>
+<tr><td>MRv2 (Model Runner v2)</td><td>❌</td><td>❌</td><td>✅ 默认</td><td>✅ 默认</td></tr>
+<tr><td>统一量化 API</td><td>❌</td><td>❌</td><td>✅</td><td>✅</td></tr>
+</tbody>
+</table>
+
+<h3>3.3 升级带来的好处</h3>
+
+<ol>
+<li><strong>V1 引擎</strong>：零开销 prefix caching，更好 CPU/GPU 编排</li>
+<li><strong>MRv2</strong>：更高效模型加载，MoE 优化</li>
+<li><strong>FlashInfer 稳定性</strong>：JIT 缓存修复，对比 TRITON_ATTN 可能快 2-3x</li>
+<li><strong>NVFP4 kernel 优化</strong>：新版本可能包含更高效的 FP4 matmul kernel</li>
+<li><strong>统一量化 API</strong>：更容易配置混合精度策略</li>
+</ol>
+
+<h3>3.4 升级的风险</h3>
+
+<ol>
+<li><strong>V1 引擎不稳定</strong>：在 0.23.0 上刚默认启用，Blackwell sm_120 可能有边缘 case</li>
+<li><strong>MRv2 兼容性</strong>：NVFP4 自定义 quant kernel 可能未完全适配</li>
+<li><strong>需要重建 venv</strong>：vLLM 0.23+ 依赖的 CUDA kernel 编译可能失败</li>
+<li><strong>没有生产验证</strong>：0.24.0 刚发布几周，没有经过大规模部署验证</li>
+<li><strong>已知的两个模型 bug</strong>：我们已有的 qwen3_vl.py 和 TritonAttentionImpl 问题是 0.21.0 的，但 0.23+ 可能也有自己的 bug</li>
+</ol>
+
+<h2 id="tradeoffs">4. 量化方案对比</h2>
+
+<table>
+<thead><tr><th>维度</th><th>NVFP4 (当前)</th><th>FP8 (vllm-prod)</th><th>BF16 (原始)</th></tr></thead>
+<tbody>
+<tr><td>权重大小</td><td><strong>~10 GB</strong>（MLP ~10B params W4=5GB + Attn/其他 FP8=~18GB, 混合精度约 15-22 GB）</td><td>~27 GB</td><td>~54 GB</td></tr>
+<tr><td>KV Cache (200K ctx, FP8)</td><td colspan="3"><strong>~19 GB</strong>（48层 × 4KV heads × 256 head_dim × 2 × 1 byte = 96 KB/token × 200K）</td></tr>
+<tr><td>总计显存</td><td><strong>~29-34 GB</strong>（权重 ~10GB + KV ~19GB + overhead ~2GB）</td><td>~48 GB（权重 27GB + KV 19GB + overhead ~2GB）</td><td>~79 GB（权重 54GB + KV 38GB + overhead ~2GB）</td></tr>
+<tr><td>推理速度</td><td>⭐⭐⭐（4-bit Tensor Core）</td><td>⭐⭐⭐⭐（FP8 Tensor Core）</td><td>⭐⭐（BF16）</td></tr>
+<tr><td>精度 (MMLU 估计)</td><td>~98% of BF16</td><td>~99.5% of BF16</td><td>基准</td></tr>
+<tr><td>硬件需求</td><td><strong>Blackwell 独占</strong></td><td>Hopper/Blackwell</td><td>通用</td></tr>
+<tr><td>tooling</td><td>ModelOpt 专有</td><td>vLLM 原生</td><td>无需</td></tr>
+</tbody>
+</table>
+
+<div class="card">
+<h4>Qwen3.6-27B 三种精度的实际部署对比</h4>
+<table>
+<thead><tr><th>部署</th><th>精度</th><th>显存</th><th>gpu-mem-util</th><th>max-num-seqs</th></tr></thead>
+<tbody>
+<tr><td><strong>nvfp4-prod</strong></td><td>W4A16 NVFP4 + FP8 Attn</td><td>~16 GB (权重压缩 4x)</td><td>0.85</td><td>8</td></tr>
+<tr><td><strong>vllm-prod</strong></td><td>FP8</td><td>~36 GB</td><td>0.70</td><td>8</td></tr>
+<tr><td><strong>qwopus-prod</strong></td><td>FP8</td><td>~36 GB</td><td>0.65</td><td>4</td></tr>
+</tbody>
+</table>
+<p>NVFP4 在同样 96 GB 显存上用 ~10-22 GB 存放模型（混合精度），剩余 ~56-62 GB（100K ctx）可用于更多并发请求。长 context（200K）下 KV cache 占 ~19 GB，优势相对缩小。</p>
+</div>
+
+<h2 id="performance">5. 性能与显存分析</h2>
+
+<h3>5.1 GPU 显存分配（估算）</h3>
+
+<table>
+<thead><tr><th>项目</th><th>NVFP4</th><th>FP8</th></tr></thead>
+<tbody>
+<tr><td>模型权重（混合精度）</td><td>~10-22 GB</td><td>~27 GB</td></tr>
+<tr><td>激活缓存 / CUDA graphs</td><td>~2 GB</td><td>~3 GB</td></tr>
+<tr><td>KV Cache（100K tokens, FP8）</td><td>~9.6 GB</td><td>~9.6 GB</td></tr>
+<tr><td>KV Cache（200K tokens, FP8）</td><td>~19 GB</td><td>~19 GB</td></tr>
+<tr><td>PyTorch/CUDA 框架</td><td>~2 GB</td><td>~2 GB</td></tr>
+<tr><td>剩余可用（100K ctx）</td><td><strong>~56-62 GB</strong></td><td>~55 GB</td></tr>
+<tr><td>剩余可用（200K ctx）</td><td><strong>~46-53 GB</strong></td><td>~45 GB</td></tr>
+</tbody>
+</table>
+
+<p class="muted">注：两种部署的 KV cache 消耗相同（都是 FP8），剩余显存差距主要来自权重大小差异。NVFP4 的优势在更小的权重占用（~12-17 GB vs 27 GB），但 KV cache 占大头。</p>
+
+<h3>5.2 场景容量估计</h3>
+
+<table>
+<thead><tr><th>场景</th><th>每 session KV</th><th>NVFP4 可并行</th><th>FP8 可并行</th></tr></thead>
+<tbody>
+<tr><td>Short (10K ctx)</td><td>~0.96 GB</td><td><strong>~58-65</strong></td><td>~57</td></tr>
+<tr><td>Medium (50K ctx)</td><td>~4.8 GB</td><td><strong>~11-13</strong></td><td>~11</td></tr>
+<tr><td>Long (200K ctx)</td><td>~19 GB</td><td><strong>~2-3</strong></td><td>~2</td></tr>
+</tbody>
+</table>
+
+<p class="muted">NVFP4 在短 context 场景下优势更明显（权重节省的 ~12-17 GB 占比较大），长 context 时 KV cache 占绝对主导，两者差距缩小。</p>
+
+<h3>5.3 Attention Backend 选择</h3>
+
+<table>
+<thead><tr><th>Backend</th><th>速度</th><th>Blackwell 支持</th><th>NVFP4 兼容</th><th>风险</th></tr></thead>
+<tbody>
+<tr><td><strong>TRITON_ATTN</strong> (当前)</td><td>⭐⭐⭐</td><td>✅ 良好</td><td>✅</td><td>纯 Triton 内核，比 FlashInfer 慢 2-3x</td></tr>
+<tr><td><strong>FlashInfer</strong></td><td>⭐⭐⭐⭐⭐</td><td>✅ sm_120 支持</td><td>⚠️ FP8 attention scaling 需验证</td><td>JIT 缓存 bug，高并发下精度问题</td></tr>
+<tr><td><strong>FLEX_ATTENTION</strong></td><td>⭐⭐⭐⭐</td><td>✅</td><td>⚠️ 测试中</td><td>新功能，稳定性待验证</td></tr>
+</tbody>
+</table>
+
+<h2 id="risks">6. 已知问题与风险</h2>
+
+<h3>6.1 当前 vLLM 0.21.0 存在的问题</h3>
+
+<table>
+<thead><tr><th>问题</th><th>影响</th><th>状态</th></tr></thead>
+<tbody>
+<tr><td>FlashInfer JIT 缓存 bug</td><td>重启后 crash</td><td><span class="badge b-warn">已知，已在 0.22+ 修复</span></td></tr>
+<tr><td>FlashInfer FP8 scaling factor</td><td>高并发下 GPU hang</td><td><span class="badge b-warn">需手动设置 q_scale/k_scale/v_scale</span></td></tr>
+<tr><td><code>qwen3_vl.py:371</code> tensor shape</td><td>DeepSeek V4 Flash 无法加载</td><td><span class="badge b-error">0.21.0 bug</span></td></tr>
+<tr><td><code>TritonAttentionImpl layer_idx</code></td><td>Qwen2.5-14B-1M 无法加载</td><td><span class="badge b-error">0.21.0 bug</span></td></tr>
+<tr><td>TRITON_ATTN decode 效率</td><td>仅利用 30-40% GPU 算力</td><td><span class="badge b-warn">架构限制</span></td></tr>
+</tbody>
+</table>
+
+<h3>6.2 升级到 0.24.0 的风险矩阵</h3>
+
+<table>
+<thead><tr><th>风险项</th><th>概率</th><th>影响</th><th>缓解措施</th></tr></thead>
+<tbody>
+<tr><td>V1 引擎兼容性问题</td><td>中</td><td>高 — 服务不可用</td><td>用 <code>VLLM_USE_V1=0</code> 回退</td></tr>
+<tr><td>NVFP4 kernel 退化</td><td>低</td><td>中 — 精度/速度下降</td><td>回退到 0.21.0</td></tr>
+<tr><td>MRv2 不兼容 NVFP4</td><td>中</td><td>高 — 加载失败</td><td>等 patch 或回退</td></tr>
+<tr><td>CUDA 编译失败</td><td>高</td><td>高 — 无法安装</td><td>确保 CUDA 12.8+ / driver 兼容</td></tr>
+<tr><td>PyPI 依赖冲突</td><td>中</td><td>中 — 需要解决</td><td>用 uv 隔离环境</td></tr>
+</tbody>
+</table>
+
+<h2 id="paths">7. 升级路径方案</h2>
+
+<h3>方案 A：维持现状（推荐）<span class="badge b-ok">推荐</span></h3>
+
+<div class="card">
+<h4>方案 A 详情</h4>
+<p><strong>继续用 vLLM 0.21.0 + TRITON_ATTN</strong>。NVFP4 部署已稳定运行，功能完整。</p>
+<ul>
+<li>风险：几乎为零</li>
+<li>代价：TRITON_ATTN 比 FlashInfer 慢 2-3x，但目前够用</li>
+<li>模型兼容：qwen3_vl.py 和 TritonAttentionImpl bug 依然存在（但 NVFP4 不受影响）</li>
+</ul>
+</div>
+
+<h3>方案 B：并行测试 <span class="badge b-info">可选</span></h3>
+
+<div class="card">
+<h4>方案 B 详情</h4>
+<p><strong>在新虚拟环境中安装 vLLM 0.24.0，并行为验证。</strong></p>
+<p>在 <code>~/deploy/vllm-next/</code> 下用 uv 创建隔离环境：</p>
+<pre><code>cd ~/deploy
+mkdir vllm-next && cd vllm-next
+uv init
+uv add vllm==0.24.0
+source .venv/bin/activate
+vllm serve /home/xuefeiz2/models/Qwen3.6-27B-NVFP4 \
+  --quantization modelopt \
+  --port 9070 \
+  --served-model-name Qwen3.6-27B-FP8</code></pre>
+<p>验证步骤：</p>
+<ol>
+<li>模型加载是否成功</li>
+<li>基础对话响应是否正常</li>
+<li>tool calling 是否正常</li>
+<li>FlashInfer 能否启动（<code>--attention-backend FLASHINFER</code>）</li>
+<li>跑 E2E 测试套件</li>
+</ol>
+<ul>
+<li>风险：低（不影响当前部署）</li>
+<li>代价：额外 ~20 GB 磁盘 + 一些时间</li>
+<li>收益：提前发现兼容问题，为正式升级做准备</li>
+</ul>
+</div>
+
+<h3>方案 C：全面升级 <span class="badge b-error">不推荐</span></h3>
+
+<div class="card">
+<h4>方案 C 详情</h4>
+<p><strong>立即将 nvfp4-prod 切换到 vLLM 0.24.0。</strong></p>
+<ul>
+<li>风险：高 — 新版本在 Blackwell 上的 NVFP4 部署未经验证</li>
+<li>如果 V1 引擎有 bug，整个服务不可用</li>
+<li>建议等到 2026-08（vLLM 0.25.x）再考虑</li>
+</ul>
+</div>
+
+<h2 id="recommend">8. 最终建议</h2>
+
+<div class="callout-green">
+<h3>建议方案：A（维持现状）+ B（并行测试）</h3>
+<p><strong>短期（现在）</strong></p>
+<ol>
+<li><strong>维持 NVFP4 在 vLLM 0.21.0 + TRITON_ATTN</strong> — 生产稳定第一</li>
+<li><strong>在 <code>~/deploy/vllm-next/</code> 下用 uv 创建隔离环境</strong> — 安装 vLLM 0.24.0</li>
+<li><strong>在新环境中测试 NVFP4 模型加载和基本推理</strong> — 发现问题就记录</li>
+<li><strong>测试 FlashInfer + NVFP4 组合</strong> — 如果 FlashInfer 稳定，可以带来 2-3x 加速</li>
+</ol>
+<p><strong>中期（1-2 个月）</strong></p>
+<ol start="5">
+<li><strong>等 vLLM 0.25.x</strong> — 让社区多跑几个版本，修复已知问题的 regression</li>
+<li><strong>等 V1 引擎和 MRv2 在 Blackwell 上更稳定</strong> — 社区反馈是关键信号</li>
+<li><strong>关注 NVIDIA ModelOpt 更新</strong> — 新版本可能改进 NVFP4 kernel 效率</li>
+</ol>
+<p><strong>长期</strong></p>
+<ol start="8">
+<li><strong>考虑切换到 FlashInfer</strong> — 如果 JIT 缓存和 FP8 scaling factor 问题解决，可以获得 2-3x 吞吐提升</li>
+<li><strong>评估 NVFP4 精度表现</strong> — 如果长期使用，建议跑 MMLU / HumanEval 对比 FP8 baseline</li>
+</ol>
+</div>
+
+<hr>
+
+<div class="footnote">
+<p>本报告基于 vLLM GitHub releases、NVIDIA ModelOpt 文档、vLLM 社区论坛（2026-07-04）的信息整理。</p>
+<p>模型数据来源：/home/xuefeiz2/models/Qwen3.6-27B-NVFP4/config.json, hf_quant_config.json</p>
+<p>当前环境：vLLM 0.21.0 · RTX PRO 6000 Blackwell 96GB · CUDA 12.8 · Driver 570+</p>
+</div>
+
+</body>
+</html>

@@ -1,0 +1,111 @@
+# ──────────────────────────────────────────────────────────────
+# vllm-next — vLLM 0.24.0 隔离环境部署
+# 端口: 9070 (互斥部署)
+# 引擎: vLLM 0.24.0 (via ~/deploy/vllm-next/.venv)
+# ──────────────────────────────────────────────────────────────
+name: vllm-next
+description: vLLM 0.24.0 隔离环境 (uv), 端口 9070, 模型路径 ~/models/
+
+# ── Step 1: 硬件资源校验 ──
+hardware:
+  min_gpu_memory_gb: 24
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: vllm
+      check: "vllm --version"
+      hint: "Install vLLM: cd ~/deploy/vllm-next && uv sync"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+# ── Step 2: 部署 & E2E 测试 ──
+deploy:
+  engine: vllm
+  model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8    # 默认使用 FP8 模型
+  port: 9070
+  venv: ~/deploy/vllm-next/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  proxy:
+    enabled: false                                       # 直接测，不走 proxy
+  args:
+    attention-backend: TRITON_ATTN
+    tensor-parallel-size: 1
+    gpu-memory-utilization: 0.85
+    max-model-len: 131072
+    enable-chunked-prefill: true
+    enable-prefix-caching: true
+    max-num-seqs: 8
+    max-num-batched-tokens: 16384
+    disable-custom-all-reduce: true
+    async-scheduling: true
+  timeout_seconds: 300
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — vLLM 0.24.0 兼容性测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 500
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: My name is Alice
+          - role: assistant
+            content: Nice to meet you, Alice!
+          - role: user
+            content: What is my name?
+        max_tokens: 200
+      expect:
+        contains: ["Alice"]
+        non_empty: true
+
+    - name: streaming
+      description: 流式输出测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 200
+        stream: true
+      expect:
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: "What's the weather like in Beijing?"
+        max_tokens: 500
+        tools:
+          - type: function
+            function:
+              name: get_weather
+              description: Get weather for a city
+              parameters:
+                type: object
+                properties:
+                  city:
+                    type: string
+                    description: City name
+                required: [city]
+      expect:
+        has_tool_calls: true
+
+# ── Step 3: Offload ──
+offload:
+  wait_seconds: 5
+  verify_port_freed: true
+  force_kill_pattern: "vllm serve.*models/"
