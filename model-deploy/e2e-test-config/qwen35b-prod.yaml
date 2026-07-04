@@ -39,18 +39,18 @@ deploy:
 tests:
   openai_chat:
     - name: basic-chat
-      description: 基础对话
+      description: 基础对话 — Qwen 需要更多 token 用于推理
       request:
         model: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
         messages:
           - role: user
             content: Say "hello" in one word
-        max_tokens: 10
+        max_tokens: 500
       expect:
         non_empty: true
 
     - name: multi-turn
-      description: 多轮对话
+      description: 多轮对话 — 需要更多 token 用于推理
       request:
         model: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
         messages:
@@ -60,7 +60,7 @@ tests:
             content: Nice to meet you, Alice!
           - role: user
             content: What is my name?
-        max_tokens: 20
+        max_tokens: 200
       expect:
         contains: ["Alice"]
         non_empty: true
