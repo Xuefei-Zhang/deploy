@@ -202,8 +202,9 @@ litellm_settings:
   # Callbacks — enables built-in telemetry features
   callbacks: ["prometheus"]
 
-  # Token/spend tracking — records every request's token count and cost
-  store_api_calls: true
+  # Token/spend tracking — turned off for local deployment (no DB)
+  # Enable with: store_api_calls: true + PostgreSQL setup
+  store_api_calls: false
 
   # Request timeout in seconds
   request_timeout: 600
@@ -254,13 +255,13 @@ api_keys:
       - claude-sonnet-4-5
       - claude-haiku-4-5
 
-# ─── Rate Limiting (optional — uncomment to enable) ───
-# general_settings:
-#   master_key: sk-litellm-proxy
-#   rate_limit:
-#     messages_per_minute: 60
-#     token_limit_per_minute: 100000
-#     max_parallel_requests: 10
+# ─── Rate Limiting & API Key Authentication ───
+general_settings:
+  master_key: sk-litellm-proxy        # 全局 master key，所有请求必须携带此 key
+  # rate_limit:                       # 可选：按需启用
+  #   messages_per_minute: 60
+  #   token_limit_per_minute: 100000
+  #   max_parallel_requests: 10
 
 # ─── Model Pricing (for spend tracking accuracy) ───
 # Uncomment to enable cost tracking:
