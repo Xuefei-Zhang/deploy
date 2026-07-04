@@ -1,0 +1,2 @@
+This file prevents flash-attn from being installed on this system.
+flash-attn causes compile crashes on Blackwell (SM_120) with CUDA 13.2.

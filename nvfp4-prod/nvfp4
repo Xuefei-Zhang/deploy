@@ -1,0 +1,149 @@
+#!/usr/bin/env bash
+set -eu
+
+# ─── Commands ─────────────────────────────────────────────────
+
+start() {
+    local MODEL_PATH="models/Qwen3.6-27B-NVFP4"
+
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        echo "Already running (PID $(pgrep -f "vllm serve.*$MODEL_PATH"))"
+        exit 0
+    fi
+
+    # 检查是否有其他 vLLM 进程占用 9070 端口
+    if pgrep -f "vllm serve.*Qwen3.6-27B-FP8" >/dev/null 2>&1; then
+        echo "WARN: vLLM FP8 (Qwen3.6) is using port 9070. Stop it first: vllm_fp8 stop"
+        exit 1
+    fi
+    if pgrep -f "vllm serve.*Qwopus" >/dev/null 2>&1; then
+        echo "WARN: vLLM Qwopus is using port 9070. Stop it first: qwopus stop"
+        exit 1
+    fi
+    # 检查是否有未知进程占用 9070
+    if ss -tlnp 2>/dev/null | grep -q ":9070 "; then
+        echo "WARN: Port 9070 is already in use by another process."
+        echo "       Run: ss -tlnp | grep :9070  to see who"
+        exit 1
+    fi
+
+    echo "Starting Qwen3.6-27B-NVFP4 on :9070 (via systemd)..."
+    systemctl --user start nvfp4
+
+    # ─── Wait for vLLM to be ready ──
+    WAIT_START=$(date +%s)
+    TIMEOUT=300
+    echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
+    while true; do
+      WAIT_ELAPSED=$(( $(date +%s) - WAIT_START ))
+      if [ "$WAIT_ELAPSED" -ge "$TIMEOUT" ]; then
+        echo "[vLLM]    TIMEOUT after ${TIMEOUT}s — vLLM failed to start."
+        echo "[vLLM]    Check: systemctl --user status nvfp4"
+        echo "[vLLM]    Check: journalctl --user -u nvfp4 -n 50"
+        exit 1
+      fi
+      if curl -sf http://localhost:9070/v1/models >/dev/null 2>&1; then
+        echo "[vLLM]    ready in ${WAIT_ELAPSED}s"
+        break
+      fi
+      sleep 1
+    done
+
+    # ─── Start cc-switch proxy ──
+    pkill -f "cc-switch-proxy.py" 2>/dev/null || true
+    sleep 0.5
+    nohup python3 ~/deploy/proxy-switch/cc-switch-proxy.py \
+      --port 15721 --upstream http://localhost:9070 \
+      >> /tmp/cc-switch-proxy-nvfp4.log 2>&1 &
+    echo "[PROXY]   started (PID $!, port 15721 -> vLLM:9070)"
+}
+
+stop() {
+    local MODEL_PATH="models/Qwen3.6-27B-NVFP4"
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        VLLM_PID=$(pgrep -f "vllm serve.*$MODEL_PATH")
+        echo "Stopping nvfp4 (PID $VLLM_PID)..."
+        systemctl --user stop nvfp4
+        pkill -f "cc-switch-proxy.py" 2>/dev/null && echo "[PROXY]   stopped" || true
+        echo "nvfp4 stopped"
+    else
+        pkill -f "cc-switch-proxy.py" 2>/dev/null || true
+        echo "nvfp4 not running"
+    fi
+}
+
+status() {
+    local MODEL_PATH="models/Qwen3.6-27B-NVFP4"
+
+    echo "═══════════════════════════════════════════════════"
+    echo "  NVFP4 Status — $(date '+%H:%M:%S %Z')"
+    echo "───────────────────────────────────────────────────"
+    echo "  Quant      : W4A16 NVFP4 (MLP) + FP8 (Attn + KV)"
+    echo "  Served as  : Qwen3.6-27B-FP8 (agents see same name)"
+    echo "═══════════════════════════════════════════════════"
+
+    # systemd service
+    echo ""
+    local sd_state
+    sd_state=$(systemctl --user is-active nvfp4 2>/dev/null || echo "inactive")
+    echo "  systemd   : $sd_state"
+
+    # vLLM process
+    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
+        local vpid
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH")
+        echo "  vLLM      : running (PID $vpid)"
+    else
+        echo "  vLLM      : stopped"
+    fi
+
+    # GPU
+    echo ""
+    echo "── GPU ────────────────────────────────────────────"
+    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
+
+    # Live metrics
+    echo ""
+    echo "── Live Metrics ───────────────────────────────────"
+    if LIVE=$(curl -sf --max-time 3 http://localhost:9070/metrics 2>/dev/null); then
+        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+        echo "  KV Cache    : ${KV:-N/A}"
+        echo "  Running     : ${RR:-N/A}"
+        echo "  Waiting     : ${RW:-N/A}"
+    else
+        echo "  ⚠ vLLM not responding on :9070"
+        echo "  (Is another model using this port?)"
+    fi
+
+    # Proxy
+    echo ""
+    echo "── Claude Code Proxy ──────────────────────────────"
+    echo -n "  Proxy     : "
+    if pgrep -f "cc-switch-proxy.py" >/dev/null 2>&1; then
+        echo "running (PID $(pgrep -f cc-switch-proxy.py))"
+    else
+        echo "stopped"
+    fi
+
+    echo ""
+    echo "═══════════════════════════════════════════════════"
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────
+
+case "${1:-help}" in
+    start) start ;;
+    stop|kill) stop ;;
+    restart) stop; sleep 2; start ;;
+    status) status ;;
+    *)
+        echo "Usage: nvfp4 [start|stop|status|restart]"
+        echo ""
+        echo "  start    - launch NVFP4 model + proxy"
+        echo "  stop     - stop NVFP4 + proxy"
+        echo "  status   - NVFP4 + GPU + live metrics"
+        echo "  restart  - stop then start"
+        ;;
+esac

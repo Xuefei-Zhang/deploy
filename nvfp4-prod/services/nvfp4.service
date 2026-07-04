@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Qwen3.6-27B-NVFP4 (TRITON_ATTN)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=nvfp4-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/nvfp4-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/nvfp4-prod
+
+[Install]
+WantedBy=default.target

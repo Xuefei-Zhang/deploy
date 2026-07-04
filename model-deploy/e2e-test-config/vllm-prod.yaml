@@ -1,0 +1,134 @@
+# ──────────────────────────────────────────────────────────────
+# vllm-prod — vLLM + Qwen3.6-27B-FP8
+# 端口: 9070 (大模型共享端口)
+# 引擎: vLLM 0.21.0
+# ──────────────────────────────────────────────────────────────
+name: vllm-prod
+description: vLLM with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+
+# ── Step 1: 硬件资源校验 ──
+hardware:
+  min_gpu_memory_gb: 28        # FP8 27B 模型所需最小显存
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: vllm
+      check: "vllm --version"
+      hint: "Install vLLM: pip install vllm"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+      hint: "Install NVIDIA drivers"
+
+# ── Step 2: 部署 & E2E 测试 ──
+deploy:
+  engine: vllm
+  model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+  port: 9070
+  venv: ~/deploy/vllm-prod/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
+  proxy:
+    enabled: true
+    port: 15721
+    type: cc-switch             # cc-switch | litellm | none
+    proxy_tool_path: ~/deploy/proxy-switch/proxy-tool/proxy-tool
+  args:
+    attention-backend: TRITON_ATTN
+    tensor-parallel-size: 1
+    gpu-memory-utilization: 0.85
+    max-model-len: 200000
+    kv-cache-dtype: fp8
+    enable-auto-tool-choice: true
+    tool-call-parser: qwen3_coder
+    reasoning-parser: qwen3
+    enable-chunked-prefill: true
+    enable-prefix-caching: true
+    max-num-seqs: 8
+    max-num-batched-tokens: 16384
+    disable-custom-all-reduce: true
+    async-scheduling: true
+  timeout_seconds: 300
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 500
+      expect:
+        non_empty: true
+        # 不检查具体内容，只检查有回复
+
+    - name: multi-turn
+      description: 多轮对话 — 上下文保持
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: My name is Alice
+          - role: assistant
+            content: Nice to meet you, Alice!
+          - role: user
+            content: What is my name?
+        max_tokens: 200
+      expect:
+        contains: ["Alice"]
+        non_empty: true
+
+    - name: streaming
+      description: 流式输出测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 200
+        stream: true
+      expect:
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: "What's the weather like in Beijing?"
+        max_tokens: 100
+        tools:
+          - type: function
+            function:
+              name: get_weather
+              description: Get weather for a city
+              parameters:
+                type: object
+                properties:
+                  city:
+                    type: string
+                    description: City name
+                required: [city]
+      expect:
+        has_tool_calls: true
+
+  anthropic_messages:
+    - name: anthropic-basic
+      description: Anthropic API 格式对话（通过 proxy 层）
+      request:
+        model: claude-sonnet-4-6
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 200
+      expect:
+        non_empty: true
+
+# ── Step 3: Offload ──
+offload:
+  stop_systemd_service: vllm-fp8
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"

@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Qwen2.5-14B-Instruct-1M (1M context, TRITON_ATTN)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=qwen25-14b-1m-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/qwen25-14b-1m-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/qwen25-14b-1m-prod
+
+[Install]
+WantedBy=default.target

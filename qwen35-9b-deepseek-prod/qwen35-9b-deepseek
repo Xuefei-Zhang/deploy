@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+PORT=9074
+MODEL_NAME="Qwen3.5-9B-DeepSeek-V4-Flash"
+MODEL_PATH="models/Qwen3.5-9B-DeepSeek-V4-Flash"
+MODEL_PATH_PGREP="models/Qwen3.5-9B-DeepSeek-V4-Flash"
+
+PROXY_PORT=15724
+
+# ─── Commands ─────────────────────────────────────────────────
+
+start() {
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        echo "Already running (PID $(pgrep -f \"vllm serve.*$MODEL_PATH_PGREP\"))"
+        exit 0
+    fi
+
+    if ss -tlnp 2>/dev/null | grep -q ":9074 "; then
+        echo "WARN: Port 9074 is already in use."
+        echo "       Run: ss -tlnp | grep :9074  to see who"
+        exit 1
+    fi
+
+    echo "Starting $MODEL_NAME on :$PORT (via systemd)..."
+    systemctl --user start qwen35-9b-deepseek
+
+    WAIT_START=$(date +%s)
+    TIMEOUT=300
+    echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
+    while true; do
+      WAIT_ELAPSED=$(( $(date +%s) - WAIT_START ))
+      if [ "$WAIT_ELAPSED" -ge "$TIMEOUT" ]; then
+        echo "[vLLM]    TIMEOUT after ${TIMEOUT}s — vLLM failed to start."
+        echo "[vLLM]    Check: systemctl --user status qwen35-9b-deepseek"
+        echo "[vLLM]    Check: journalctl --user -u qwen35-9b-deepseek -n 50"
+        exit 1
+      fi
+      if curl -sf "http://localhost:$PORT/v1/models" >/dev/null 2>&1; then
+        echo "[vLLM]    ready in ${WAIT_ELAPSED}s"
+        break
+      fi
+      sleep 1
+    done
+
+    pkill -f "cc-switch-proxy.py.*--port $PROXY_PORT" 2>/dev/null || true
+    sleep 0.5
+    nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
+      --port $PROXY_PORT --upstream "http://localhost:$PORT" \
+      >> /tmp/cc-switch-proxy-qwen35-9b-deepseek.log 2>&1 &
+    echo "[PROXY]   started (PID $!, port $PROXY_PORT -> vLLM:$PORT)"
+    echo ""
+    echo "  ┌────────────────────────────────────────────────────────────┐"
+    echo "  │  $MODEL_NAME is ready!  │"
+    echo "  │  vLLM  API : http://localhost:$PORT/v1                    │"
+    echo "  │  Proxy API : http://localhost:$PROXY_PORT/v1              │"
+    echo "  │  Model     : $MODEL_NAME                                  │"
+    echo "  └────────────────────────────────────────────────────────────┘"
+}
+
+stop() {
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        VLLM_PID=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP")
+        echo "Stopping $MODEL_NAME (PID $VLLM_PID)..."
+        systemctl --user stop qwen35-9b-deepseek
+        pkill -f "cc-switch-proxy.py.*--port $PROXY_PORT" 2>/dev/null && echo "[PROXY]   stopped" || true
+        echo "$MODEL_NAME stopped"
+    else
+        pkill -f "cc-switch-proxy.py.*--port $PROXY_PORT" 2>/dev/null || true
+        echo "$MODEL_NAME not running"
+    fi
+}
+
+status() {
+    echo "═══════════════════════════════════════════════════"
+    echo "  $MODEL_NAME Status — $(date '+%H:%M:%S %Z')"
+    echo "───────────────────────────────────────────────────"
+    echo "  Port      : $PORT"
+    echo "  Proxy     : $PROXY_PORT"
+    echo "═══════════════════════════════════════════════════"
+
+    echo ""
+    local sd_state
+    sd_state=$(systemctl --user is-active qwen35-9b-deepseek 2>/dev/null || echo "inactive")
+    echo "  systemd   : $sd_state"
+
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        local vpid
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP")
+        echo "  vLLM      : running (PID $vpid)"
+    else
+        echo "  vLLM      : stopped"
+    fi
+
+    echo ""
+    echo "── GPU ────────────────────────────────────────────"
+    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
+
+    echo ""
+    echo "── Live Metrics ───────────────────────────────────"
+    if LIVE=$(curl -sf --max-time 3 "http://localhost:$PORT/metrics" 2>/dev/null); then
+        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+        echo "  KV Cache    : ${KV:-N/A}"
+        echo "  Running     : ${RR:-N/A}"
+        echo "  Waiting     : ${RW:-N/A}"
+    else
+        echo "  ⚠ vLLM not responding on :$PORT"
+    fi
+
+    echo ""
+    echo "── Claude Code Proxy ──────────────────────────────"
+    echo -n "  Proxy     : "
+    if pgrep -f "cc-switch-proxy.py.*--port $PROXY_PORT" >/dev/null 2>&1; then
+        echo "running (PID $(pgrep -f \"cc-switch-proxy.py.*--port $PROXY_PORT\"))"
+    else
+        echo "stopped"
+    fi
+
+    echo ""
+    echo "═══════════════════════════════════════════════════"
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────
+
+case "${1:-start}" in
+    start) start ;;
+    stop|kill) stop ;;
+    restart) stop; sleep 2; start ;;
+    status) status ;;
+    *)
+        echo "Usage: qwen35-9b-deepseek [start|stop|status|restart]"
+        echo ""
+        echo "  start    - launch $MODEL_NAME + proxy"
+        echo "  stop     - stop + proxy"
+        echo "  status   - model + GPU + live metrics"
+        echo "  restart  - stop then start"
+        ;;
+esac

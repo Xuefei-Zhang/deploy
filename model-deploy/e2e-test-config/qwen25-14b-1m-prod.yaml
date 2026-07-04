@@ -1,0 +1,81 @@
+name: qwen25-14b-1m-prod
+description: vLLM with Qwen2.5-14B-Instruct-1M, 原生 1M 上下文, 独立端口 9073
+
+hardware:
+  min_gpu_memory_gb: 32        # 14B BF16 ~28 GB + KV cache
+  min_gpu_count: 1
+  required_ports: [9073]
+  dependencies:
+    - command: vllm
+      check: "vllm --version"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: vllm
+  model_path: /home/xuefeiz2/models/Qwen2.5-14B-Instruct-1M
+  port: 9073
+  venv: ~/deploy/vllm-prod/.venv
+  served_model_name: Qwen2.5-14B-Instruct-1M
+  proxy:
+    enabled: false
+  args:
+    dtype: bfloat16
+    attention-backend: TRITON_ATTN
+    tensor-parallel-size: 1
+    gpu-memory-utilization: 0.55
+    max-model-len: 131072
+    kv-cache-dtype: fp8
+    enable-chunked-prefill: true
+    enable-prefix-caching: true
+    max-num-seqs: 8
+    max-num-batched-tokens: 8192
+    disable-custom-all-reduce: true
+    async-scheduling: true
+  timeout_seconds: 180
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话
+      request:
+        model: Qwen2.5-14B-Instruct-1M
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 10
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话
+      request:
+        model: Qwen2.5-14B-Instruct-1M
+        messages:
+          - role: user
+            content: My name is Alice
+          - role: assistant
+            content: Nice to meet you, Alice!
+          - role: user
+            content: What is my name?
+        max_tokens: 20
+      expect:
+        contains: ["Alice"]
+        non_empty: true
+
+    - name: streaming
+      description: 流式输出测试
+      request:
+        model: Qwen2.5-14B-Instruct-1M
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 50
+        stream: true
+      expect:
+        non_empty: true
+
+offload:
+  wait_seconds: 5
+  verify_port_freed: true
+  force_kill_pattern: "vllm serve.*Qwen2.5-14B-Instruct-1M"

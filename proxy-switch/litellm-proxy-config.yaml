@@ -1,8 +1,8 @@
 model_list:
-  # All opencode anthropic models — maps to Qwen3.6-27B-FP8
+  # All opencode anthropic models — maps to Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
   - model_name: claude-fable-5
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -10,7 +10,7 @@ model_list:
 
   - model_name: claude-haiku-4-5
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -18,7 +18,7 @@ model_list:
 
   - model_name: claude-haiku-4-5-20251001
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -26,7 +26,7 @@ model_list:
 
   - model_name: claude-opus-4-0
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -34,7 +34,7 @@ model_list:
 
   - model_name: claude-opus-4-1
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -42,7 +42,7 @@ model_list:
 
   - model_name: claude-opus-4-1-20250805
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -50,7 +50,7 @@ model_list:
 
   - model_name: claude-opus-4-20250514
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -58,7 +58,7 @@ model_list:
 
   - model_name: claude-opus-4-5
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -66,7 +66,7 @@ model_list:
 
   - model_name: claude-opus-4-5-20251101
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -74,7 +74,7 @@ model_list:
 
   - model_name: claude-opus-4-6
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -82,7 +82,7 @@ model_list:
 
   - model_name: claude-opus-4-6-fast
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -90,7 +90,7 @@ model_list:
 
   - model_name: claude-opus-4-7
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -98,7 +98,7 @@ model_list:
 
   - model_name: claude-opus-4-7-fast
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -106,7 +106,7 @@ model_list:
 
   - model_name: claude-opus-4-8
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -114,7 +114,7 @@ model_list:
 
   - model_name: claude-opus-4-8-fast
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -122,7 +122,7 @@ model_list:
 
   - model_name: claude-sonnet-4-0
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -130,7 +130,7 @@ model_list:
 
   - model_name: claude-sonnet-4-20250514
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -138,7 +138,7 @@ model_list:
 
   - model_name: claude-sonnet-4-5
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -146,7 +146,7 @@ model_list:
 
   - model_name: claude-sonnet-4-5-20250929
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -154,7 +154,7 @@ model_list:
 
   - model_name: claude-sonnet-4-6
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -162,16 +162,24 @@ model_list:
 
   - model_name: claude-sonnet-5
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
 
   # Direct model name for non-Claude Code clients
+  - model_name: 'Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf'
+    litellm_params:
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
   - model_name: 'Qwen3.6-27B-FP8'
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -180,7 +188,7 @@ model_list:
   # Alias for testing
   - model_name: fast
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
+      model: openai/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
       api_base: http://localhost:9070/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -221,7 +229,7 @@ api_keys:
       - claude-sonnet-4-6
       - claude-sonnet-4-5
       - claude-haiku-4-5
-      - 'Qwen3.6-27B-FP8'
+      - 'Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf'
       - fast
 
   - key: sk-agent-01
@@ -246,15 +254,29 @@ api_keys:
       - claude-sonnet-4-5
       - claude-haiku-4-5
 
-# Rate limiting (optional — uncomment to enable)
-# global_settings:
+# ─── Rate Limiting (optional — uncomment to enable) ───
+# general_settings:
+#   master_key: sk-litellm-proxy
 #   rate_limit:
-#     requests: 100
-#     time_window: 60
+#     messages_per_minute: 60
+#     token_limit_per_minute: 100000
+#     max_parallel_requests: 10
 
-# Model pricing for spend tracking (optional)
+# ─── Model Pricing (for spend tracking accuracy) ───
+# Uncomment to enable cost tracking:
 # model_info:
 #   - model_name: claude-opus-4-8
-#     pricing:
-#       input: 0.015
-#       output: 0.06
+#     litellm_params:
+#       input_cost_per_token: 0.000015
+#       output_cost_per_token: 0.000060
+#       max_tokens: 8192
+#   - model_name: claude-sonnet-4-6
+#     litellm_params:
+#       input_cost_per_token: 0.000003
+#       output_cost_per_token: 0.000015
+#       max_tokens: 8192
+#   - model_name: claude-haiku-4-5
+#     litellm_params:
+#       input_cost_per_token: 0.00000025
+#       output_cost_per_token: 0.00000125
+#       max_tokens: 8192

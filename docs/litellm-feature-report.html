@@ -1,0 +1,497 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LiteLLM 功能全景分析</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap');
+:root{
+--canvas:#faf9f5;--surface-card:#efe9de;--surface-soft:#f5f0e8;--surface-dark:#181715;--surface-dark-elevated:#252320;
+--primary:#cc785c;--primary-active:#a9583e;--primary-disabled:#e6dfd8;
+--ink:#141413;--body-text:#3d3d3a;--body-strong:#252523;--muted:#6c6a64;--muted-soft:#8e8b82;
+--hairline:#e6dfd8;--hairline-soft:#ebe6df;
+--on-primary:#ffffff;--on-dark:#faf9f5;--on-dark-soft:#a09d96;
+--accent-teal:#5db8a6;--accent-amber:#e8a55a;--success:#5db872;--warning:#d4a017;--error:#c64545;
+--radius-xs:4px;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--radius-pill:9999px;
+--space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:24px;--space-xl:32px;--space-xxl:48px;--space-section:96px;
+--font-display:'Cormorant Garamond','Tiempos Headline','EB Garamond','Palatino Linotype',Georgia,serif;
+--font-body:'Inter',system-ui,-apple-system,sans-serif;
+--font-mono:'JetBrains Mono','SF Mono','Cascadia Code',Consolas,monospace;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0;}
+html{font-size:16px;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;}
+body{font-family:var(--font-body);background:var(--canvas);color:var(--body-text);line-height:1.7;padding:var(--space-xl);max-width:960px;margin:0 auto;}
+h1,h2,h3,h4{font-family:var(--font-display);font-weight:400;color:var(--ink);letter-spacing:-0.01em;}
+h1{font-size:48px;letter-spacing:-1px;line-height:1.15;margin-bottom:var(--space-xs);}
+h2{font-size:36px;letter-spacing:-0.5px;line-height:1.2;margin-bottom:var(--space-md);margin-top:var(--space-xxl);}
+h3{font-size:28px;letter-spacing:-0.3px;line-height:1.3;margin-bottom:var(--space-sm);margin-top:var(--space-lg);}
+h4{font-size:20px;letter-spacing:-0.2px;margin-bottom:var(--space-sm);margin-top:var(--space-md);}
+p{margin-bottom:var(--space-md);}
+a{color:var(--primary);text-decoration:none;}
+a:hover{text-decoration:underline;}
+strong{font-weight:600;color:var(--body-strong);}
+label{font-weight:600;color:var(--body-strong);}
+
+/* Header */
+header{margin-bottom:var(--space-xxl);padding-bottom:var(--space-xxl);border-bottom:1px solid var(--hairline);}
+header .subtitle{font-family:var(--font-body);font-size:18px;color:var(--muted);margin-top:var(--space-sm);font-weight:400;}
+header .meta{font-size:13px;color:var(--muted-soft);margin-top:var(--space-sm);font-family:var(--font-mono);}
+
+/* Badge */
+.badge{display:inline-block;font-size:12px;font-weight:600;padding:3px 10px;border-radius:var(--radius-pill);font-family:var(--font-mono);letter-spacing:0.02em;vertical-align:middle;}
+.badge-coral{background:var(--primary);color:var(--on-primary);}
+.badge-default{background:var(--surface-card);color:var(--body-text);}
+.badge-teal{background:var(--accent-teal);color:var(--on-primary);}
+.badge-amber{background:var(--accent-amber);color:var(--on-primary);}
+.badge-success{background:var(--success);color:var(--on-primary);}
+.badge-error{background:var(--error);color:var(--on-primary);}
+
+/* Card */
+.card{background:var(--surface-card);border-radius:var(--radius-lg);padding:var(--space-xl);margin-bottom:var(--space-lg);}
+.card-dark{background:var(--surface-dark);border-radius:var(--radius-lg);padding:var(--space-xl);color:var(--on-dark);margin-bottom:var(--space-lg);}
+.card-dark h3,.card-dark h4{color:var(--on-dark);}
+.card-dark .mono{color:var(--on-dark-soft);}
+
+/* Note */
+.note{background:var(--surface-card);border-left:3px solid var(--primary);border-radius:0 var(--radius-md) var(--radius-md) 0;padding:var(--space-md) var(--space-lg);margin-bottom:var(--space-md);}
+.note-title{font-weight:600;color:var(--ink);margin-bottom:4px;font-size:14px;}
+
+/* Callout */
+.callout{background:var(--primary);color:var(--on-primary);border-radius:var(--radius-lg);padding:var(--space-lg) var(--space-xl);margin-bottom:var(--space-xxl);text-align:center;}
+.callout strong{color:var(--on-primary);font-size:20px;font-family:var(--font-display);font-weight:400;letter-spacing:-0.5px;display:block;margin-bottom:var(--space-xs);}
+.callout p{color:rgba(255,255,255,0.85);margin:0;font-size:15px;}
+
+/* Diagram */
+.diagram{background:var(--surface-dark);color:var(--on-dark);border-radius:var(--radius-lg);padding:var(--space-lg) var(--space-xl);font-family:var(--font-mono);font-size:14px;line-height:1.8;overflow-x:auto;margin-bottom:var(--space-lg);}
+.diagram .dim{color:var(--on-dark-soft);}
+.diagram .accent{color:var(--primary);}
+.diagram .green{color:var(--accent-teal);}
+
+/* Table */
+table{width:100%;border-collapse:collapse;margin-bottom:var(--space-lg);font-size:14px;}
+th{text-align:left;background:var(--surface-card);padding:var(--space-sm) var(--space-md);font-weight:600;color:var(--ink);font-size:12px;text-transform:uppercase;letter-spacing:0.05em;border-bottom:2px solid var(--hairline);}
+td{padding:var(--space-sm) var(--space-md);border-bottom:1px solid var(--hairline-soft);vertical-align:top;}
+tr:last-child td{border-bottom:none;}
+tr:nth-child(even) td{background:var(--surface-soft);}
+td .mono{font-family:var(--font-mono);font-size:13px;}
+
+/* Section gap */
+hr.section-gap{border:none;height:1px;background:linear-gradient(90deg,var(--hairline),var(--hairline-soft),var(--hairline));margin:var(--space-section) 0;}
+
+/* Grid */
+.grid{display:grid;gap:var(--space-lg);margin-bottom:var(--space-lg);}
+.grid-2{grid-template-columns:1fr 1fr;}
+.grid-3{grid-template-columns:1fr 1fr 1fr;}
+@media(max-width:700px){.grid-2,.grid-3{grid-template-columns:1fr;}}
+
+/* Code */
+code{font-family:var(--font-mono);font-size:13px;background:var(--surface-card);padding:2px 6px;border-radius:var(--radius-xs);}
+pre{font-family:var(--font-mono);font-size:13px;background:var(--surface-dark);color:var(--on-dark);padding:var(--space-lg);border-radius:var(--radius-lg);overflow-x:auto;line-height:1.6;margin-bottom:var(--space-lg);}
+pre code{background:none;padding:0;color:inherit;}
+
+/* List */
+ul{margin-bottom:var(--space-md);padding-left:var(--space-lg);}
+li{margin-bottom:var(--space-xs);}
+
+/* Status dot */
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:middle;}
+.dot-green{background:var(--success);}
+.dot-amber{background:var(--warning);}
+.dot-red{background:var(--error);}
+.dot-gray{background:var(--muted-soft);}
+
+/* Section label */
+.section-label{font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:0.1em;color:var(--primary);margin-bottom:var(--space-sm);font-weight:600;}
+
+/* Footer */
+footer{margin-top:var(--space-xxl);padding-top:var(--space-xxl);border-top:1px solid var(--hairline);text-align:center;color:var(--muted-soft);font-size:13px;}
+</style>
+</head>
+<body>
+
+<header>
+<h1>LiteLLM 功能全景分析</h1>
+<div class="subtitle">你的部署现状 vs. 能力全集 — 从简单转发到企业级 LLM 路由平台</div>
+<div class="meta">generated: 2026-07-02 · deploy · litellm-feature-report</div>
+</header>
+
+<!-- ======================== INTRO ======================== -->
+
+<div class="callout">
+<strong>核心发现</strong>
+<p>当前部署仅使用了 LiteLLM 约 10% 的功能 —— 一个纯粹的 "模型名映射转发" 层。其余 90% 的能力（调度、追踪、预算、安全、可观测性）全部未启用。</p>
+</div>
+
+<p>你的 <code>litellm-proxy-config.yaml</code> 将 6 个模型别名映射到同一个 vLLM 后端 (<code>Qwen3.6-27B-FP8</code>)，没有路由策略、没有预算限制、没有日志追踪、没有并发控制。本质上是一个带 API key 校验的透明转发器。</p>
+
+<p>LiteLLM 远不止于此——它是一套完整的 <strong>LLM 路由与治理平台</strong>。以下报告分为三部分：</p>
+
+<ol>
+<li><strong>当前部署现状</strong> —— 你实际在用什么</li>
+<li><strong>LiteLLM 能力全集</strong> —— 它能做什么（按 8 大类展开）</li>
+<li><strong>差距分析 & 建议</strong> —— 你可以低成本上手的改进点</li>
+</ol>
+
+<!-- ======================== ARCHITECTURE ======================== -->
+
+<h2 class="section-label">01 · 当前架构</h2>
+<h2>请求链路</h2>
+
+<div class="diagram">
+<span class="dim">Claude Code</span>
+   │
+   ├─ port 15721: <span class="accent">cc-switch-proxy</span> ← 默认路径（Python 自建代理）
+   │
+   └─ port 15721: <span class="green">LiteLLM Proxy</span> ← 可切换路径（当前未启用）
+         │
+         └─ http://localhost:9070/v1 ← vLLM (Qwen3.6-27B-FP8)
+</div>
+
+<p>LiteLLM 运行在 systemd 用户服务 <code>cc-switch-proxy.service</code> 中，单 worker 模式：</p>
+
+<div class="diagram">
+<span class="accent">ExecStart</span>=/home/xuefeiz2/.venv/bin/litellm
+   --config /home/xuefeiz2/deploy/proxy-switch/litellm-proxy-config.yaml
+   --port 15721
+   --num_workers 1
+</div>
+
+<!-- ======================== CURRENT CONFIG ======================== -->
+
+<h3>当前配置一览</h3>
+
+<table>
+<tr><th>别名</th><th>后端 model</th><th>api_base</th><th>状态</th></tr>
+<tr><td><code>claude-opus-4-8</code></td><td rowspan="6"><code>openai/Qwen3.6-27B-FP8</code></td><td rowspan="6"><code>http://localhost:9070/v1</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+<tr><td><code>claude-opus-4-7</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+<tr><td><code>claude-sonnet-4-6</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+<tr><td><code>claude-sonnet-4-5</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+<tr><td><code>claude-haiku-4-5</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+<tr><td><code>Qwen3.6-27B-FP8</code></td><td><span class="dot dot-green"></span>转发</td></tr>
+</table>
+
+<div class="note">
+<div class="note-title">⚠ 关键观察</div>
+6 个别名全部指向同一个 vLLM 实例——没有路由策略、没有降级、没有负载均衡，只有名字映射。<code>litellm_master_key</code> 是唯一的安全措施。
+</div>
+
+<!-- ======================== CAPABILITY OVERVIEW ======================== -->
+
+<hr class="section-gap">
+
+<h2 class="section-label">02 · 能力全集</h2>
+<h2>LiteLLM 8 大功能域</h2>
+
+<div class="grid grid-4" style="grid-template-columns:repeat(4,1fr);margin-bottom:var(--space-xxl);">
+<div class="card" style="text-align:center;margin-bottom:0;">
+<h3 style="font-size:32px;margin-bottom:4px;">40+</h3>
+<p style="margin:0;font-size:14px;color:var(--muted);">支持模型/Provider</p>
+</div>
+<div class="card" style="text-align:center;margin-bottom:0;">
+<h3 style="font-size:32px;margin-bottom:4px;">100+</h3>
+<p style="margin:0;font-size:14px;color:var(--muted);">API 端点</p>
+</div>
+<div class="card" style="text-align:center;margin-bottom:0;">
+<h3 style="font-size:32px;margin-bottom:4px;">15+</h3>
+<p style="margin:0;font-size:14px;color:var(--muted);">可观测性 Sink</p>
+</div>
+<div class="card" style="text-align:center;margin-bottom:0;">
+<h3 style="font-size:32px;margin-bottom:4px;">∞</h3>
+<p style="margin:0;font-size:14px;color:var(--muted);">自定义能力 (Python SDK)</p>
+</div>
+</div>
+
+
+<!-- === 1. Core Routing === -->
+
+<h3>1 · 核心路由与故障转移</h3>
+
+<div class="card">
+<h4>Model Fallback（自动降级）</h4>
+<p>定义优先级列表，主模型失败（超时、限流、5xx）时自动尝试下一个模型。可配置在 config.yaml 的 <code>model_fallbacks</code> 或通过 <code>litellm.fallbacks</code> 参数设置。</p>
+<pre><code>model_list:
+  - model_name: gpt-4
+    litellm_params:
+      model: azure/gpt-4-prod        # 首选
+  - model_name: gpt-4
+    litellm_params:
+      model: azure/gpt-4-staging      # 降级
+  - model_name: gpt-4
+    litellm_params:
+      model: openai/gpt-4             # 兜底</code></pre>
+
+<h4>Model Group（模型组）</h4>
+<p>将多个模型归入一个逻辑组，通过 <code>model_group</code> 字段标识。可用于统计聚合和组级路由。</p>
+
+<h4>Weight-Based Routing（加权路由）</h4>
+<p>在 model group 内按比例分发流量（例如 70% → A，30% → B），适合 A/B 测试或渐进式切换。</p>
+
+<h4>Routing Rules（动态路由规则）</h4>
+<p>根据请求元数据（user_id、team_id、model 等）动态决定路由目标。通过 <code>litellm.routing_rules</code> 配置条件表达式。</p>
+
+<h4>多 Provider 负载均衡</h4>
+<p>同一模型可配置多个 provider 源（Azure + OpenAI + Bedrock），每个有独立的 api_key 和 api_base，LiteLLM 自动轮询或按权重分发。</p>
+</div>
+
+
+<!-- === 2. Queue & Concurrency === -->
+
+<h3>2 · 队列、并发与限流</h3>
+
+<div class="note">
+<div class="note-title">✓ 你提到的核心需求之一</div>
+这是你特别关注的能力——LiteLLM 在此领域提供了多层控制。
+</div>
+
+<div class="card">
+<h4>Concurrency Limits（并发限制）</h4>
+<p>可按模型、API key 或全局设置最大并发请求数。超出限制时请求进入队列等待，而非直接被拒。</p>
+<pre><code>litellm_settings:
+  model_concurrency:
+    openai/Qwen3.6-27B-FP8: 50    # 单模型最大并发
+  global_concurrency_limit: 100   # 全局最大并发</code></pre>
+
+<h4>Request Queuing（请求队列）</h4>
+<p>当并发上限被触发，请求进入 FIFO 队列。可配置队列超时时间 (<code>queue_timeout</code>) 和最大队列长度。</p>
+
+<h4>Rate Limiting（速率限制）</h4>
+<p>支持 per-key、per-user、per-model 的速率限制。使用 sliding window 算法，防止任何单一用户压垮后端。</p>
+<pre><code>litellm_settings:
+  rate_limit:
+    openai/Qwen3.6-27B-FP8: 30rpm  # 30 requests/min</code></pre>
+
+<h4>Budget Management（预算管控）</h4>
+<p>为每个 API key 设置硬性花费上限（每日/每月/总额），达到上限后 key 自动停用。</p>
+<pre><code>litellm_settings:
+  budget:
+    sk-some-key:
+      max_budget: 100.0            # $100 上限
+      budget_time: 30d             # 30 天周期</code></pre>
+</div>
+
+
+<!-- === 3. Token & Usage Tracking === -->
+
+<h3>3 · Token 与消耗追踪</h3>
+
+<div class="note">
+<div class="note-title">✓ 你提到的核心需求之二</div>
+这是 LiteLLM Proxy 最成熟的模块之一——完整的 token 消费追踪和可视化。
+</div>
+
+<div class="card">
+<h4>Proxy Logs（代理日志）</h4>
+<p>所有请求自动记录到数据库（Postgres / Redis / DynamoDB / Elasticsearch / BigQuery / Snowflake），包含：</p>
+<ul>
+<li><strong>model</strong> — 请求的模型名</li>
+<li><strong>input_tokens / output_tokens / total_tokens</strong> — token 消耗明细</li>
+<li><strong>cost</strong> — 自动按 token 单价计算的花费</li>
+<li><strong>latency</strong> — 延迟</li>
+<li><strong>status</strong> — 成功/失败</li>
+<li><strong>user / api_key_id</strong> — 调用者身份</li>
+</ul>
+
+<h4>实时消费追踪（/spend 端点）</h4>
+<p>实时查询 per-key / per-user / per-team / per-model 的累计花费：</p>
+<pre><code>GET /spend/keys?api_key_id=sk-some-key
+GET /spend/users?user_id=agent-01
+GET /spend/models?model=gpt-4</code></pre>
+
+<h4>Proxy Logs UI（内置可视化）</h4>
+<p>运行 proxy 后访问 <code>/logs</code> 端点，即可看到 Web UI 界面，支持按模型、用户、状态、日期筛选。</p>
+
+<h4>成本自动计算</h4>
+<p>LiteLLM 内置了主流模型的价格表（input $/token, output $/token），也可在 config 中自定义模型定价。每个请求自动计算 cost 字段。</p>
+
+<h4>CLI 花费查询</h4>
+<pre><code>litellm --get_spend_history --days 7
+litellm --spend</code></pre>
+</div>
+
+
+<!-- === 4. Observability === -->
+
+<h3>4 · 可观测性与日志 Sink</h3>
+
+<div class="card">
+<h4>内置 Sink（开箱即用）</h4>
+<table>
+<tr><th>Sink</th><th>用途</th></tr>
+<tr><td><strong>Prometheus</strong></td><td>暴露 <code>/metrics</code> 端点，Prometheus 可直接 scrape GPU/CPU/延迟/token 指标</td></tr>
+<tr><td><strong>LangSmith</strong></td><td>请求级 trace 级可观测性，与 LangChain 深度集成</td></tr>
+<tr><td><strong>Sentry</strong></td><td>错误追踪和异常告警</td></tr>
+<tr><td><strong>Datadog</strong></td><td>指标、trace、日志全链路发送到 Datadog</td></tr>
+<tr><td><strong>Elasticsearch</strong></td><td>日志搜索和分析</td></tr>
+<tr><td><strong>BigQuery / Snowflake</strong></td><td>数据仓库级别的长期存储和复杂查询</td></tr>
+<tr><td><strong>Slack</strong></td><td>预算耗尽、错误率突增等告警推送到 Slack</td></tr>
+<tr><td><strong>Webhook</strong></td><td>通用 HTTP webhook，对接任意自研系统</td></tr>
+</table>
+
+<h4>自定义 Callback</h4>
+<p>通过 Python 回调系统 (<code>litellm.success_callback</code>, <code>litellm.failure_callback</code>) 可将数据推送到任何目的地。</p>
+
+<h4>健康检查端点</h4>
+<table>
+<tr><td><code>/health</code></td><td>整体健康状态</td></tr>
+<tr><td><code>/health/model</code></td><td>按模型维度的健康状态</td></tr>
+</table>
+</div>
+
+
+<!-- === 5. Security === -->
+
+<h3>5 · 安全与访问控制</h3>
+
+<div class="card">
+<h4>API Key 管理</h4>
+<p>通过 API 或 CLI 创建、更新、删除、列出 API key。每个 key 可绑定到特定模型、用户或 team。</p>
+
+<h4>Budget 硬限制</h4>
+<p>每个 key 可设置最大花费（max_budget），到期自动停用，防止意外超支。</p>
+
+<h4>User 与 Team 管理</h4>
+<ul>
+<li><strong>User</strong> — 每个 key 绑定一个 user，支持 user 级花费追踪</li>
+<li><strong>Team</strong> — 创建 team、分配成员、设置 team 级别预算和模型访问权限</li>
+</ul>
+
+<h4>RBAC（基于角色的访问控制）</h4>
+<table>
+<tr><th>角色</th><th>权限</th></tr>
+<tr><td><code>admin</code></td><td>完全权限</td></tr>
+<tr><td><code>org_admin</code></td><td>管理 key、用户、model</td></tr>
+<tr><td><code>org_member</code></td><td>使用 model，查看自身花费</td></tr>
+<tr><td><code>view_only</code></td><td>只读，查看 dashboard</td></tr>
+</table>
+
+<h4>JWT 认证</h4>
+<p>支持 JWT token 认证，可自定义 JWT claims 用于用户/团队路由。</p>
+
+<h4>Key Scoping</h4>
+<p>key 可限定只能访问特定模型或模型组，不能越权调用其他 model。</p>
+</div>
+
+
+<!-- === 6. Advanced === -->
+
+<h3>6 · 高级特性</h3>
+
+<div class="card">
+<h4>Response Caching（响应缓存）</h4>
+<p>在代理层缓存相同请求的响应（按 model + params + input 计算 hash），支持 TTL、最大缓存大小，存储后端可选 Redis / DynamoDB / S3 / 本地文件。</p>
+
+<h4>Transformation Rules（转换规则）</h4>
+<p>在代理层修改请求和响应：覆盖 temperature、max_tokens、模型名、自定义 headers。可用于 A/B 测试、参数强制覆盖、prompt 注入防护。</p>
+
+<h4>温度与参数覆盖</h4>
+<p>按 key / user / model 维度覆盖 <code>temperature</code>、<code>max_tokens</code>、<code>top_p</code> 等参数，并强制设定安全范围。</p>
+
+<h4>Streaming 支持</h4>
+<p>完整的 SSE 流式输出，所有模型均支持流式 token 返回。</p>
+
+<h4>Async API</h4>
+<p>提供 <code>acompletion()</code> 和 <code>achat_completion()</code> 异步接口，适合高并发 Agent 场景。</p>
+
+<h4>Custom Model Support</h4>
+<p>可添加任意 OpenAI-compatible 端点作为自定义模型，并配置自定义价格。</p>
+</div>
+
+
+<!-- === 7. CLI & Dashboard === -->
+
+<h3>7 · CLI 与 Dashboard</h3>
+
+<div class="card">
+<h4>Proxy Dashboard</h4>
+<p>访问 <code>/dashboard</code> 即可看到管理面板，包含：花费总览、模型使用排行、key 管理、team 管理。</p>
+
+<h4>CLI 常用命令</h4>
+<table>
+<tr><th>命令</th><th>功能</th></tr>
+<tr><td><code>litellm --config config.yaml --port 4000</code></td><td>启动 proxy</td></tr>
+<tr><td><code>litellm --add_key --models gpt-4,claude-3 --budget 50</code></td><td>创建 key + 预算</td></tr>
+<tr><td><code>litellm --list_keys</code></td><td>列出所有 key</td></tr>
+<tr><td><code>litellm --get_spend_history --days 7</code></td><td>查询花费历史</td></tr>
+<tr><td><code>litellm --health</code></td><td>检查 proxy 和 model 健康状态</td></tr>
+<tr><td><code>litellm --model openai/gpt-4 --test</code></td><td>快速 smoke test</td></tr>
+</table>
+</div>
+
+
+<!-- === 8. Enterprise === -->
+
+<h3>8 · 企业级能力</h3>
+
+<div class="card">
+<h4>Multi-Tenancy（多租户）</h4>
+<p>完整的 team/user 隔离，每个 team 有独立的预算、模型访问和路由策略。</p>
+
+<h4>SSO / Enterprise Auth</h4>
+<p>支持 SAML、SSO 集成，可对接企业身份提供商。</p>
+
+<h4>Audit Logs（审计日志）</h4>
+<p>记录所有 proxy 操作（key 创建/删除、花费变更、admin 操作）。</p>
+
+<h4>SLA 监控</h4>
+<p>按模型维度配置延迟 SLA 目标，超限时告警。</p>
+
+<h4>高可用</h4>
+<p>多实例部署，通过共享数据库保持状态一致，可置于负载均衡器后。</p>
+</div>
+
+
+<!-- ======================== SUMMARY TABLE ======================== -->
+
+<hr class="section-gap">
+
+<h2 class="section-label">03 · 差距分析</h2>
+<h2>你正在用 vs. 可以用的</h2>
+
+<table>
+<tr><th>能力域</th><th>当前状态</th><th>可用状态</th><th>改进潜力</th></tr>
+<tr><td><strong>模型转发</strong></td><td><span class="dot dot-green"></span>已启用</td><td>6 个别名 → 1 个 vLLM 后端</td><td>低</td></tr>
+<tr><td><strong>自动降级</strong></td><td><span class="dot dot-red"></span>未启用</td><td>可配置多模型 fallback 链</td><td style="color:var(--error);font-weight:600;">高</td></tr>
+<tr><td><strong>并发控制</strong></td><td><span class="dot dot-red"></span>未启用</td><td><code>--num_workers</code> + config 级并发限制 + 请求队列</td><td style="color:var(--error);font-weight:600;">高</td></tr>
+<tr><td><strong>速率限制</strong></td><td><span class="dot dot-red"></span>未启用</td><td>per-key / per-user / per-model 速率限制</td><td style="color:var(--error);font-weight:600;">高</td></tr>
+<tr><td><strong>Token 追踪</strong></td><td><span class="dot dot-red"></span>未启用</td><td>DB 日志 + /logs UI + /spend 端点</td><td style="color:var(--error);font-weight:600;">高</td></tr>
+<tr><td><strong>花费控制</strong></td><td><span class="dot dot-red"></span>未启用</td><td>per-key budget 硬限制</td><td style="color:var(--warning);font-weight:600;">中</td></tr>
+<tr><td><strong>可观测性</strong></td><td><span class="dot dot-red"></span>未启用</td><td>Prometheus / Sentry / Slack / Webhook 等 15+ sink</td><td style="color:var(--warning);font-weight:600;">中</td></tr>
+<tr><td><strong>缓存</strong></td><td><span class="dot dot-red"></span>未启用</td><td>Redis / DynamoDB 代理层缓存</td><td style="color:var(--muted-soft);font-weight:600;">低</td></tr>
+<tr><td><strong>转换规则</strong></td><td><span class="dot dot-red"></span>未启用</td><td>请求/响应转换、A/B 测试、参数覆盖</td><td style="color:var(--muted-soft);font-weight:600;">低</td></tr>
+<tr><td><strong>Dashboard</strong></td><td><span class="dot dot-red"></span>未启用</td><td>/dashboard Web UI（花费 + 使用统计）</td><td style="color:var(--warning);font-weight:600;">中</td></tr>
+<tr><td><strong>多 Provider</strong></td><td><span class="dot dot-red"></span>未启用</td><td>同一模型多 provider 负载均衡</td><td style="color:var(--muted-soft);font-weight:600;">低</td></tr>
+<tr><td><strong>认证与安全</strong></td><td><span class="dot dot-amber"></span>部分</td><td>已有 API key，可扩展为 JWT + RBAC</td><td style="color:var(--warning);font-weight:600;">中</td></tr>
+</table>
+
+<!-- ======================== QUICK WINS ======================== -->
+
+<h3>Quick Wins：低成本高回报的改进</h3>
+
+<div class="grid grid-3">
+<div class="card">
+<h4>1. 启用 Proxy Logs</h4>
+<p>只需在 config.yaml 中添加 <code>litellm_settings.log</code> 配置和数据库 URL，即可开启完整的 token 消耗追踪和 /logs UI。</p>
+<div class="mono" style="font-size:12px;color:var(--muted);margin-top:8px;">耗时: ~5 分钟</div>
+</div>
+<div class="card">
+<h4>2. 添加并发限制</h4>
+<p>设置 <code>model_concurrency</code> 和 <code>rate_limit</code>，防止多个 Agent 同时请求压垮 vLLM。</p>
+<div class="mono" style="font-size:12px;color:var(--muted);margin-top:8px;">耗时: ~3 分钟</div>
+</div>
+<div class="card">
+<h4>3. 启用 Dashboard</h4>
+<p>访问 <code>/dashboard</code> 即可看到花费和使用统计，无需额外配置。</p>
+<div class="mono" style="font-size:12px;color:var(--muted);margin-top:8px;">耗时: 0 分钟</div>
+</div>
+</div>
+
+<!-- ======================== FOOTER ======================== -->
+
+<footer>
+<p>LiteLLM 功能全景分析 · 2026-07-02 · xuefeiz2/deploy</p>
+<p>数据来源: <code>litellm-proxy-config.yaml</code>, systemd service, git log, 官方文档</p>
+</footer>
+
+</body>
+</html>

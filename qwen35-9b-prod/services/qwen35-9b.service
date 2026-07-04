@@ -1,0 +1,15 @@
+[Unit]
+Description=vLLM Qwen3.5-9B (TRITON_ATTN, multimodal)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=OTEL_SERVICE_NAME=qwen35-9b-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/qwen35-9b-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/qwen35-9b-prod
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+set -eu
+
+# ═══════════════════════════════════════════════════════════════
+# llmorch — 统一模型管理 CLI
+#
+# 管理所有 LLMorchestration Alliance 模型部署:
+#   qwen35-9b        → Qwen3.5-9B (BF16, :9072)
+#   qwen25-14b-1m    → Qwen2.5-14B-Instruct-1M (BF16, :9073)
+#   qwen35-9b-ds     → Qwen3.5-9B-DeepSeek-V4-Flash (BF16, :9074)
+#
+# 用法:
+#   llmorch list                    — 列出所有模型及状态
+#   llmorch start   <model>         — 启动模型
+#   llmorch stop    <model>         — 停止模型
+#   llmorch restart <model>         — 重启模型
+#   llmorch status  [model]         — 查看状态（可指定单个模型）
+#   llmorch logs    <model> [lines] — 查看日志
+#   llmorch tui                     — 启动交互式 TUI 面板
+# ═══════════════════════════════════════════════════════════════
+
+DEPLOY_DIR="$HOME/deploy"
+
+declare -A MODELS
+MODELS=(
+    ["qwen35-9b"]="qwen35-9b-prod|Qwen3.5-9B|9072|qwen35-9b"
+    ["qwen25-14b-1m"]="qwen25-14b-1m-prod|Qwen2.5-14B-Instruct-1M|9073|qwen25-14b-1m"
+    ["qwen35-9b-ds"]="qwen35-9b-deepseek-prod|Qwen3.5-9B-DeepSeek-V4-Flash|9074|qwen35-9b-deepseek"
+)
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+usage() {
+    echo "用法: llmorch <command> [model]"
+    echo ""
+    echo "命令:"
+    echo "  list                         列出所有模型及状态"
+    echo "  tui                          启动交互式 TUI 面板"
+    echo "  start   <model>              启动模型"
+    echo "  stop    <model>              停止模型"
+    echo "  restart <model>              重启模型"
+    echo "  status  [model]              查看状态（不指定则查看全部）"
+    echo "  logs    <model> [lines]      查看日志（默认 50 行）"
+    echo ""
+    echo "可用模型:"
+    for key in "${!MODELS[@]}"; do
+        IFS='|' read -r dir name port cli <<< "${MODELS[$key]}"
+        printf "  %-16s → %s (:%-4s)\n" "$key" "$name" "$port"
+    done
+    echo ""
+    echo "示例:"
+    echo "  llmorch list"
+    echo "  llmorch start qwen35-9b"
+    echo "  llmorch status"
+    echo "  llmorch logs qwen25-14b-1m 100"
+    echo ""
+    echo "等价于直接调用各模型的独立 CLI:"
+    echo "  qwen35-9b start"
+    echo "  qwen25-14b-1m status"
+    echo "  qwen35-9b-deepseek stop"
+}
+
+# 有序模型列表（用于确定性的匹配顺序）
+declare -a MODEL_ORDER=("qwen35-9b" "qwen25-14b-1m" "qwen35-9b-ds")
+
+resolve_model() {
+    local name="$1"
+    # 先尝试精确匹配
+    if [[ -n "${MODELS[$name]:-}" ]]; then
+        echo "$name"
+        return
+    fi
+    # 精确匹配失败后才尝试前缀匹配（按确定性顺序）
+    for key in "${MODEL_ORDER[@]}"; do
+        if [[ "$key" == "$name"* ]]; then
+            echo "$key"
+            return
+        fi
+    done
+    echo ""
+}
+
+list_models() {
+    echo "═══════════════════════════════════════════════════════════"
+    echo "  LLMorchestration Alliance — 模型概览"
+    echo "═══════════════════════════════════════════════════════════"
+    printf "  %-16s %-32s %-6s %s\n" "Alias" "Model" "Port" "Status"
+    echo "  ─────────────── ──────────────────────────────── ────── ───────────"
+    for key in "${!MODELS[@]}"; do
+        IFS='|' read -r dir name port cli <<< "${MODELS[$key]}"
+        local status="stopped"
+        local cli_path="$DEPLOY_DIR/$dir/$cli"
+        if [ -x "$cli_path" ]; then
+            # 检查是否在运行（通过 pgrep 匹配模型路径）
+            if pgrep -f "vllm serve.*$dir" >/dev/null 2>&1; then
+                status="running"
+            fi
+        fi
+        printf "  %-16s %-32s :%-5s %s\n" "$key" "$name" "$port" "$status"
+    done
+    echo "═══════════════════════════════════════════════════════════"
+}
+
+# ─── Commands ─────────────────────────────────────────────────
+
+cmd_list() {
+    list_models
+}
+
+cmd_start() {
+    local model="$1"
+    local resolved
+    resolved=$(resolve_model "$model")
+    if [ -z "$resolved" ]; then
+        echo "Error: Unknown model '$model'"
+        echo "Available: ${!MODELS[*]}"
+        exit 1
+    fi
+    IFS='|' read -r dir name port cli <<< "${MODELS[$resolved]}"
+    local cli_path="$DEPLOY_DIR/$dir/$cli"
+    if [ ! -x "$cli_path" ]; then
+        echo "Error: CLI not found at $cli_path"
+        exit 1
+    fi
+    echo "▶ Starting $name (:${port})..."
+    "$cli_path" start
+}
+
+cmd_stop() {
+    local model="$1"
+    local resolved
+    resolved=$(resolve_model "$model")
+    if [ -z "$resolved" ]; then
+        echo "Error: Unknown model '$model'"
+        echo "Available: ${!MODELS[*]}"
+        exit 1
+    fi
+    IFS='|' read -r dir name port cli <<< "${MODELS[$resolved]}"
+    local cli_path="$DEPLOY_DIR/$dir/$cli"
+    if [ ! -x "$cli_path" ]; then
+        echo "Error: CLI not found at $cli_path"
+        exit 1
+    fi
+    echo "⏹ Stopping $name..."
+    "$cli_path" stop
+}
+
+cmd_restart() {
+    local model="$1"
+    cmd_stop "$model"
+    sleep 2
+    cmd_start "$model"
+}
+
+cmd_status() {
+    if [ $# -eq 0 ]; then
+        list_models
+        echo ""
+        echo "── 各模型详细状态 ──────────────────────────────"
+        for key in "${!MODELS[@]}"; do
+            IFS='|' read -r dir name port cli <<< "${MODELS[$key]}"
+            local cli_path="$DEPLOY_DIR/$dir/$cli"
+            if [ -x "$cli_path" ]; then
+                echo ""
+                "$cli_path" status 2>/dev/null | head -15
+            fi
+        done
+    else
+        local model="$1"
+        local resolved
+        resolved=$(resolve_model "$model")
+        if [ -z "$resolved" ]; then
+            echo "Error: Unknown model '$model'"
+            exit 1
+        fi
+        IFS='|' read -r dir name port cli <<< "${MODELS[$resolved]}"
+        local cli_path="$DEPLOY_DIR/$dir/$cli"
+        if [ ! -x "$cli_path" ]; then
+            echo "Error: CLI not found at $cli_path"
+            exit 1
+        fi
+        "$cli_path" status
+    fi
+}
+
+cmd_logs() {
+    local model="$1"
+    local lines="${2:-50}"
+    local resolved
+    resolved=$(resolve_model "$model")
+    if [ -z "$resolved" ]; then
+        echo "Error: Unknown model '$model'"
+        echo "Available: ${!MODELS[*]}"
+        exit 1
+    fi
+    IFS='|' read -r dir name port cli <<< "${MODELS[$resolved]}"
+    local svc_name
+    case "$resolved" in
+        qwen35-9b)     svc_name="qwen35-9b" ;;
+        qwen25-14b-1m) svc_name="qwen25-14b-1m" ;;
+        qwen35-9b-ds)  svc_name="qwen35-9b-deepseek" ;;
+    esac
+    journalctl --user -u "$svc_name" -n "$lines" --no-pager
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────
+
+CMD="${1:-help}"
+shift 2>/dev/null || true
+
+case "$CMD" in
+    list|ls)
+        cmd_list
+        ;;
+    start)
+        [ $# -ge 1 ] || { echo "Usage: llmorch start <model>"; echo "Available: ${!MODELS[*]}"; exit 1; }
+        cmd_start "$1"
+        ;;
+    stop)
+        [ $# -ge 1 ] || { echo "Usage: llmorch stop <model>"; echo "Available: ${!MODELS[*]}"; exit 1; }
+        cmd_stop "$1"
+        ;;
+    restart)
+        [ $# -ge 1 ] || { echo "Usage: llmorch restart <model>"; echo "Available: ${!MODELS[*]}"; exit 1; }
+        cmd_restart "$1"
+        ;;
+    status|st)
+        cmd_status "$@"
+        ;;
+    logs)
+        [ $# -ge 1 ] || { echo "Usage: llmorch logs <model> [lines]"; echo "Available: ${!MODELS[*]}"; exit 1; }
+        cmd_logs "$@"
+        ;;
+    tui)
+        exec "$HOME/deploy/llmorchestration/tui-launcher"
+        ;;
+    help|--help|-h)
+        usage
+        ;;
+    *)
+        echo "Error: Unknown command '$CMD'"
+        echo "Run 'llmorch help' for usage."
+        exit 1
+        ;;
+esac

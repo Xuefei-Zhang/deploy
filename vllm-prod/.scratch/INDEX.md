@@ -7,12 +7,12 @@
 ```
 Claude Code Main Session (settings.json, 固定 15721)
     │
-    ├── 实现 Issue #1-#2 (config + CLI)
+    ├── Issue #1: LiteLLM config + proxy-tool CLI
     │
-    └── 调用 deploy-guide.sh (tool call, Issue #3)
+    └── 调用: deploy-guide.sh (Issue #2, 自动化部署验证)
               │
-              ├── Path A: switch 到 LiteLLM → 监控流量 → 超时回滚 cc-switch
-              └── Path B: Claude Code Sub-Agent (并发, 发请求触发流量)
+              ├── Path A: switch litellm → 监控流量 → 超时回滚
+              └── Path B: Claude Code Sub-Agent (并发, 发请求)
               │
               └── 结果: 成功 → 继续 / 失败 → 分析诊断 → 修复 → 重试
 ```
@@ -21,10 +21,9 @@ Claude Code Main Session (settings.json, 固定 15721)
 
 | # | Issue | 状态 | Blocked By |
 |---|-------|------|------------|
-| 1 | [创建 LiteLLM Proxy 配置文件](issues/0001-litellm-proxy-config.yaml) | TODO | None |
-| 2 | [实现 proxy-tool CLI 核心逻辑](issues/0002-proxy-tool-cli.md) | TODO | #1 |
-| 3 | [实现 deploy-guide 自动化部署验证](issues/0003-deploy-guide.md) | TODO | #2 |
-| 4 | [Smoke test + 文档](issues/0004-smoke-test-docs.md) | TODO | #3 |
+| 1 | [实现 LiteLLM Proxy 配置 + proxy-tool CLI](issues/0001-liteLLM-proxy-tool.md) | TODO | None |
+| 2 | [deploy-guide 自动化部署验证](issues/0002-deploy-guide.md) | TODO | #1 |
+| 3 | [Smoke test + 文档](issues/0003-smoke-test-docs.md) | TODO | #2 |
 
 ## 安全设计：自回归部署保护
 
@@ -51,7 +50,7 @@ Claude Code Main Session (settings.json, 固定 15721)
 
 ## 术语
 
-- **cc-switch-proxy**: 现有 aiohttp 轻量代理，202 行 Python，只做 model name mapping + streaming passthrough
+- **cc-switch-proxy**: 现有 aiohttp 轻量代理，只做 model name mapping + streaming passthrough
 - **LiteLLM Proxy**: 全功能 LLM 网关，支持 200+ 模型、计费、缓存、fallback 等
 - **proxy-tool**: CLI 工具，统一管理两种模式的 systemd service
 - **deploy-guide.sh**: 自动化部署验证脚本，并发执行部署 + 子代理验证

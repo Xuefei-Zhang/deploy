@@ -1,0 +1,151 @@
+#!/usr/bin/env bash
+set -eu
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+PORT=9072
+MODEL_NAME="Qwen3.5-9B"
+MODEL_PATH="models/Qwen3.5-9B"
+# 用于 pgrep 精确匹配（与 vLLM prod / Qwopus 区分）
+MODEL_PATH_PGREP="models/Qwen3.5-9B"
+
+# ─── Commands ─────────────────────────────────────────────────
+
+start() {
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        echo "Already running (PID $(pgrep -f \"vllm serve.*$MODEL_PATH_PGREP\"))"
+        exit 0
+    fi
+
+    # 检查是否有其他 vLLM 进程占用 9072 端口
+    if ss -tlnp 2>/dev/null | grep -q ":9072 "; then
+        echo "WARN: Port 9072 is already in use by another process."
+        echo "       Run: ss -tlnp | grep :9072  to see who"
+        exit 1
+    fi
+
+    echo "Starting Qwen3.5-9B on :$PORT (via systemd)..."
+    systemctl --user start qwen35-9b
+
+    # ─── Wait for vLLM to be ready ──
+    WAIT_START=$(date +%s)
+    TIMEOUT=300
+    echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
+    while true; do
+      WAIT_ELAPSED=$(( $(date +%s) - WAIT_START ))
+      if [ "$WAIT_ELAPSED" -ge "$TIMEOUT" ]; then
+        echo "[vLLM]    TIMEOUT after ${TIMEOUT}s — vLLM failed to start."
+        echo "[vLLM]    Check: systemctl --user status qwen35-9b"
+        echo "[vLLM]    Check: journalctl --user -u qwen35-9b -n 50"
+        exit 1
+      fi
+      if curl -sf "http://localhost:$PORT/v1/models" >/dev/null 2>&1; then
+        echo "[vLLM]    ready in ${WAIT_ELAPSED}s"
+        break
+      fi
+      sleep 1
+    done
+
+    # ─── Start cc-switch proxy (custom config for :9072) ──
+    pkill -f "cc-switch-proxy.py.*--port 15722" 2>/dev/null || true
+    sleep 0.5
+    nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
+      --port 15722 --upstream "http://localhost:$PORT" \
+      >> /tmp/cc-switch-proxy-qwen35-9b.log 2>&1 &
+    echo "[PROXY]   started (PID $!, port 15722 -> vLLM:$PORT)"
+    echo ""
+    echo "  ┌────────────────────────────────────────────────────┐"
+    echo "  │  Qwen3.5-9B is ready!                             │"
+    echo "  │  vLLM  API : http://localhost:$PORT/v1            │"
+    echo "  │  Proxy API : http://localhost:15722/v1            │"
+    echo "  │  Model     : $MODEL_NAME                           │"
+    echo "  └────────────────────────────────────────────────────┘"
+}
+
+stop() {
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        VLLM_PID=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP")
+        echo "Stopping Qwen3.5-9B (PID $VLLM_PID)..."
+        systemctl --user stop qwen35-9b
+        pkill -f "cc-switch-proxy.py.*--port 15722" 2>/dev/null && echo "[PROXY]   stopped" || true
+        echo "Qwen3.5-9B stopped"
+    else
+        pkill -f "cc-switch-proxy.py.*--port 15722" 2>/dev/null || true
+        echo "Qwen3.5-9B not running"
+    fi
+}
+
+status() {
+    echo "═══════════════════════════════════════════════════"
+    echo "  Qwen3.5-9B Status — $(date '+%H:%M:%S %Z')"
+    echo "───────────────────────────────────────────────────"
+    echo "  Port      : $PORT"
+    echo "  Model     : $MODEL_NAME"
+    echo "═══════════════════════════════════════════════════"
+
+    # systemd service
+    echo ""
+    local sd_state
+    sd_state=$(systemctl --user is-active qwen35-9b 2>/dev/null || echo "inactive")
+    echo "  systemd   : $sd_state"
+
+    # vLLM process
+    if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+        local vpid
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP")
+        echo "  vLLM      : running (PID $vpid)"
+    else
+        echo "  vLLM      : stopped"
+    fi
+
+    # GPU
+    echo ""
+    echo "── GPU ────────────────────────────────────────────"
+    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
+
+    # Live metrics
+    echo ""
+    echo "── Live Metrics ───────────────────────────────────"
+    if LIVE=$(curl -sf --max-time 3 "http://localhost:$PORT/metrics" 2>/dev/null); then
+        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+        echo "  KV Cache    : ${KV:-N/A}"
+        echo "  Running     : ${RR:-N/A}"
+        echo "  Waiting     : ${RW:-N/A}"
+    else
+        echo "  ⚠ vLLM not responding on :$PORT"
+    fi
+
+    # Proxy
+    echo ""
+    echo "── Claude Code Proxy ──────────────────────────────"
+    echo -n "  Proxy     : "
+    if pgrep -f "cc-switch-proxy.py.*--port 15722" >/dev/null 2>&1; then
+        echo "running (PID $(pgrep -f \"cc-switch-proxy.py.*--port 15722\"))"
+    else
+        echo "stopped"
+    fi
+
+    echo ""
+    echo "═══════════════════════════════════════════════════"
+}
+
+# ─── Dispatch ─────────────────────────────────────────────────
+
+case "${1:-start}" in
+    start) start ;;
+    stop|kill) stop ;;
+    restart) stop; sleep 2; start ;;
+    status) status ;;
+    *)
+        echo "Usage: qwen35-9b [start|stop|status|restart]"
+        echo ""
+        echo "  start    - launch Qwen3.5-9B model + proxy"
+        echo "  stop     - stop Qwen3.5-9B + proxy"
+        echo "  status   - model + GPU + live metrics"
+        echo "  restart  - stop then start"
+        ;;
+esac

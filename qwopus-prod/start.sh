@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+source ~/deploy/common/port9070-guard.sh
 
 source ~/deploy/vllm-prod/.venv/bin/activate
 
@@ -38,6 +39,7 @@ CHAT_TEMPLATE="$MODEL/chat_template.jinja"
 
 echo "Starting Qwopus3.6-27B-v2-FP8 with TRITON_ATTN attention backend..."
 
+guard_port9070 "qwopus-prod" || exit 1
 vllm serve "$MODEL" \
   --attention-backend TRITON_ATTN \
   --host 0.0.0.0 \
@@ -48,7 +50,7 @@ vllm serve "$MODEL" \
   --served-model-name Qwen3.6-27B-FP8 \
   --max-model-len 200000 \
   --trust-remote-code \
-  --gpu-memory-utilization 0.85 \
+  --gpu-memory-utilization 0.65 \
   --kv-cache-dtype fp8 \
   --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder \

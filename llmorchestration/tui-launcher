@@ -1,0 +1,22 @@
+"""TUI 入口: python -m tui 或 llmorch tui"""
+import sys
+from pathlib import Path
+
+# 确保能找到导入
+sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
+# 移除 sys.modules 中可能的旧缓存
+for mod in list(sys.modules.keys()):
+    if 'tui.engine' in mod:
+        del sys.modules[mod]
+
+# 确保 engine 包在正确路径
+engine_path = Path(__file__).parent / 'engine'
+if str(engine_path) not in sys.path:
+    sys.path.insert(0, str(engine_path.parent))
+
+from tui.app import main
+
+if __name__ == "__main__":
+    main()

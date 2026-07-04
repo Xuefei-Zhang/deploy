@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+source ~/deploy/common/port9070-guard.sh
 
 LLAMA_CPP_DIR="$HOME/3rd/llm_inference/llama.cpp"
 BUILD_DIR="$LLAMA_CPP_DIR/build_release"
@@ -18,6 +19,7 @@ fi
 
 echo "Starting Qwen3.6-35B-A3B-GGUF via llama-server on :9070 ..."
 
+guard_port9070 "qwen35b-prod" || exit 1
 exec "$BUILD_DIR/bin/llama-server" \
   --model "$MODEL_PATH" \
   --host 0.0.0.0 \

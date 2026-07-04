@@ -1,0 +1,107 @@
+name: qwen35-9b-deepseek-prod
+description: vLLM with Qwen3.5-9B-DeepSeek-V4-Flash, 独立端口 9074
+
+hardware:
+  min_gpu_memory_gb: 20
+  min_gpu_count: 1
+  required_ports: [9074]
+  dependencies:
+    - command: vllm
+      check: "vllm --version"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: vllm
+  model_path: /home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash
+  port: 9074
+  venv: ~/deploy/vllm-prod/.venv
+  served_model_name: Qwen3.5-9B-DeepSeek-V4-Flash
+  chat_template: /home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash/chat_template.jinja
+  proxy:
+    enabled: false
+  args:
+    dtype: bfloat16
+    attention-backend: TRITON_ATTN
+    tensor-parallel-size: 1
+    gpu-memory-utilization: 0.45
+    max-model-len: 131072
+    enable-auto-tool-choice: true
+    tool-call-parser: qwen3_coder
+    reasoning-parser: qwen3
+    enable-chunked-prefill: true
+    enable-prefix-caching: true
+    max-num-seqs: 8
+    max-num-batched-tokens: 8192
+    disable-custom-all-reduce: true
+    async-scheduling: true
+  timeout_seconds: 120
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话
+      request:
+        model: Qwen3.5-9B-DeepSeek-V4-Flash
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 10
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话
+      request:
+        model: Qwen3.5-9B-DeepSeek-V4-Flash
+        messages:
+          - role: user
+            content: My name is Alice
+          - role: assistant
+            content: Nice to meet you, Alice!
+          - role: user
+            content: What is my name?
+        max_tokens: 20
+      expect:
+        contains: ["Alice"]
+        non_empty: true
+
+    - name: streaming
+      description: 流式输出测试
+      request:
+        model: Qwen3.5-9B-DeepSeek-V4-Flash
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 50
+        stream: true
+      expect:
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      request:
+        model: Qwen3.5-9B-DeepSeek-V4-Flash
+        messages:
+          - role: user
+            content: "What's the weather like in Beijing?"
+        max_tokens: 100
+        tools:
+          - type: function
+            function:
+              name: get_weather
+              description: Get weather for a city
+              parameters:
+                type: object
+                properties:
+                  city:
+                    type: string
+                    description: City name
+                required: [city]
+      expect:
+        has_tool_calls: true
+
+offload:
+  wait_seconds: 5
+  verify_port_freed: true
+  force_kill_pattern: "vllm serve.*Qwen3.5-9B-DeepSeek"

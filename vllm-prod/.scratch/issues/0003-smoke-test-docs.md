@@ -4,15 +4,15 @@ P0 — proxy-tool 统一代理管理器
 
 ## What to build
 
-写一段自动化 smoke test 脚本验证两种模式都能用，更新 `~/deploy/vllm-prod/` 下的 README 记录用法。
+编写回归测试脚本，验证两种模式都能稳定工作，并更新文档。
 
 ### Smoke Test 脚本
 
-创建一个简单脚本 `~/deploy/vllm-prod/smoke-test.sh`：
+文件: `~/deploy/vllm-prod/smoke-test.sh`
+
+在两种模式下各发一个请求，验证响应：
 
 ```bash
-#!/bin/bash
-# 在两种模式下各发一个请求，验证响应
 for mode in litellm cc-switch; do
     proxy-tool switch $mode
     sleep 2
@@ -24,12 +24,11 @@ for mode in litellm cc-switch; do
         echo "✓ $mode mode: OK"
     else
         echo "✗ $mode mode: FAIL"
-        echo "$response"
     fi
 done
 ```
 
-### README 内容
+### README 更新
 
 更新 `~/deploy/vllm-prod/README.md`：
 - proxy-tool 安装与用法
@@ -38,11 +37,11 @@ done
 
 ## Acceptance criteria
 
-- [ ] `smoke-test.sh` 存在且可执行
-- [ ] 自动化脚本在两种模式下各发一个请求并验证响应
-- [ ] `~/deploy/vllm-prod/README.md` 更新，记录 proxy-tool 用法
+- [ ] smoke-test.sh 存在且可执行
+- [ ] 两种模式下各发一个请求并验证响应通过
+- [ ] README.md 更新，记录 proxy-tool 用法
 - [ ] 文档说明两种模式的差异和使用场景
 
 ## Blocked by
 
-- [ ] #3: 验证 LiteLLM 模式端到端工作
+- [ ] #2: deploy-guide 自动化部署验证
