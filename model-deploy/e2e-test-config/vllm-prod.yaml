@@ -35,12 +35,12 @@ deploy:
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
-    gpu-memory-utilization: 0.85
-    max-model-len: 200000
+    gpu-memory-utilization: 0.70
+    max-model-len: 262144
     kv-cache-dtype: fp8
+    quantization: fp8
     enable-auto-tool-choice: true
     tool-call-parser: qwen3_coder
-    reasoning-parser: qwen3
     enable-chunked-prefill: true
     enable-prefix-caching: true
     max-num-seqs: 8
