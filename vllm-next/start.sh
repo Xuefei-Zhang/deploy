@@ -122,6 +122,7 @@ exec vllm serve "$MODEL" \
   --gpu-memory-utilization 0.85 \
   --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3 \
   ${QUANT_ARG:+$QUANT_ARG} \
   ${CHAT_TEMPLATE_ARG:+$CHAT_TEMPLATE_ARG} \
   --enable-chunked-prefill \
@@ -133,6 +134,6 @@ exec vllm serve "$MODEL" \
 
 # 注意:
 # - 如果模型不支持 tool calling（如 Qwen2.5-14B），删掉 --enable-auto-tool-choice
-# - 如果模型不支持 reasoning，删掉 --tool-call-parser 和 --reasoning-parser
+# - 如果模型不支持 reasoning（如 Qwen2.5），删掉 --reasoning-parser qwen3
 #   (但 Qwen3/Qwopus 系列推荐保留)
 # - 也可通过 SERVED_NAME 环境变量覆盖 served model name
