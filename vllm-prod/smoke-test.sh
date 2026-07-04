@@ -12,7 +12,7 @@ for mode in cc-switch litellm; do
     sleep 2
     response=$(curl -sf --max-time 30 http://localhost:${PORT}/v1/messages \
       -H "Content-Type: application/json" \
-      -H "x-api-key: PROXY_MANAGED" \
+      -H "x-api-key: sk-litellm-proxy" \
       -d '{"model":"claude-sonnet-4-6","messages":[{"role":"user","content":"say ok"}],"stream":false}') || {
       echo "✗ $mode: curl failed"
       failures=$((failures + 1))

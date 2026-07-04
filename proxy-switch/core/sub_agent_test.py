@@ -22,7 +22,7 @@ class SubAgentResult:
 def run_sub_agent_test(
     model_name: str = "claude-sonnet-4-6",
     base_url: str = "http://127.0.0.1:15721",
-    api_key: str = "PROXY_MANAGED",
+    api_key: str = "sk-litellm-proxy",
     timeout: int = 180,
 ) -> SubAgentResult:
     """

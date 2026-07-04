@@ -207,7 +207,39 @@ python3 e2e-proxy-test.py --backend http://localhost:9070 --openai
 
 ---
 
-## 5. 常见问题
+## 5. 多机配置指南（Mac / Tailscale）
+
+如果从另一台机器（如 Mac 通过 Tailscale）连接本机 proxy，需要配置 API Key：
+
+### Mac 上的配置
+
+```json
+// ~/.claude/settings.json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://100.x.x.x:15721",
+    // ^ 替换为 Tailscale IP
+    "ANTHROPIC_API_KEY": "sk-litellm-proxy"
+    //   ^ 与 Linux 本机使用同一把 key
+  }
+}
+```
+
+或者在 shell profile 中设置：
+```bash
+export ANTHROPIC_BASE_URL="http://100.x.x.x:15721"
+export ANTHROPIC_API_KEY="sk-litellm-proxy"
+```
+
+### 关键原则
+
+- **所有 Agent 用同一把 key**：`sk-litellm-proxy`
+- key 只是一个**本地认证凭证**，不涉及任何云服务
+- 如果将来 key 需要更换，每台机器改一次 settings.json（或者统一放在 shell profile 中）
+
+---
+
+## 6. 常见问题
 
 ### Q: 为什么 sse 流式测试不做逐行验证？
 流式 SSE 的逐行严格验证比较脆弱（不同引擎的 chunk 分法不同）。当前验证策略：

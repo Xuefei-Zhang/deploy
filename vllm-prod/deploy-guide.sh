@@ -117,7 +117,7 @@ launch_sub_agent() {
     echo "[sub-agent] Test directory: $test_dir"
 
     ANTHROPIC_BASE_URL="http://127.0.0.1:${LITELLM_PORT}" \
-    ANTHROPIC_API_KEY=PROXY_MANAGED \
+    ANTHROPIC_API_KEY=sk-litellm-proxy \
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
         timeout "$SUB_AGENT_TIMEOUT" claude \
             --print \
@@ -167,7 +167,7 @@ test_endpoints() {
     messages_code=$(curl -s -o /dev/null -w "%{http_code}" \
         -X POST "${base_url}/v1/messages" \
         -H "Content-Type: application/json" \
-        -H "x-api-key: PROXY_MANAGED" \
+        -H "x-api-key: sk-litellm-proxy" \
         -d '{"model":"claude-sonnet-4-6","max_tokens":1,"messages":[{"role":"user","content":"hi"}]}' \
         2>/dev/null) || messages_code="000"
 
@@ -183,7 +183,7 @@ test_endpoints() {
     chat_code=$(curl -s -o /dev/null -w "%{http_code}" \
         -X POST "${base_url}/v1/chat/completions" \
         -H "Content-Type: application/json" \
-        -H "Authorization: Bearer PROXY_MANAGED" \
+        -H "Authorization: Bearer sk-litellm-proxy" \
         -d '{"model":"gpt-4","messages":[{"role":"user","content":"hi"}],"max_tokens":1}' \
         2>/dev/null) || chat_code="000"
 
