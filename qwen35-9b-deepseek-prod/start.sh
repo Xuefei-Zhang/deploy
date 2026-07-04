@@ -6,7 +6,7 @@ set -eu
 #
 # 用途: 启动 vLLM 服务，加载 DeepSeek V4 蒸馏版
 #       (Qwen3.5-9B 架构 + DeepSeek V4 Flash 蒸馏)
-# 端口: 9074
+# 端口: 9070（与其他模型互斥部署）
 #
 # 硬件: NVIDIA RTX PRO 6000 Blackwell (96 GB GDDR7)
 # vLLM: 0.21.0 (TRITON_ATTN)
@@ -42,9 +42,9 @@ fi
 MODEL="/home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash"
 CHAT_TEMPLATE="$MODEL/chat_template.jinja"
 
-echo "Starting Qwen3.5-9B-DeepSeek-V4-Flash on :9074 with TRITON_ATTN..."
+echo "Starting Qwen3.5-9B-DeepSeek-V4-Flash on :9070 with TRITON_ATTN..."
 echo "  Model: $MODEL"
-echo "  GPU mem util: 0.45 | Context: 131072 | Port: 9074"
+echo "  GPU mem util: 0.45 | Context: 131072 | Port: 9070"
 
 # gpu-memory-utilization: 0.45 (同 Qwen3.5-9B)
 #   - 9B BF16 权重: ~18 GB
@@ -54,7 +54,7 @@ vllm serve "$MODEL" \
   --attention-backend TRITON_ATTN \
   --dtype bfloat16 \
   --host 0.0.0.0 \
-  --port 9074 \
+  --port 9070 \
   --chat-template "$CHAT_TEMPLATE" \
   --tokenizer-mode auto \
   --tensor-parallel-size 1 \

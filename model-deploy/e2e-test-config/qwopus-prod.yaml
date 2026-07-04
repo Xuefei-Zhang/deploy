@@ -46,7 +46,7 @@ tests:
         messages:
           - role: user
             content: Say "hello" in one word
-        max_tokens: 10
+        max_tokens: 500
       expect:
         non_empty: true
 
@@ -61,7 +61,7 @@ tests:
             content: Nice to meet you, Alice!
           - role: user
             content: What is my name?
-        max_tokens: 20
+        max_tokens: 200
       expect:
         contains: ["Alice"]
         non_empty: true
@@ -73,7 +73,7 @@ tests:
         messages:
           - role: user
             content: Count from 1 to 5
-        max_tokens: 50
+        max_tokens: 200
         stream: true
       expect:
         non_empty: true
@@ -85,7 +85,7 @@ tests:
         messages:
           - role: user
             content: "What's the weather like in Beijing?"
-        max_tokens: 100
+        max_tokens: 500
         tools:
           - type: function
             function:

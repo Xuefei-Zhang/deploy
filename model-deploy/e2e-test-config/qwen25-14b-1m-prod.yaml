@@ -1,10 +1,10 @@
 name: qwen25-14b-1m-prod
-description: vLLM with Qwen2.5-14B-Instruct-1M, 原生 1M 上下文, 独立端口 9073
+description: vLLM with Qwen2.5-14B-Instruct-1M, 原生 1M 上下文, 端口 9070 (互斥部署)
 
 hardware:
   min_gpu_memory_gb: 32        # 14B BF16 ~28 GB + KV cache
   min_gpu_count: 1
-  required_ports: [9073]
+  required_ports: [9070]
   dependencies:
     - command: vllm
       check: "vllm --version"
@@ -14,7 +14,7 @@ hardware:
 deploy:
   engine: vllm
   model_path: /home/xuefeiz2/models/Qwen2.5-14B-Instruct-1M
-  port: 9073
+  port: 9070
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen2.5-14B-Instruct-1M
   proxy:

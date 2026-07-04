@@ -263,3 +263,41 @@ if response.choices[0].message.tool_calls:
 
 > **最后更新**: 2026-07-04
 > **如果发现文档过时**：运行 `proxy-tool status` 查看当前模式，`curl localhost:9070/v1/models` 查看实际后端模型。
+
+---
+
+## 11. 已知问题 (vLLM 0.21.0 兼容性)
+
+以下模型因 vLLM 0.21.0 本身的 bug 无法启动，需要上游修复或打补丁：
+
+### Qwen3.5-9B-DeepSeek-V4-Flash (`qwen35-9b-deepseek-prod/`)
+
+```
+RuntimeError: shape '[40960, -1, 2, 16, 16]' is invalid for input of size 48168960
+  at vllm/model_executor/models/qwen3_vl.py:371
+```
+
+**根因**: DeepSeek V4 Flash 蒸馏版的 vision encoder 有不同维度，vLLM 0.21.0 的 Qwen3-VL 实现假设了特定的 patch size / temporal patch size 组合。
+
+**待办**: 需要 vLLM 上游 patch 修复 `qwen3_vl.py` 中的 tensor reshape 逻辑。
+
+### Qwen2.5-14B-Instruct-1M (`qwen25-14b-1m-prod/`)
+
+```
+TypeError: TritonAttentionImpl.__init__() got an unexpected keyword argument 'layer_idx'
+  at vllm/model_executor/layers/attention/attention.py
+```
+
+**根因**: Qwen2.5 模型使用 `TritonAttentionImpl` 注意力实现，但该实现类不支持 `layer_idx` 参数。vLLM 0.21.0 对 Qwen2 架构的 attention layer 初始化假设了所有注意力实现都接受 `layer_idx`。
+
+**待办**: 需要 vLLM 上游修复或自定义 attention 层补丁。
+
+### 已确认正常工作的模型
+
+| 模型 | 状态 |
+|------|------|
+| Qwen3.6-27B-FP8 (`vllm-prod/`) | ✅ E2E 全通过 |
+| Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf (`qwen35b-prod/`) | ✅ E2E 全通过 |
+| Qwen3.5-9B (`qwen35-9b-prod/`) | ✅ E2E 全通过 |
+| Qwopus3.6-27B-v2-FP8 (`qwopus-prod/`) | ✅ E2E 全通过 |
+| NVFP4 (`nvfp4-prod/`) | 暂未测试 |

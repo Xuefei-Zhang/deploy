@@ -5,7 +5,7 @@ set -eu
 # start.sh — Qwen3.5-9B vLLM 部署启动脚本
 #
 # 用途: 启动 vLLM 服务，加载 Qwen3.5-9B 多模态模型
-# 端口: 9072（与现有的 Qwen35B/vLLM prod 9070 不冲突）
+# 端口: 9070（与其他模型互斥部署）
 #
 # 硬件: NVIDIA RTX PRO 6000 Blackwell (96 GB GDDR7)
 # vLLM: 0.21.0 (Zero-Compile Mode, TRITON_ATTN)
@@ -43,25 +43,20 @@ fi
 MODEL="/home/xuefeiz2/models/Qwen3.5-9B"
 CHAT_TEMPLATE="$MODEL/chat_template.jinja"
 
-echo "Starting Qwen3.5-9B on :9072 with TRITON_ATTN..."
+echo "Starting Qwen3.5-9B on :9070 with TRITON_ATTN..."
 echo "  Model: $MODEL"
-echo "  GPU mem util: 0.45 | Context: 131072 | Port: 9072"
+echo "  GPU mem util: 0.45 | Context: 131072 | Port: 9070"
 
 # gpu-memory-utilization: 0.45
 #   - 9B BF16 权重: ~18 GB
 #   - KV cache: ~23 GB (BF16) → ~360K tokens 容量
 #   - 足够 4-8 个 Agent session (每 session ~30K tokens)
-#
-# 端口 9072: 与现有 9070 部署不冲突，可同时运行
-#   - Qwen35B (llama.cpp) → :9070 或
-#   - vLLM prod / Qwopus → :9070
-#   - Qwen3.5-9B → :9072
 
 vllm serve "$MODEL" \
   --attention-backend TRITON_ATTN \
   --dtype bfloat16 \
   --host 0.0.0.0 \
-  --port 9072 \
+  --port 9070 \
   --chat-template "$CHAT_TEMPLATE" \
   --tokenizer-mode auto \
   --tensor-parallel-size 1 \

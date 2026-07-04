@@ -6,7 +6,7 @@ set -eu
 #
 # 用途: 启动 vLLM 服务，加载 Qwen2.5-14B-Instruct-1M 模型
 #       原生支持 1M token 上下文（最大位置编码 1,010,000）
-# 端口: 9073
+# 端口: 9070（与其他模型互斥部署）
 #
 # 硬件: NVIDIA RTX PRO 6000 Blackwell (96 GB GDDR7)
 # vLLM: 0.21.0 (TRITON_ATTN)
@@ -40,9 +40,9 @@ fi
 
 MODEL="/home/xuefeiz2/models/Qwen2.5-14B-Instruct-1M"
 
-echo "Starting Qwen2.5-14B-Instruct-1M on :9073..."
+echo "Starting Qwen2.5-14B-Instruct-1M on :9070..."
 echo "  Model: $MODEL"
-echo "  GPU mem util: 0.55 | Context: 131072 | Port: 9073"
+echo "  GPU mem util: 0.55 | Context: 131072 | Port: 9070"
 
 # gpu-memory-utilization: 0.55
 #   - 14B BF16 权重: ~28 GB
@@ -55,7 +55,7 @@ vllm serve "$MODEL" \
   --attention-backend TRITON_ATTN \
   --dtype bfloat16 \
   --host 0.0.0.0 \
-  --port 9073 \
+  --port 9070 \
   --tokenizer-mode auto \
   --tensor-parallel-size 1 \
   --served-model-name Qwen2.5-14B-Instruct-1M \

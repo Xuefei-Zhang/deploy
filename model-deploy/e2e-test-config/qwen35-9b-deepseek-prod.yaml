@@ -1,10 +1,10 @@
 name: qwen35-9b-deepseek-prod
-description: vLLM with Qwen3.5-9B-DeepSeek-V4-Flash, 独立端口 9074
+description: vLLM with Qwen3.5-9B-DeepSeek-V4-Flash, 端口 9070 (互斥部署)
 
 hardware:
   min_gpu_memory_gb: 20
   min_gpu_count: 1
-  required_ports: [9074]
+  required_ports: [9070]
   dependencies:
     - command: vllm
       check: "vllm --version"
@@ -14,7 +14,7 @@ hardware:
 deploy:
   engine: vllm
   model_path: /home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash
-  port: 9074
+  port: 9070
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen3.5-9B-DeepSeek-V4-Flash
   chat_template: /home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash/chat_template.jinja
@@ -35,7 +35,7 @@ deploy:
     max-num-batched-tokens: 8192
     disable-custom-all-reduce: true
     async-scheduling: true
-  timeout_seconds: 120
+  timeout_seconds: 180
 
 tests:
   openai_chat:
@@ -46,7 +46,7 @@ tests:
         messages:
           - role: user
             content: Say "hello" in one word
-        max_tokens: 10
+        max_tokens: 500
       expect:
         non_empty: true
 
@@ -61,7 +61,7 @@ tests:
             content: Nice to meet you, Alice!
           - role: user
             content: What is my name?
-        max_tokens: 20
+        max_tokens: 200
       expect:
         contains: ["Alice"]
         non_empty: true
@@ -73,7 +73,7 @@ tests:
         messages:
           - role: user
             content: Count from 1 to 5
-        max_tokens: 50
+        max_tokens: 200
         stream: true
       expect:
         non_empty: true
