@@ -12,6 +12,21 @@ API Key: sk-litellm-proxy
 Model: claude-sonnet-4-6 (自动映射到后端实际模型)
 ```
 
+### 一键配置（本机 Claude Code）
+
+如果要在这个仓库里启动 Claude Code，把以下写到 `~/deploy/.claude/settings.local.json`（覆盖已存在的文件），新会话就自动走本机 LiteLLM，跳过所有本地 API key 校验：
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+    "ANTHROPIC_AUTH_TOKEN": "sk-litellm-proxy"
+  }
+}
+```
+
+**为什么这么重要**：LiteLLM proxy 在收到未识别的 token 时会 fallback 到 Prisma DB 查询。本机部署未配置数据库 (`store_api_calls: false` 已关写库，但读库路径默认仍存在)，未识别 token → `№0 connected db` → 4/0/0。所以必须保证从本地发出的请求把 `sk-litellm-proxy` 作为 Bearer / `x-api-key` 发到 proxy。
+
 ---
 
 ## 1. 架构概览

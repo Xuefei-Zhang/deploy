@@ -219,11 +219,15 @@ litellm_settings:
   cache: false
 
 # API keys for per-agent isolation
+# IMPORTANT: Any unrecognized token falls back to a Prisma DB lookup — and since we
+# run with store_api_calls: false and no DATABASE_URL, that fallback throws
+# "No connected db" → 400. So we whitelist every realistic key here and rely on
+# master_key + static check, no DB dependency.
 api_keys:
   - key: sk-litellm-proxy
     metadata:
       name: "proxy-key"
-      description: "Default proxy API key"
+      description: "Default proxy API key — master_key, all Agents on this box"
     models:
       - claude-opus-4-8
       - claude-opus-4-7
@@ -231,6 +235,24 @@ api_keys:
       - claude-sonnet-4-5
       - claude-haiku-4-5
       - '{{BACKEND_MODEL}}'
+      - 'Qwen3.6-27B-FP8'
+      - fast
+
+  # Used by clients that point straight at the local vLLM (headroom, any
+  # client that already knows the vLLM-direct key). Whitelisted so it never
+  # triggers the Prisma fallback.
+  - key: sk-vllm-local
+    metadata:
+      name: "vllm-direct-key"
+      description: "Same key vLLM backend uses; pass-through for clients that already know it"
+    models:
+      - claude-opus-4-8
+      - claude-opus-4-7
+      - claude-sonnet-4-6
+      - claude-sonnet-4-5
+      - claude-haiku-4-5
+      - '{{BACKEND_MODEL}}'
+      - 'Qwen3.6-27B-FP8'
       - fast
 
   - key: sk-agent-01

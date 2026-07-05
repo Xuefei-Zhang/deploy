@@ -1,0 +1,31 @@
+[Unit]
+Description=vLLM Incremental Build Daemon (resume from state file, network-aware)
+Documentation=file://%h/.local/state/vllm-build/build.log
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash %h/deploy/vllm-next/vllm-build.sh
+WorkingDirectory=%h/3rd/llm_inference/vllm
+# State persists across restarts via ~/.local/state/vllm-build/next_step
+Environment=PYTHONUNBUFFERED=1
+
+# Network errors are *handled inside the script* (exponential backoff).
+# If the script exits non-zero, it's a real (non-network) failure —
+# let systemd restart with backoff so the user can fix and retry.
+Restart=on-failure
+RestartSec=60
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+# Long-running build (15-30 min per CUDA step). Disable default timeout.
+TimeoutStartSec=infinity
+TimeoutStopSec=300
+
+# Output its own log via tee; nothing else is needed here.
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=default.target
