@@ -83,7 +83,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:generation_tokens_total) + sum(vllm:prompt_tokens_total)",
+          "expr": "sum(increase(vllm:generation_tokens_total[$__range])) + sum(increase(vllm:prompt_tokens_total[$__range]))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -139,7 +139,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:generation_tokens_total)",
+          "expr": "sum(increase(vllm:generation_tokens_total[$__range]))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -195,7 +195,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:prompt_tokens_total)",
+          "expr": "sum(increase(vllm:prompt_tokens_total[$__range]))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -251,7 +251,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:request_success_total)",
+          "expr": "sum(increase(vllm:request_success_total[$__range]))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -842,7 +842,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:generation_tokens_total)",
+          "expr": "sum(increase(vllm:generation_tokens_total[$__range]))",
           "refId": "A",
           "legendFormat": "输出累计"
         },
@@ -851,7 +851,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(vllm:prompt_tokens_total)",
+          "expr": "sum(increase(vllm:prompt_tokens_total[$__range]))",
           "refId": "B",
           "legendFormat": "输入累计"
         }
