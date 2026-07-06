@@ -7,3 +7,15 @@ scrape_configs:
     static_configs:
       - targets:
           - 'localhost:9070'
+
+  - job_name: litellm
+    metrics_path: '/metrics/'
+    bearer_token: 'sk-litellm-proxy'
+    static_configs:
+      - targets:
+          - 'localhost:15721'
+
+  - job_name: nvidia_gpu
+    static_configs:
+      - targets:
+          - 'localhost:9400'
