@@ -5,7 +5,7 @@
 #
 # Provides TWO modes of operation:
 #   A) Daemon mode  — start/stop/restart/status/logs  (full automated pipeline)
-#   B) Manual mode  — step-N / from-N / steps         (per-step foreground control)
+#   B) Manual mode  — step-N / from-N / steps / rebuild (per-step foreground control)
 #
 # Service:   vllm-builder.service (systemd --user)
 # State:     ~/.local/state/vllm-build/{next_step, build.log}
@@ -14,7 +14,7 @@
 # Tip: when a step crashes (OOM, etc.), check it by running that step manually:
 #   vllm-build-step 3     # runs step 3 in foreground, shows real-time output
 
-# ─── Config ────────────────────────────────────────────────
+# ─── Config ──────────────────────────────────────────────────
 _VB_SCRIPT="${VLLM_BUILD_SH:-$HOME/deploy/vllm-next/vllm-build.sh}"
 _VB_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/vllm-build"
 _VB_STATE_FILE="$_VB_STATE_DIR/next_step"
@@ -24,18 +24,15 @@ _VB_SVC="vllm-builder.service"
 # Pretty enum: step number → human label
 _VB_STEP_LABEL() {
     case "$1" in
-        2) echo "cmake --preset release (TRITON_KERNELS_SRC_DIR, FetchContent fetch deps)";;
-        3) echo "cmake --build build --target _C -j2                    (slowest, 15-30 min)";;
-        4) echo "cmake --build build --target _C_stable_libtorch -j2";;
-        5) echo "cmake --build build --target _moe_C -j2";;
-        6) echo "cmake --build build --target cumem_allocator -j2";;
-        7) echo "cmake --build build --target install -j2";;
-        8) echo "VLLM_USE_PRECOMPILED=1 pip install -e . --no-build-isolation";;
+        2) echo "cmake --preset release (configure)";;
+        3) echo "cmake --build --target install -j2 (compile ALL targets, ~55 min)";;
+        4) echo "pip install -r requirements/ (Python runtime deps)";;
+        5) echo ".pth setup + verify (ensure vLLM is importable)";;
         *) echo "?";;
     esac
 }
 
-# ─── DAEMON-mode commands ───────────────────────────────────
+# ─── DAEMON-mode commands ─────────────────────────────────────
 vllm-build-start() {
     systemctl --user daemon-reload 2>/dev/null
     systemctl --user start "$_VB_SVC"
@@ -68,7 +65,7 @@ vllm-build-clear() {
 
 vllm-build-reset() {
     [ "${1:-}" = "--force" ] && { print "2" > "$_VB_STATE_FILE" && print "✓ state reset to 2"; return; }
-    print -rn "Reset state to Step 2? Existing build/ kept, all 8 steps rerun. [y/N] "
+    print -rn "Reset state to Step 2? Existing build/ kept, all 5 steps rerun. [y/N] "
     read -r ans
     case "$ans" in
         y|Y|yes|YES) print "2" > "$_VB_STATE_FILE" && print "✓ state reset to 2";;
@@ -76,7 +73,7 @@ vllm-build-reset() {
     esac
 }
 
-# ─── REBUILD (reset + restart daemon) ────────────────────────
+# ─── REBUILD (reset + restart daemon) ─────────────────────────
 vllm-build-rebuild() {
     print -r -- "Full rebuild: stop → reset to Step 2 → restart"
     systemctl --user stop "$_VB_SVC" 2>/dev/null
@@ -86,26 +83,30 @@ vllm-build-rebuild() {
     vllm-build-status
 }
 
-# ─── MANUAL-mode commands (per-step foreground) ─────────────
+# ─── MANUAL-mode commands (per-step foreground) ──────────────
 vllm-build-steps() {
     print -r -- "═══════════════════════════════════════════════════════════════"
-    print -r -- "vLLM Incremental Compile — Per-Step Reference"
+    print -r -- "vLLM Build — Step Reference"
     print -r -- "═══════════════════════════════════════════════════════════════"
-    for n in 2 3 4 5 6 7 8; do
-        print -r -- "Step $n/8: $(_VB_STEP_LABEL $n)"
+    for n in 2 3 4 5; do
+        print -r -- "Step $n: $(_VB_STEP_LABEL $n)"
     done
     print -r -- "═══════════════════════════════════════════════════════════════"
     print -r -- "Run one step:        vllm-build-step N"
     print -r -- "Run N → end (fg):    vllm-build-from N"
     print -r -- "Run all (bg daemon): vllm-build-start"
-    print -r -- "Rebuild from Step 2: vllm-build-reset"
+    print -r -- "Rebuild from Step 2: vllm-build-rebuild"
+    print -r -- "Verify build:        vllm-build-verify"
+    print -r -- ""
+    print -r -- "Incremental build (after modifying .cu files):"
+    print -r -- "  cd ~/3rd/llm_inference/vllm"
+    print -r -- "  cmake --build cmake-build-release --target install -j2"
 }
 
 vllm-build-step() {
-    # Usage: vllm-build-step <N>     # N in 2..8
-    local n="${1:?Usage: vllm-build-step <N  where N is 2..8>}"
-    if ! [[ "$n" =~ ^[2-8]$ ]]; then
-        print -r -- "✗ step must be 2..8, got '$n'"
+    local n="${1:?Usage: vllm-build-step <N  where N is 2..5>"}
+    if ! [[ "$n" =~ ^[2-5]$ ]]; then
+        print -r -- "✗ step must be 2..5, got '$n'"
         return 1
     fi
     local act
@@ -122,10 +123,9 @@ vllm-build-step() {
 }
 
 vllm-build-from() {
-    # Usage: vllm-build-from <N>     # N in 2..8
-    local n="${1:?Usage: vllm-build-from <N  where N is 2..8>}"
-    if ! [[ "$n" =~ ^[2-8]$ ]]; then
-        print -r -- "✗ N must be 2..8, got '$n'"
+    local n="${1:?Usage: vllm-build-from <N  where N is 2..5>"}
+    if ! [[ "$n" =~ ^[2-5]$ ]]; then
+        print -r -- "✗ N must be 2..5, got '$n'"
         return 1
     fi
     local act
@@ -134,13 +134,21 @@ vllm-build-from() {
         print -r -- "⚠ daemon is active. Stop first with vllm-build-stop."
         return 1
     fi
-    print -r -- "▶ Now running Steps ${n}..8 (foreground)"
+    print -r -- "▶ Now running Steps ${n}..5 (foreground)"
     bash "$_VB_SCRIPT" "from-$n"
 }
 
-# ─── STATUS (works in BOTH modes) ────────────────────────────
+vllm-build-rebuild-cmd() {
+    bash "$_VB_SCRIPT" rebuild
+}
+
+vllm-build-verify() {
+    bash "$_VB_SCRIPT" verify
+}
+
+# ─── STATUS (works in BOTH modes) ─────────────────────────────
 vllm-build-status() {
-    local state active since next_step
+    local state active since
     state=$(cat "$_VB_STATE_FILE" 2>/dev/null || echo "?")
     active=$(systemctl --user is-active "$_VB_SVC" 2>/dev/null || echo "inactive")
     since=$(systemctl --user show "$_VB_SVC" -p ActiveEnterTimestamp --value 2>/dev/null)
@@ -153,13 +161,12 @@ vllm-build-status() {
     print -r -- "State file     : $state"
     case "$state" in
         DONE)
-            print -r -- "Status         : ✓ all 8 steps complete (~$HOME/deploy/vllm-next/.venv has vllm)";;
+            print -r -- "Status         : ✓ all steps complete";;
         "")
             print -r -- "Status         : ? never started";;
         2)
-            print -r -- "Status         : Step 1 (env prep) done previously. About to run Step 2 (cmake configure).";;
+            print -r -- "Status         : About to run Step 2 (cmake configure)";;
         *)
-            # state = next_step_to_run => last completed = state-1
             local completed=$((state - 1))
             print -r -- "Last completed : Step $completed — $(_VB_STEP_LABEL $completed)"
             print -r -- "Next step      : Step $state   — $(_VB_STEP_LABEL $state)"
@@ -168,13 +175,11 @@ vllm-build-status() {
     print -r -- "Log file       : $_VB_LOG_FILE"
     print -r -- "═══════════════════════════════════════════════════════════════"
     if [ -f "$_VB_LOG_FILE" ]; then
-        print -r -- "─── last 8 log lines ───────────────────────────────────────────"
+        print -r -- "─── last 8 log lines ────────────────────────────────────────────"
         tail -n 8 "$_VB_LOG_FILE" | sed 's/^/  /'
     fi
 }
 
-# ─── Tab completion overrides (best-effort) ─────────────────
-# compdef first arg MUST be a function name, not a command string.
-# Real completion needs _service helper; this is best-effort.
+# ─── Tab completion ────────────────────────────────────────────
 compdef vllm-build-step  2>/dev/null
 compdef vllm-build-from  2>/dev/null
