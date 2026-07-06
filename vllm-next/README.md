@@ -1,4 +1,6 @@
-# vllm-next — vLLM 0.24.0 隔离测试环境
+# vllm-next — vLLM 源码编译与部署管理
+**编译构建**: [vllm-build-guide.md](vllm-build-guide.md) — 完整编译工具链使用指南
+**编译实录**: [vllm-build-complete.html](vllm-build-complete.html) — 2026-07-06 首次编译完整记录
 
 ## 快速开始
 
