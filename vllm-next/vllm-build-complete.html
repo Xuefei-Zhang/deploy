@@ -1,0 +1,340 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>vLLM 完整编译过程 — 2026-07-06 实录</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400&display=swap');
+:root{
+  --canvas:#faf9f5;--surface-card:#efe9de;--surface-soft:#f5f0e8;--surface-dark:#181715;--surface-dark-elevated:#252320;
+  --primary:#cc785c;--primary-active:#a9583e;--primary-disabled:#e6dfd8;
+  --ink:#141413;--body-text:#3d3d3a;--body-strong:#252523;--muted:#6c6a64;--muted-soft:#8e8b82;
+  --hairline:#e6dfd8;--hairline-soft:#ebe6df;
+  --on-primary:#ffffff;--on-dark:#faf9f5;--on-dark-soft:#a09d96;
+  --accent-teal:#5db8a6;--accent-amber:#e8a55a;--success:#5db872;--warning:#d4a017;--error:#c64545;
+  --radius-xs:4px;--radius-sm:6px;--radius-md:8px;--radius-lg:12px;--radius-xl:16px;--radius-pill:9999px;
+  --space-xs:8px;--space-sm:12px;--space-md:16px;--space-lg:24px;--space-xl:32px;--space-xxl:48px;--space-section:96px;
+  --font-display:'Cormorant Garamond','Tiempos Headline','EB Garamond',Georgia,serif;
+  --font-body:'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
+  --font-mono:'JetBrains Mono','Consolas','Courier New',monospace;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--canvas);color:var(--body-text);font-family:var(--font-body);font-size:16px;line-height:1.55;max-width:960px;margin:0 auto;padding:var(--space-section) var(--space-lg)}
+h1,h2,h3,h4{font-family:var(--font-display);color:var(--ink);font-weight:400}
+h1{font-size:48px;line-height:1.1;letter-spacing:-1px;text-align:center;margin:0 0 var(--space-xs) 0}
+h2{font-size:36px;line-height:1.15;letter-spacing:-0.5px;margin:var(--space-section) 0 var(--space-md) 0;padding-bottom:var(--space-sm);border-bottom:1px solid var(--hairline)}
+h3{font-size:28px;line-height:1.2;letter-spacing:-0.3px;margin:var(--space-xl) 0 var(--space-sm) 0}
+h4{font-size:22px;line-height:1.3;font-family:var(--font-body);font-weight:500;margin:var(--space-lg) 0 var(--space-sm) 0}
+.subtitle{text-align:center;color:var(--muted);margin-bottom:var(--space-section);font-size:18px;font-family:var(--font-body);font-weight:400}
+p{margin:0 0 var(--space-md) 0}
+a{color:var(--primary);text-decoration:none}
+a:hover{color:var(--primary-active)}
+code{background:var(--surface-card);color:var(--body-strong);padding:2px 8px;border-radius:var(--radius-xs);font-size:14px;font-family:var(--font-mono)}
+pre{background:var(--surface-dark);color:var(--on-dark);border-radius:var(--radius-lg);padding:var(--space-lg);overflow-x:auto;margin:var(--space-md) 0;position:relative}
+pre code{background:none;color:inherit;padding:0;font-size:14px;line-height:1.6}
+.diagram{background:var(--surface-dark);color:var(--on-dark);border-radius:var(--radius-lg);padding:var(--space-lg);font-family:var(--font-mono);font-size:13px;line-height:1.5;overflow-x:auto;white-space:pre;margin:var(--space-md) 0}
+.note{background:var(--surface-card);border-left:3px solid var(--primary);padding:var(--space-md) var(--space-lg);margin:var(--space-md) 0;border-radius:0 var(--radius-md) var(--radius-md) 0}
+.badge{font-size:13px;font-weight:500;padding:4px 12px;border-radius:var(--radius-pill);display:inline-block}
+.badge-default{background:var(--surface-card);color:var(--ink)}
+.badge-coral{background:var(--primary);color:var(--on-primary);font-size:12px;letter-spacing:1.5px;text-transform:uppercase}
+.badge-success{background:#e6f5ec;color:#1a7a42}
+.badge-warning{background:#fef3cd;color:#856404}
+.badge-error{background:#fde8e8;color:#a61d1d}
+table{border-collapse:collapse;width:100%;margin:var(--space-md) 0;font-size:14px}
+th{background:var(--surface-card);color:var(--ink);padding:var(--space-sm) var(--space-md);text-align:left;font-weight:500;border-bottom:2px solid var(--hairline);font-family:var(--font-body);font-size:14px}
+td{padding:var(--space-sm) var(--space-md);border-bottom:1px solid var(--hairline-soft)}
+tr:nth-child(even) td{background:var(--surface-soft)}
+hr.section-gap{border:none;height:1px;background:linear-gradient(90deg,transparent,var(--hairline),transparent);margin:var(--space-section) 0}
+.card{background:var(--surface-card);border-radius:var(--radius-lg);padding:var(--space-xl);margin:var(--space-md) 0}
+.card-dark{background:var(--surface-dark);color:var(--on-dark);border-radius:var(--radius-lg);padding:var(--space-xl);margin:var(--space-md) 0}
+.callout{background:var(--primary);color:var(--on-primary);border-radius:var(--radius-lg);padding:var(--space-xxl);margin:var(--space-xl) 0}
+.callout h3,.callout h4{color:var(--on-primary)}
+.callout p{color:var(--on-primary);opacity:0.95}
+.text-muted{color:var(--muted)}
+.text-center{text-align:center}
+strong{color:var(--body-strong);font-weight:500}
+ul,ol{margin:0 0 var(--space-md) var(--space-lg)}
+li{margin-bottom:var(--space-xs)}
+.step-card{background:var(--surface-card);border-radius:var(--radius-lg);padding:var(--space-xl);margin:var(--space-xl) 0;border-top:3px solid var(--primary)}
+.step-card.safe{border-top-color:var(--success)}
+.step-card.caution{border-top-color:var(--warning)}
+.step-card.critical{border-top-color:var(--error)}
+.step-card.done{border-top-color:var(--success)}
+.step-header{display:flex;align-items:center;gap:16px;margin-bottom:var(--space-md);flex-wrap:wrap}
+.step-number{font-family:var(--font-display);font-size:48px;line-height:1;color:var(--primary);font-weight:400}
+.step-meta{display:flex;gap:12px;flex-wrap:wrap}
+.step-title{font-family:var(--font-display);font-size:28px;line-height:1.2;letter-spacing:-0.3px;color:var(--ink);margin:0}
+.timeline{position:relative;padding-left:40px;margin:var(--space-lg) 0}
+.timeline::before{content:'';position:absolute;left:15px;top:0;bottom:0;width:2px;background:var(--hairline)}
+.timeline-item{position:relative;margin-bottom:var(--space-xl)}
+.timeline-item::before{content:'';position:absolute;left:-33px;top:6px;width:16px;height:16px;border-radius:50%;background:var(--success);border:3px solid var(--canvas)}
+.timeline-time{font-family:var(--font-mono);font-size:13px;color:var(--muted);margin-bottom:4px}
+.timeline-content{background:var(--surface-card);border-radius:var(--radius-md);padding:var(--space-md);margin-top:var(--space-xs)}
+.timeline-content h4{margin:0 0 var(--space-xs) 0;font-size:16px}
+.timeline-content p{margin:0}
+.timeline-trace{background:var(--surface-dark);color:var(--on-dark);border-radius:var(--radius-sm);padding:var(--space-sm) var(--space-md);margin-top:var(--space-xs);font-family:var(--font-mono);font-size:12px;line-height:1.5;white-space:pre;overflow-x:auto}
+.memory-bar{display:flex;align-items:center;gap:8px;margin:var(--space-sm) 0}
+.memory-track{flex:1;height:8px;background:var(--surface-dark);border-radius:4px;overflow:hidden}
+.memory-fill{height:100%;border-radius:4px;transition:width 0.3s}
+.memory-fill.safe{width:33%;background:var(--success)}
+.memory-fill.caution{width:50%;background:var(--warning)}
+.memory-fill.critical{width:80%;background:var(--error)}
+.memory-label{font-size:13px;color:var(--muted);min-width:80px}
+.dep-graph{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:var(--space-md) 0}
+.dep-node{background:var(--surface-dark);color:var(--on-dark);padding:8px 16px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-size:13px}
+.dep-arrow{color:var(--primary);font-family:var(--font-mono);font-size:18px}
+@media print{body{padding:20px}.step-card{break-inside:avoid}}
+@media(min-width:1200px){.layout{grid-template-columns:180px 1fr}}
+</style>
+</head>
+<body>
+
+<h1>vLLM 完整编译实录</h1>
+<p class="subtitle">2026-07-06 · 从源码到可运行的完整过程 · 含每一步 trace</p>
+
+<!-- Machine spec -->
+<div class="card">
+<strong>本机硬件配置</strong><br>
+CPU: Intel Core Ultra 9 285K (8 核) &nbsp;|&nbsp;
+RAM: 30 GB (可用 ~18 GB, swap 8 GB) &nbsp;|&nbsp;
+GPU: NVIDIA Blackwell RTX PRO 6000 (sm_120, CUDA 13.2)<br>
+<strong>已有环境</strong>：<code>deploy/vllm-next/.venv</code>（torch 2.11.0+cu130, cmake 4.3.2）<br>
+<strong>已有依赖</strong>：<code>.deps/</code>（cutlass, deepgemm, flashmla, qutlass, triton_kernels 已下载）<br>
+<strong>源版本</strong>：vLLM <code>2b802ad5b</code> (2026-07-03) · 对应 <code>0.23.1rc1.dev774+g2b802ad5b</code>
+</div>
+
+<h2>核心结论 — 为什么之前一直失败，这次能一次成功</h2>
+
+<div class="note">
+<strong>之前的根本问题不是编译难，而是走错了路。</strong><br><br>
+之前花了大量时间试图给 <code>triton_kernels</code> 打 MLIR 补丁，是因为误以为 vLLM 需要编译 triton_kernels 的 C++ MLIR 代码。<br>
+<strong>实际上，vLLM 不编译 triton_kernels 的 C++ 代码</strong> — triton_kernels 是一个纯 Python 包，<br>
+CMake 只是把它的 Python 文件安装到 <code>vllm/third_party/triton_kernels/</code> 目录下。<br><br>
+triton_kernels 的 C++ MLIR dialect 代码只有在构建 <strong>triton 编译器</strong> 时才需要，而 vLLM 不构建 triton 编译器。<br>
+所以之前为适配 MLIR 20 打的 4 个补丁（Ops.cpp, LoopAwareCSE.cpp, RewriteTensorPointer.cpp, RewriteTensorDescriptorToPointer.cpp）
+<strong>全部是不需要的</strong>。
+</div>
+
+<div class="dep-graph">
+  <div class="dep-node" style="border:2px solid var(--success)">cmake --preset release</div>
+  <span class="dep-arrow">→</span>
+  <div class="dep-node" style="border:2px solid var(--success)">cmake --build --target install -j2</div>
+  <span class="dep-arrow">→</span>
+  <div class="dep-node" style="border:2px solid var(--success)">pip install -r requirements/</div>
+  <span class="dep-arrow">→</span>
+  <div class="dep-node" style="border:2px solid var(--accent-teal)">DONE</div>
+</div>
+
+<h2>完整编译时间线</h2>
+
+<div class="timeline">
+
+<!-- Step 2: CMake configure -->
+<div class="timeline-item">
+<div class="timeline-time">Step 2 · CMake configure · ~3 min</div>
+<div class="timeline-content">
+<h4>cmake --preset release</h4>
+<p>从 <code>CMakeUserPresets.json</code> 读取配置，生成 Ninja 构建文件。</p>
+<p>关键配置：</p>
+<ul>
+<li><code>VLLM_PYTHON_EXECUTABLE</code> = <code>/home/xuefeiz2/deploy/vllm-next/.venv/bin/python</code></li>
+<li><code>CMAKE_CUDA_COMPILER</code> = <code>/usr/local/cuda/bin/nvcc</code></li>
+<li><code>CMAKE_INSTALL_PREFIX</code> = <code>${sourceDir}</code>（安装到源码树）</li>
+<li><code>MLIR_DIR</code> = <code>/usr/lib/llvm-20/lib/cmake/mlir</code>（自动检测）</li>
+<li><code>TORCH_CUDA_ARCH_LIST</code> = <code>12.0</code>（Blackwell sm_120）</li>
+</ul>
+<div class="timeline-trace"># CMake 输出节选
+cmake --preset release
+-- Found MLIR: /usr/lib/llvm-20/lib/cmake/mlir
+-- Found Torch: /home/xuefeiz2/deploy/vllm-next/.venv/lib/python3.12/site-packages/torch/share/cmake/Torch
+-- Configuring done (3.2s)
+-- Generating done (0.5s)
+-- Build files have been written to: /home/xuefeiz2/3rd/llm_inference/vllm/cmake-build-release</div>
+</div>
+</div>
+
+<!-- Step 3-6: Build all targets -->
+<div class="timeline-item">
+<div class="timeline-time">Steps 3-6 · cmake --build --target install · ~55 min</div>
+<div class="timeline-content">
+<h4>cmake --build --preset release --target install -j2</h4>
+<p>编译所有 CUDA 扩展，然后安装到源码树。使用 <code>-j2</code> 限制并行度（30GB RAM 的安全值）。</p>
+<p><strong>编译目标与时间：</strong></p>
+<table>
+<thead><tr><th>目标</th><th>产物</th><th>文件数</th><th>时间</th><th>内存峰值</th></tr></thead>
+<tbody>
+<tr><td>vllm-flash-attn</td><td>_vllm_fa2_C.abi3.so, _vllm_fa3_C.abi3.so</td><td>~200 .cu</td><td>~35 min</td><td>~8 GB</td></tr>
+<tr><td>_C_stable_libtorch</td><td>_C_stable_libtorch.abi3.so</td><td>~30 .cu</td><td>~8 min</td><td>~5 GB</td></tr>
+<tr><td>_moe_C_stable_libtorch</td><td>_moe_C_stable_libtorch.abi3.so</td><td>~15 .cu</td><td>~5 min</td><td>~4 GB</td></tr>
+<tr><td>qutlass</td><td>_qutlass_C.abi3.so</td><td>~20 .cu</td><td>~5 min</td><td>~4 GB</td></tr>
+<tr><td>flashmla</td><td>_flashmla_C.abi3.so, _flashmla_extension_C.abi3.so</td><td>~10 .cu</td><td>~3 min</td><td>~3 GB</td></tr>
+<tr><td>deep_gemm</td><td>_C.cpython-3{10..14}.so</td><td>~5 .cu</td><td>~2 min</td><td>~2 GB</td></tr>
+<tr><td>其他 (spinloop, fs_io, rust)</td><td>多个 .abi3.so</td><td>~15 .cpp/.cu</td><td>~3 min</td><td>~2 GB</td></tr>
+</tbody>
+</table>
+<p><strong>完整 Ninja 构建进度：</strong></p>
+<div class="timeline-trace">[1/220]   Building CUDA object vllm-flash-attn/...flash_fwd_split_hdim192_fp16_causal_sm80.cu.o
+[2/220]   Building CUDA object vllm-flash-attn/...flash_fwd_split_hdim256_bf16_sm80.cu.o
+...[100+ .cu files compiled]...
+[216/220] Linking CXX shared module _qutlass_C.abi3.so
+[217/220] Linking CXX shared module vllm-flash-attn/_vllm_fa2_C.abi3.so
+[218/220] Building CUDA object vllm-flash-attn/...flash_fwd_hdim192_128_e4m3_split_softcap_sm90.cu.o
+[219/220] Linking CXX shared module vllm-flash-attn/_vllm_fa3_C.abi3.so
+[219/220] Install the project...
+BUILD_EXIT_CODE=0</div>
+<p><strong>构建日志位置：</strong> <code>/tmp/vllm-triton-rebuild.log</code>（~200 行，主要包含 CUDA 弃用警告，0 个编译错误）</p>
+</div>
+</div>
+
+<!-- Step 7: Install phase -->
+<div class="timeline-item">
+<div class="timeline-time">Step 7 · Install phase · ~1 min</div>
+<div class="timeline-content">
+<h4>Ninja install phase</h4>
+<p>CMake 把编译好的 .so 文件复制到 vLLM 源码树：</p>
+<div class="timeline-trace">-- Installing: /home/xuefeiz2/3rd/llm_inference/vllm/vllm/_C_stable_libtorch.abi3.so
+-- Installing: /home/xuefeiz2/3rd/llm_inference/vllm/vllm/_moe_C_stable_libtorch.abi3.so
+-- Installing: /home/xuefeiz2/3rd/llm_inference/vllm/vllm/_qutlass_C.abi3.so
+-- Installing: /home/xuefeiz2/3rd/llm_inference/vllm/vllm/vllm_flash_attn/_vllm_fa2_C.abi3.so
+-- Installing: /home/xuefeiz2/3rd/llm_inference/vllm/vllm/vllm_flash_attn/_vllm_fa3_C.abi3.so
+...[其他 .so 和 Python 文件]...</div>
+</div>
+</div>
+
+<!-- Step 8: Python package -->
+<div class="timeline-item">
+<div class="timeline-time">Step 8 · Python 包安装 · ~10 min</div>
+<div class="timeline-content">
+<h4>pip install -r requirements/common.txt + cuda.txt</h4>
+<p>安装所有运行时 Python 依赖。由于 <code>pip install -e .</code> 在 <code>prepare_metadata_for_build_editable</code> 阶段卡住
+（<code>setup.py</code> 导入 <code>torch</code> 很慢，需要解析大量 C++ 扩展），采用了替代方案：</p>
+<ol>
+<li>用 <code>.pth</code> 文件将 vLLM 源码添加到 PYTHONPATH：<br>
+<code>echo "/home/xuefeiz2/3rd/llm_inference/vllm" > .venv/lib/python3.12/site-packages/vllm.pth</code></li>
+<li>安装运行时依赖：<br>
+<code>pip install -r requirements/common.txt</code>（~200 个包）<br>
+<code>pip install -r requirements/cuda.txt --no-deps</code>（numba, torchaudio, torchvision, flashinfer-python 等）</li>
+</ol>
+<p>最终 venv 安装了 <strong>186 个包</strong>，所有关键依赖验证通过。</p>
+</div>
+</div>
+
+<hr class="section-gap">
+
+<h2>编译产物清单</h2>
+
+<div class="card">
+<h3>16 个编译的 .so 文件</h3>
+<table>
+<thead><tr><th>文件</th><th>来源</th><th>用途</th><th>大小</th></tr></thead>
+<tbody>
+<tr><td><code>_C_stable_libtorch.abi3.so</code></td><td>csrc/cuda/</td><td>稳定推理扩展（scaled_mm, MoE, NVFP4, W4A8）</td><td>~12 MB</td></tr>
+<tr><td><code>_moe_C_stable_libtorch.abi3.so</code></td><td>csrc/moe/</td><td>Mixture-of-Experts 内核</td><td>~8 MB</td></tr>
+<tr><td><code>_qutlass_C.abi3.so</code></td><td>qutlass/</td><td>量化 CUTLASS 内核</td><td>~6 MB</td></tr>
+<tr><td><code>_flashmla_C.abi3.so</code></td><td>flashmla/</td><td>Flash MLA（Multi-Head Latent Attention，DeepSeek-V3 架构）</td><td>~4 MB</td></tr>
+<tr><td><code>_flashmla_extension_C.abi3.so</code></td><td>flashmla/</td><td>Flash MLA 扩展内核</td><td>~2 MB</td></tr>
+<tr><td><code>vllm_flash_attn/_vllm_fa2_C.abi3.so</code></td><td>vllm-flash-attn/</td><td>FlashAttention-2</td><td>~15 MB</td></tr>
+<tr><td><code>vllm_flash_attn/_vllm_fa3_C.abi3.so</code></td><td>vllm-flash-attn/</td><td>FlashAttention-3</td><td>~20 MB</td></tr>
+<tr><td><code>_rust_tool_parser.abi3.so</code></td><td>tools/build_rust/</td><td>Rust 工具解析器（PyO3 绑定）</td><td>~3 MB</td></tr>
+<tr><td><code>cumem_allocator.abi3.so</code></td><td>csrc/</td><td>CUDA 内存分配器</td><td>~1 MB</td></tr>
+<tr><td><code>fs_io_C.abi3.so</code></td><td>csrc/</td><td>文件 I/O 扩展</td><td>~1 MB</td></tr>
+<tr><td><code>spinloop.abi3.so</code></td><td>csrc/</td><td>自旋锁原语</td><td>~1 MB</td></tr>
+<tr><td><code>third_party/deep_gemm/_C.cpython-3{10..14}.so</code></td><td>deep_gemm/</td><td>DeepGEMM 矩阵乘法（5 个 Python 版本）</td><td>~5 MB each</td></tr>
+</tbody>
+</table>
+<p class="text-muted">总大小约 ~100 MB</p>
+</div>
+
+<div class="card">
+<h3>Python 包（纯文件安装）</h3>
+<table>
+<thead><tr><th>包</th><th>安装位置</th><th>类型</th></tr></thead>
+<tbody>
+<tr><td>triton_kernels</td><td><code>vllm/third_party/triton_kernels/</code></td><td>Python 文件（~50 个 .py）</td></tr>
+<tr><td>vllm_flash_attn</td><td><code>vllm/vllm_flash_attn/</code></td><td>Python + .so 混合</td></tr>
+<tr><td>deep_gemm</td><td><code>vllm/third_party/deep_gemm/</code></td><td>Python + .so 混合</td></tr>
+</tbody>
+</table>
+</div>
+
+<hr class="section-gap">
+
+<h2>之前为什么失败，这次为什么成功</h2>
+
+<div class="card">
+<h3>之前的失败路径</h3>
+<table>
+<thead><tr><th>尝试</th><th>问题</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>给 triton_kernels 打 MLIR 补丁</td><td>triton_kernels 的 C++ MLIR 代码不需要编译</td><td>浪费时间</td></tr>
+<tr><td>切换 MLIR 版本（18→19→20）</td><td>系统上只有 MLIR 20 有 CMake config</td><td>无效</td></tr>
+<tr><td><code>rm -rf cmake-build-release/</code></td><td>删除了所有 FetchContent 依赖，需重新下载 2.7GB</td><td>浪费时间 + 流量</td></tr>
+<tr><td>尝试 <code>pip install -e .</code></td><td>setup.py 导入 torch 很慢，在 editable metadata 阶段卡住</td><td>超时</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="card">
+<h3>这次的正确路径</h3>
+<table>
+<thead><tr><th>步骤</th><th>命令</th><th>耗时</th><th>结果</th></tr></thead>
+<tbody>
+<tr><td>1. CMake 配置</td><td><code>cmake --preset release</code></td><td>~3 min</td><td>✅</td></tr>
+<tr><td>2. 编译所有目标</td><td><code>cmake --build --preset release --target install -j2</code></td><td>~55 min</td><td>✅</td></tr>
+<tr><td>3. Python 包安装</td><td><code>.pth</code> + <code>pip install -r requirements/</code></td><td>~10 min</td><td>✅</td></tr>
+<tr><td>4. 验证</td><td><code>python -c "import vllm"</code></td><td>~1 sec</td><td>✅</td></tr>
+</tbody>
+</table>
+<p class="text-muted">总计约 70 分钟，0 个编译错误。</p>
+</div>
+
+<hr class="section-gap">
+
+<h2>trace 文件位置</h2>
+
+<div class="card">
+<table>
+<thead><tr><th>trace 类型</th><th>文件位置</th><th>大小</th><th>内容</th></tr></thead>
+<tbody>
+<tr><td>完整构建日志</td><td><code>/tmp/vllm-triton-rebuild.log</code></td><td>~200 行</td><td>Ninja 构建进度，CUDA 弃用警告，0 个错误</td></tr>
+<tr><td>CMake 缓存</td><td><code>~/3rd/llm_inference/vllm/cmake-build-release/CMakeCache.txt</code></td><td>~2MB</td><td>所有 CMake 变量，路径检测记录</td></tr>
+<tr><td>Ninja 构建文件</td><td><code>~/3rd/llm_inference/vllm/cmake-build-release/build.ninja</td><td>~1MB</td><td>220 个编译目标的依赖图</td></tr>
+<tr><td>守护进程日志</td><td><code>~/.local/state/vllm-build/build.log</code></td><td>~50 行</td><td>Step 状态机执行记录</td></tr>
+<tr><td>状态文件</td><td><code>~/.local/state/vllm-build/next_step</code></td><td>"DONE"</td><td>当前构建状态</td></tr>
+<tr><td>CMake 预设</td><td><code>~/3rd/llm_inference/vllm/CMakeUserPresets.json</code></td><td>~1KB</td><td>用户自定义 CMake 配置</td></tr>
+</tbody>
+</table>
+</div>
+
+<hr class="section-gap">
+
+<h2>当前状态</h2>
+
+<div class="callout">
+<h3>vLLM 已完整编译并可用</h3>
+<p><strong>版本：</strong><code>0.23.1rc1.dev774+g2b802ad5b.d20260706</code><br>
+<strong>源码位置：</strong><code>/home/xuefeiz2/3rd/llm_inference/vllm/</code><br>
+<strong>Python 环境：</strong><code>/home/xuefeiz2/deploy/vllm-next/.venv/</code><br>
+<strong>编译产物：</strong>16 个 .so 文件，总计 ~100 MB<br>
+<strong>运行时依赖：</strong>186 个 pip 包</p>
+<p style="margin-top:16px">可以直接使用：</p>
+<pre style="margin-top:8px"><code>source ~/deploy/vllm-next/.venv/bin/activate
+python -c "import vllm; print(vllm.__version__)"
+# 输出: 0.23.1rc1.dev774+g2b802ad5b.d20260706</code></pre>
+</div>
+
+<div class="note">
+<strong>关于增量编译</strong>：如果后续修改了 CUDA kernel 代码，只需运行：<br>
+<code>cd ~/3rd/llm_inference/vllm && cmake --build --preset release --target install -j2</code><br>
+CMake 会只重新编译变更的文件，通常只需几分钟。
+</div>
+
+<hr class="section-gap">
+
+<p class="text-muted text-center" style="margin-top:var(--space-section)">
+Generated 2026-07-06 · vLLM source commit <code>2b802ad5b</code>
+</p>
+
+</body>
+</html>

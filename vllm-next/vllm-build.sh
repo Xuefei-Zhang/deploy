@@ -49,7 +49,8 @@ step_cmake_config() {
     cd "$SRC_DIR" || fatal "src dir missing: $SRC_DIR"
 
     # Auto-detect MLIR_DIR (needed by triton_kernels) if package installed
-    mlir_cfg=$(find /usr /usr/local -name MLIRConfig.cmake -type f 2>/dev/null | head -1)
+    # Sort by version descending to prefer newer MLIR (triton_kernels v3.5.1 needs MLIR 20)
+    mlir_cfg=$(find /usr /usr/local -name MLIRConfig.cmake -type f 2>/dev/null | sort -V -r | head -1)
     if [ -n "$mlir_cfg" ]; then
         export MLIR_DIR="$(dirname "$mlir_cfg")"
         log "  MLIR_DIR=$MLIR_DIR (auto-detected)"
