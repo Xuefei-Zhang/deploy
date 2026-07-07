@@ -13,6 +13,17 @@ model_list:
       timeout: 600
       max_retries: 2
 
+  # ── 固定别名: vLLM-Prod 模型名 ─────────────────────────────────────────
+  # Claude Code 的 settings.json 里配置了 model = Qwen3.6-27B-FP8。
+  # 无论后端运行哪个模型，这个别名始终有效。
+  - model_name: 'Qwen3.6-27B-FP8'
+    litellm_params:
+      model: openai/{{BACKEND_MODEL}}
+      api_base: http://localhost:9070/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
   # ── 后端模型直接访问 ──────────────────────────────────────────────────
   # 非 Claude Code 客户端直接使用时可以用真实模型名
   - model_name: '{{BACKEND_MODEL}}'
