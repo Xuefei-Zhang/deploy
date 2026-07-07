@@ -19,24 +19,14 @@ log = logging.getLogger("cc-switch-proxy")
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(SCRIPT_DIR, "core"))
 from backend_detect import detect as _detect
+import model_mapping
 
 _backend = _detect(port=9070)
-_backend_model = _backend.model or "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+_backend_model = _backend.model or model_mapping.DEFAULT_MODEL
+model_mapping.update_model_map(_backend_model)
 
-MODEL_MAP = {
-    "claude-opus-4-8": _backend_model,
-    "claude-opus-4-8[1m]": _backend_model,
-    "claude-opus-4-7": _backend_model,
-    "claude-opus-4-7[1m]": _backend_model,
-    "claude-sonnet-4-6": _backend_model,
-    "claude-sonnet-4-5": _backend_model,
-    "claude-haiku-4-5": _backend_model,
-}
-
-DEFAULT_MODEL = _backend_model
-
-def resolve_model(requested):
-    return MODEL_MAP.get(requested, DEFAULT_MODEL)
+# For backward-compatible convenience references
+resolve_model = model_mapping.resolve_model
 
 class ProxyClient:
     def __init__(self):
@@ -234,7 +224,7 @@ async def handle_chat_completions(request):
 
 async def handle_models(request):
     models = [{"id": _backend_model, "object": "model", "created": int(time.time()), "owned_by": _backend.engine or "vllm"}]
-    for alias in MODEL_MAP:
+    for alias in model_mapping.MODEL_MAP:
         models.append({"id": alias, "object": "model", "created": int(time.time()), "owned_by": "vllm"})
     return web.json_response({"data": models, "object": "list"})
 

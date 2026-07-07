@@ -11,14 +11,31 @@ generation use this module.
 DEFAULT_MODEL = "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
 
 # ── Alias → backend mapping ──────────────────────────────────────────────────
+# All claude-* aliases map to the same backend model.
+# Update via update_model_map() after auto-detection.
 MODEL_MAP = {
-    "claude-opus-4-8": DEFAULT_MODEL,
-    "claude-opus-4-8[1m]": DEFAULT_MODEL,
-    "claude-opus-4-7": DEFAULT_MODEL,
-    "claude-opus-4-7[1m]": DEFAULT_MODEL,
-    "claude-sonnet-4-6": DEFAULT_MODEL,
-    "claude-sonnet-4-5": DEFAULT_MODEL,
+    "claude-fable-5": DEFAULT_MODEL,
     "claude-haiku-4-5": DEFAULT_MODEL,
+    "claude-haiku-4-5-20251001": DEFAULT_MODEL,
+    "claude-opus-4-0": DEFAULT_MODEL,
+    "claude-opus-4-1": DEFAULT_MODEL,
+    "claude-opus-4-1-20250805": DEFAULT_MODEL,
+    "claude-opus-4-20250514": DEFAULT_MODEL,
+    "claude-opus-4-5": DEFAULT_MODEL,
+    "claude-opus-4-5-20251101": DEFAULT_MODEL,
+    "claude-opus-4-6": DEFAULT_MODEL,
+    "claude-opus-4-6-fast": DEFAULT_MODEL,
+    "claude-opus-4-7": DEFAULT_MODEL,
+    "claude-opus-4-7-fast": DEFAULT_MODEL,
+    "claude-opus-4-8": DEFAULT_MODEL,
+    "claude-opus-4-8-fast": DEFAULT_MODEL,
+    "claude-opus-4-8[1m]": DEFAULT_MODEL,
+    "claude-sonnet-4-0": DEFAULT_MODEL,
+    "claude-sonnet-4-20250514": DEFAULT_MODEL,
+    "claude-sonnet-4-5": DEFAULT_MODEL,
+    "claude-sonnet-4-5-20250929": DEFAULT_MODEL,
+    "claude-sonnet-4-6": DEFAULT_MODEL,
+    "claude-sonnet-5": DEFAULT_MODEL,
 }
 
 
