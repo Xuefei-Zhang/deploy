@@ -104,7 +104,7 @@ vllm-build-steps() {
 }
 
 vllm-build-step() {
-    local n="${1:?Usage: vllm-build-step <N  where N is 2..5>"}
+    local n="${1:?Usage: vllm-build-step <N  where N is 2..5>}"
     if ! [[ "$n" =~ ^[2-5]$ ]]; then
         print -r -- "✗ step must be 2..5, got '$n'"
         return 1
@@ -123,7 +123,7 @@ vllm-build-step() {
 }
 
 vllm-build-from() {
-    local n="${1:?Usage: vllm-build-from <N  where N is 2..5>"}
+    local n="${1:?Usage: vllm-build-from <N  where N is 2..5>}"
     if ! [[ "$n" =~ ^[2-5]$ ]]; then
         print -r -- "✗ N must be 2..5, got '$n'"
         return 1
