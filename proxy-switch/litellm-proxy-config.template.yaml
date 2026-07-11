@@ -1,44 +1,37 @@
-model_list:
-  # ── Claude 模型别名 — 匹配所有 claude-* 开头的 model_name ──────────────
-  # 所有 Anthropic API 格式请求 (如 claude-opus-4-8, claude-sonnet-4-6) 都
-  # 路由到同一个后端模型。LiteLLM 自动完成 Anthropic ↔ OpenAI 格式转换。
-  #
-  # 当后端模型变更时，只需重新生成配置 (自动检测):
-  #   python3 core/generate-litellm-config.py
-  - model_name: claude-*
-    litellm_params:
-      model: openai/{{BACKEND_MODEL}}
-      api_base: http://localhost:9070/v1
-      api_key: sk-vllm-local
-      timeout: 600
-      max_retries: 2
+# ── LiteLLM Proxy Config Template ──────────────────────────────
+# Placeholders: __CURRENT_MODEL__ (replaced with backend model)
+#               {{BACKEND_PORT}} (replaced with backend port)
+#
+# Routes:
+#   1. Qwen3.6-27B-FP8 → 固定别名，Agent 写死的模型名映射到后端当前模型
+#   2. claude-*         → Anthropic 格式转换
+#   3. *                → 兜底通配，任意模型名透传到后端
+# ──────────────────────────────────────────────────────────────────
 
-  # ── 固定别名: vLLM-Prod 模型名 ─────────────────────────────────────────
-  # Claude Code 的 settings.json 里配置了 model = Qwen3.6-27B-FP8。
-  # 无论后端运行哪个模型，这个别名始终有效。
+model_list:
+  # ── 固定别名：Agent 写死的模型名 ──────────────────────────────────
   - model_name: 'Qwen3.6-27B-FP8'
     litellm_params:
-      model: openai/{{BACKEND_MODEL}}
-      api_base: http://localhost:9070/v1
+      model: openai/__CURRENT_MODEL__
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
 
-  # ── 后端模型直接访问 ──────────────────────────────────────────────────
-  # 非 Claude Code 客户端直接使用时可以用真实模型名
-  - model_name: '{{BACKEND_MODEL}}'
+  # ── Claude 格式转换：Anthropic API → OpenAI API ──────────────────
+  - model_name: 'claude-*'
     litellm_params:
-      model: openai/{{BACKEND_MODEL}}
-      api_base: http://localhost:9070/v1
+      model: 'openai/*'
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
 
-  # ── 快速测试别名 ──────────────────────────────────────────────────────
-  - model_name: fast
+  # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
+  - model_name: '*'
     litellm_params:
-      model: openai/{{BACKEND_MODEL}}
-      api_base: http://localhost:9070/v1
+      model: 'openai/*'
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
@@ -53,51 +46,33 @@ litellm_settings:
     retry_delay: 1.0
   cache: false
 
-# ── API 密钥认证 ─────────────────────────────────────────────────────────
-# 无 DB 模式: 所有请求必须携带 master_key 或匹配以下 api_keys 之一。
-# 不匹配的 key 会触发 Prisma DB 查询 → "No connected db" 400 错误。
+# ── API 密钥认证 ─────────────────────────────────────────────────
 api_keys:
   - key: sk-litellm-proxy
     metadata:
       name: "proxy-key"
       description: "Default proxy API key — master_key, all Agents on this box"
     models:
-      - claude-*
-      - '{{BACKEND_MODEL}}'
-      - fast
+      - '*'
 
   - key: sk-vllm-local
     metadata:
       name: "vllm-direct-key"
-      description: "Same key vLLM backend uses; pass-through for clients that already know it"
+      description: "Same key vLLM backend uses"
     models:
-      - claude-*
-      - '{{BACKEND_MODEL}}'
-      - fast
+      - '*'
 
   - key: sk-agent-01
     metadata:
       name: "agent-01"
-      description: "Claude Code agent session 01"
     models:
-      - claude-*
-      - '{{BACKEND_MODEL}}'
+      - '*'
 
   - key: sk-agent-02
     metadata:
       name: "agent-02"
-      description: "Claude Code agent session 02"
     models:
-      - claude-*
-      - '{{BACKEND_MODEL}}'
+      - '*'
 
 general_settings:
   master_key: sk-litellm-proxy
-
-# ── 价格追踪 (可选) ──────────────────────────────────────────────────────
-# model_info:
-#   - model_name: claude-*
-#     litellm_params:
-#       input_cost_per_token: 0.000003
-#       output_cost_per_token: 0.000015
-#       max_tokens: 8192

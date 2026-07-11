@@ -39,6 +39,7 @@ def _load_generate_config_module(detect_mock=None):
     else:
         from core.backend_detect import detect as real_detect
         fake_bd.detect = real_detect
+    fake_bd.scan_active_ports = MagicMock()
     fake_core = types.ModuleType("core")
     fake_core.backend_detect = fake_bd
     sys.modules["core"] = fake_core
@@ -56,135 +57,87 @@ def _load_generate_config_module(detect_mock=None):
     return mod
 
 
-class TestGetBackendModel:
-    """get_backend_model queries the backend and returns model name."""
-
-    def test_returns_model_when_available(self, monkeypatch):
+class TestGetBackendInfo:
+    """get_backend_info queries the backend and returns (port, [model_names])."""
+    def test_returns_model_when_available(self):
         """Backend responds with model → returns it."""
-        mock_info = MagicMock()
-        mock_info.model = "my-model"
-        mock_info.engine = "vllm"
-
-        mod = _load_generate_config_module(
-            detect_mock=lambda port=9070, timeout=5: mock_info
-        )
-        result = mod.get_backend_model(port=9070)
-        assert result == "my-model"
-
-    def test_returns_engine_name_when_model_missing(self, monkeypatch):
-        """Backend responds but no model → returns engine name as fallback."""
-        mock_info = MagicMock()
-        mock_info.model = None
-        mock_info.engine = "vllm"
-
-        mod = _load_generate_config_module(
-            detect_mock=lambda port=9070, timeout=5: mock_info
-        )
-        result = mod.get_backend_model(port=9070)
-        assert result == "vllm"
-
-    def test_exits_error_when_no_backend(self):
-        """No backend detected → sys.exit(1)."""
-        mock_info = MagicMock()
-        mock_info.model = None
-        mock_info.engine = "unknown"
-
-        mod = _load_generate_config_module(
-            detect_mock=lambda port=9070, timeout=5: mock_info
-        )
-        with pytest.raises(SystemExit) as exc:
-            mod.get_backend_model(port=9070)
-        assert exc.value.code == 1
-
+        import types
+        sys.modules.pop("generate_litellm_config", None)
+        sys.modules.pop("core", None)
+        sys.modules.pop("core.backend_detect", None)
+        fake_bd = types.ModuleType("core.backend_detect")
+        fake_bd.detect = MagicMock()
+        fake_bd.scan_active_ports = MagicMock()
+        fake_core = types.ModuleType("core")
+        fake_core.backend_detect = fake_bd
+        sys.modules["core"] = fake_core
+        sys.modules["core.backend_detect"] = fake_bd
+        path = os.path.join(PROJECT_DIR, "core", "generate-litellm-config.py")
+        spec = importlib.util.spec_from_file_location("generate_litellm_config", path)
+        mod = importlib.util.module_from_spec(spec)
+        try:
+            spec.loader.exec_module(mod)
+        except SystemExit:
+            pass
+        with patch.object(mod, "http_get_json", return_value={"data": [{"id": "my-model"}]}):
+            port, models = mod.get_backend_info(port=9070)
+            assert port == 9070
+            assert "my-model" in models
 
 class TestGenerateConfig:
     """generate_config reads template, replaces placeholders, writes output."""
-
     def _get_module(self):
         """Load module without special detect mock."""
         return _load_generate_config_module(detect_mock=None)
-
     def test_replaces_backend_model_placeholder(self, write_text):
         template = (
             "model_list:\n"
             "  - model_name: claude-opus\n"
             "    litellm_params:\n"
-            "      model: openai/{{BACKEND_MODEL}}\n"
+            "      model: openai/__CURRENT_MODEL__\n"
         )
         template_path = write_text("template.yaml", template)
         output_path = write_text("output.yaml", "garbage")
-
         mod = self._get_module()
-        mod.generate_config(template_path, output_path, "my-model.gguf")
-
+        mod.generate_config(template_path, output_path, 9070, ["my-model.gguf"])
         with open(output_path) as f:
             content = f.read()
         assert "my-model.gguf" in content
-        assert "{{BACKEND_MODEL}}" not in content
-
+        assert "__CURRENT_MODEL__" not in content
     def test_replaces_multiple_placeholders(self, write_text):
-        template = "model: {{BACKEND_MODEL}} and {{BACKEND_MODEL}}\n"
+        template = "model: __CURRENT_MODEL__ and __CURRENT_MODEL__\n"
         template_path = write_text("t.yaml", template)
         output_path = write_text("o.yaml", "")
-
         mod = self._get_module()
-        mod.generate_config(template_path, output_path, "model-a")
-
+        mod.generate_config(template_path, output_path, 9070, ["model-a"])
         with open(output_path) as f:
             content = f.read()
         assert content.count("model-a") == 2
-        assert "{{BACKEND_MODEL}}" not in content
-
+        assert "__CURRENT_MODEL__" not in content
     def test_raises_file_not_found_when_template_missing(self, write_text):
         output_path = write_text("o.yaml", "")
-
         mod = self._get_module()
         with pytest.raises(FileNotFoundError):
-            mod.generate_config("/nonexistent/template.yaml", output_path, "model")
-
+            mod.generate_config("/nonexistent/template.yaml", output_path, 9070, ["model"])
     def test_preserves_non_placeholder_lines(self, write_text):
         template = (
             "callbacks: [prometheus]\n"
             "timeout: 600\n"
-            "model: {{BACKEND_MODEL}}\n"
+            "model: __CURRENT_MODEL__\n"
         )
         template_path = write_text("t.yaml", template)
         output_path = write_text("o.yaml", "")
-
         mod = self._get_module()
-        mod.generate_config(template_path, output_path, "test-model")
-
+        mod.generate_config(template_path, output_path, 9070, ["test-model"])
         with open(output_path) as f:
             lines = f.readlines()
         content = "".join(lines)
         assert "callbacks: [prometheus]" in content
         assert "timeout: 600" in content
-
     def test_overwrites_output_file(self, write_text):
-        template_path = write_text("t.yaml", "model: {{BACKEND_MODEL}}\n")
+        template_path = write_text("t.yaml", "model: __CURRENT_MODEL__\n")
         output_path = write_text("o.yaml", "old content\n")
-
         mod = self._get_module()
-        mod.generate_config(template_path, output_path, "new-model")
-
+        mod.generate_config(template_path, output_path, 9070, ["new-model"])
         with open(output_path) as f:
             assert f.read() == "model: new-model\n"
-
-
-class TestMain:
-    """main() entry point — uses get_backend_model + generate_config."""
-
-    def test_main_exits_gracefully_when_backend_unreachable(self):
-        """If --port target unreachable, main exits 1."""
-        mock_info = MagicMock()
-        mock_info.model = None
-        mock_info.engine = "unknown"
-
-        mod = _load_generate_config_module(
-            detect_mock=lambda port=9070, timeout=5: mock_info
-        )
-        mod.sys.argv = ["generate-litellm-config.py", "--port", "9999"]
-
-        with pytest.raises(SystemExit) as exc:
-            mod.main()
-        assert exc.value.code == 1

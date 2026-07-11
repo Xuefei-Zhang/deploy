@@ -271,3 +271,7 @@ if __name__ == "__main__":
         ok = print_summary(profile, results)
         sys.exit(0 if ok else 1)
 PYEOF
+# ── Restart LiteLLM proxy to pick up config changes ────────────
+info "Restarting LiteLLM proxy..."
+bash "${SCRIPT_DIR}/start-litellm.sh" --force
+ok "Proxy restart complete"
