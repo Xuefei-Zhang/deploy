@@ -120,7 +120,19 @@ jobs:
       - name: List available profiles
         run: |
           python3 $E2E_SCRIPT --list
-
+      - name: Check port availability
+        run: |
+          echo "⚠️ Checking if required ports are free..."
+          # Check common model serving ports
+          for port in 9070 9071 9072; do
+            if ss -tlnp | grep -q ":${port} "; then
+              PROCESS=$(ss -tlnp | grep ":${port} " | sed -n 's/.*pid=\([0-9]*\).*/\1/p' | head -1)
+              CMD=$(ps -p $PROCESS -o comm= 2>/dev/null || echo "unknown")
+              echo "::warning title=Port ${port} is occupied::🔴 Port ${port} is in use by '${CMD}' (PID: ${PROCESS}). E2E test will fail if it tries to bind this port."
+            else
+              echo "  ✅ Port ${port} is free"
+            fi
+          done
       - name: Run E2E tests
         run: |
           PROFILE="${{ github.event.inputs.profile }}"
@@ -162,12 +174,20 @@ jobs:
               print(f'{status} {data[\"profile\"]}: {data[\"total_duration\"]:.1f}s')
             "
           fi
-
       - name: Notify on failure
         if: failure()
         run: |
-          echo "❌ E2E test failed - check logs for details"
+          echo "============================================================"
+          echo "❌ E2E test failed"
+          echo "============================================================"
+          echo ""
+          echo "Common cause: Port already in use"
+          echo "  If you see 'Port 9070 is in use' in the logs above,"
+          echo "  it means vLLM or another process is already running on that port."
+          echo "  This is expected when the model serving backend is active."
+          echo ""
           echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          echo "============================================================"
 
   # ─── Job 3: Dry-run 模式 (无 GPU 也跑, 只做配置文件检查) ─
   dry-run:
