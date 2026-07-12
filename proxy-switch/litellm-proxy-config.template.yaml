@@ -21,7 +21,7 @@ model_list:
   # ── Claude 格式转换：Anthropic API → OpenAI API ──────────────────
   - model_name: 'claude-*'
     litellm_params:
-      model: 'openai/*'
+      model: openai/__CURRENT_MODEL__
       api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
@@ -30,7 +30,7 @@ model_list:
   # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
   - model_name: '*'
     litellm_params:
-      model: 'openai/*'
+      model: openai/__CURRENT_MODEL__
       api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600

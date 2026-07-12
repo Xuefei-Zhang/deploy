@@ -154,15 +154,38 @@ def print_detection_results(results: list[BackendInfo]) -> None:
             print(f"       Profile: {info.raw['profile']}")
 
 
+def scan_active_ports(port_range: range = range(9070, 9091),
+                       timeout: int = 3) -> Optional[BackendInfo]:
+    """Scan a range of ports and return the first active backend found.
+
+    Probes each port in order, returns the first one that responds.
+    Returns None if no active port is found.
+    """
+    for port in port_range:
+        info = detect(port, timeout)
+        if info.engine != "unknown":
+            print(f"[scan] Active backend on port {port}: engine={info.engine}, model={info.model}",
+                  file=sys.stderr)
+            return info
+    print(f"[scan] No active backend found in ports {port_range.start}-{port_range.stop-1}",
+          file=sys.stderr)
+    return None
+
+
 if __name__ == "__main__":
     import os
     script_dir = os.path.dirname(os.path.abspath(__file__))
     profiles_dir = os.path.join(script_dir, "..", "profiles")
 
-    results = detect_all(profiles_dir)
-    if results:
-        print_detection_results(results)
+    # Scan for active ports first, fall back to profile-based detection
+    active = scan_active_ports()
+    if active:
+        print_detection_results([active])
     else:
-        # Fallback: just detect the default port
-        info = detect(9070)
-        print(f"Port 9070: engine={info.engine}, model={info.model}, openai={info.supports_openai_api}")
+        results = detect_all(profiles_dir)
+        if results:
+            print_detection_results(results)
+        else:
+            # Fallback: just detect the default port
+            info = detect(9070)
+            print(f"Port 9070: engine={info.engine}, model={info.model}, openai={info.supports_openai_api}")

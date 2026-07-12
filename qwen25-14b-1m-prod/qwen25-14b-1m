@@ -16,7 +16,9 @@ PROXY_PORT=15723
 
 start() {
     if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
-        echo "Already running (PID $(pgrep -f \"vllm serve.*$MODEL_PATH_PGREP\"))"
+        local vpid
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP" | head -1)
+        echo "Already running (PID $vpid)"
         exit 0
     fi
 
@@ -90,7 +92,7 @@ status() {
 
     if pgrep -f "vllm serve.*$MODEL_PATH_PGREP" >/dev/null 2>&1; then
         local vpid
-        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP")
+        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH_PGREP" | head -1)
         echo "  vLLM      : running (PID $vpid)"
     else
         echo "  vLLM      : stopped"
@@ -117,7 +119,9 @@ status() {
     echo "── Claude Code Proxy ──────────────────────────────"
     echo -n "  Proxy     : "
     if pgrep -f "cc-switch-proxy.py.*--port $PROXY_PORT" >/dev/null 2>&1; then
-        echo "running (PID $(pgrep -f \"cc-switch-proxy.py.*--port $PROXY_PORT\"))"
+        local ppid
+        ppid=$(pgrep -f "cc-switch-proxy.py.*--port $PROXY_PORT" | head -1)
+        echo "running (PID $ppid)"
     else
         echo "stopped"
     fi
@@ -128,12 +132,12 @@ status() {
 
 # ─── Dispatch ─────────────────────────────────────────────────
 
-case "${1:-start}" in
+case "${1:-help}" in
     start) start ;;
     stop|kill) stop ;;
     restart) stop; sleep 2; start ;;
     status) status ;;
-    *)
+    help|--help|-h|*)
         echo "Usage: qwen25-14b-1m [start|stop|status|restart]"
         echo ""
         echo "  start    - launch $MODEL_NAME + proxy"

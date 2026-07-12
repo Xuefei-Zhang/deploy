@@ -127,8 +127,8 @@ wait_for_port() {
     local desc=$3
     local elapsed=0
     while [[ $elapsed -lt $timeout ]]; do
-        if curl -sf --max-time 2 "http://localhost:$port/health" >/dev/null 2>&1 || \
-           curl -sf --max-time 2 "http://localhost:$port/v1/models" >/dev/null 2>&1; then
+        if curl -sf --max-time 2 -H "Authorization: Bearer sk-litellm-proxy" "http://localhost:$port/health" >/dev/null 2>&1 || \
+           curl -sf --max-time 2 -H "Authorization: Bearer sk-litellm-proxy" "http://localhost:$port/v1/models" >/dev/null 2>&1; then
             ok "$desc is ready (${elapsed}s)"
             return 0
         fi

@@ -120,10 +120,9 @@ class TestRequestFlow:
         assert "choices" in result
 
     def test_catchall_unknown_model_returns_404(self):
-        """Request with unknown model name should return 404-like error."""
-        with pytest.raises(urllib.error.HTTPError) as exc_info:
-            _post_chat(f"{PROXY_URL}/chat/completions", model="nonexistent-model-xyz")
-        assert exc_info.value.code in [400, 404], f"Expected 400/404, got {exc_info.value.code}"
+        """Unknown model names are routed to the backend via * catch-all (not 404)."""
+        result = _post_chat(f"{PROXY_URL}/chat/completions", model="nonexistent-model-xyz")
+        assert "choices" in result, f"Expected successful response, got: {result}"
 
 
 class TestModelDiscovery:
@@ -159,6 +158,19 @@ class TestRegression:
                 duplicates.append(m)
             seen.add(m)
         assert len(duplicates) == 0, f"Duplicate models in config: {duplicates}"
+    def test_claude_wildcard_routes_to_backend(self):
+        """claude-* wildcard model names should route to the backend model, not 404.
+
+        Regression: the claude-* route used 'openai/*' which resolved the *
+        to the matched suffix (e.g., 'opus-4-8'), causing vLLM 404.
+        Fixed by using 'openai/__CURRENT_MODEL__' instead.
+        """
+        result = _post_chat(
+            f"{PROXY_URL}/chat/completions",
+            model="claude-opus-4-8",
+            message="ok",
+        )
+        assert "choices" in result, f"claude-* wildcard should route to backend, got: {result}"
 
     def test_model_name_matches_backend(self):
         """Proxy should be configured with backend model name."""

@@ -1,0 +1,113 @@
+{
+  "profile": "qwen25-14b-1m-prod",
+  "timestamp": "2026-07-07T22:56:13.776388",
+  "overall_passed": true,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 3.248439073562622,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 32768,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "vllm": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwen2.5-14B-Instruct-1M",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": true,
+      "error": null,
+      "duration": 135.7558238506317,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "model ready on :9070 in 134s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 1.1066279411315918,
+          "details": {
+            "response_preview": "Hello.",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 0.15969109535217285,
+          "details": {
+            "response_preview": "Your name is Alice!",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 0.29343509674072266,
+          "details": {
+            "response_preview": "1, 2, 3, 4, 5",
+            "has_tool_calls": false
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 7.028215646743774,
+      "details": {
+        "stop_systemd_service": null,
+        "force_kill_pattern": "vllm serve.*Qwen2.5-14B-Instruct-1M",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 146.0394537448883,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen25-14b-1m-prod.yaml"
+}

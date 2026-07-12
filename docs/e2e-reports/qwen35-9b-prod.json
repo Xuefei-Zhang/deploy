@@ -1,0 +1,123 @@
+{
+  "profile": "qwen35-9b-prod",
+  "timestamp": "2026-07-07T21:20:55.335977",
+  "overall_passed": true,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 4.435619831085205,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 20480,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "vllm": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwen3.5-9B",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": true,
+      "error": null,
+      "duration": 59.323265075683594,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "model ready on :9070 in 50s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 4.4474592208862305,
+          "details": {
+            "response_preview": "\n\nhello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 2.0203592777252197,
+          "details": {
+            "response_preview": "\n\nYour name is Alice.",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 1.927217960357666,
+          "details": {
+            "response_preview": "\n\n1, 2, 3, 4, 5.",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "tool-calling",
+          "passed": true,
+          "error": null,
+          "duration": 0.8777124881744385,
+          "details": {
+            "response_preview": null,
+            "has_tool_calls": true
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 7.027259826660156,
+      "details": {
+        "stop_systemd_service": null,
+        "force_kill_pattern": "vllm serve.*models/Qwen3.5-9B ",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 70.79494595527649,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen35-9b-prod.yaml"
+}

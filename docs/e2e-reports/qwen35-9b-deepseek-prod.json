@@ -1,0 +1,73 @@
+{
+  "profile": "qwen35-9b-deepseek-prod",
+  "timestamp": "2026-07-07T21:42:57.056246",
+  "overall_passed": false,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 3.7481515407562256,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 20480,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "vllm": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwen3.5-9B-DeepSeek-V4-Flash",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": false,
+      "error": "model timeout after 300s on :9070",
+      "duration": 300.129691362381,
+      "details": null,
+      "sub_results": []
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 5.025219678878784,
+      "details": {
+        "stop_systemd_service": null,
+        "force_kill_pattern": "vllm serve.*Qwen3.5-9B-DeepSeek",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 308.91067385673523,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen35-9b-deepseek-prod.yaml"
+}

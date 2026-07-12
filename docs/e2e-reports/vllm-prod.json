@@ -1,0 +1,141 @@
+{
+  "profile": "vllm-prod",
+  "timestamp": "2026-07-07T21:16:08.188830",
+  "overall_passed": true,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 4.2486772537231445,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 28672,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "vllm": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwen3.6-27B-FP8",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": true,
+      "error": null,
+      "duration": 121.24924683570862,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "model ready on :9070 in 96s"
+          }
+        },
+        {
+          "name": "proxy-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "Proxy ready on :15721 in 1s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 11.028371095657349,
+          "details": {
+            "response_preview": "Here's a thinking process:\n\n1.  **Analyze User Input:**\n   - User says: \"Say \"hello\" in one word\"\n   - Key constraint: \"in one word\"\n   - Target: \"hello\"\n\n2.  **Identify Core Requirement:**\n   - The u",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 2.9392619132995605,
+          "details": {
+            "response_preview": "Here's a thinking process:\n\n1.  **Analyze User Input:** The user asks \"What is my name?\"\n2.  **Check Context/History:** In the previous turn, the user said \"My name is Alice\". I acknowledged it with \"",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 3.927727460861206,
+          "details": {
+            "response_preview": "Here's a thinking process:\n\n1.  **Analyze User Input:** The user says \"Count from 1 to 5\".\n2.  **Identify Core Task:** The task is straightforward - output the numbers 1 through 5 in sequence.\n3.  **D",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "tool-calling",
+          "passed": true,
+          "error": null,
+          "duration": 1.638953447341919,
+          "details": {
+            "response_preview": "The user is asking for the weather in Beijing.\nI have a tool `get_weather` that takes a `city` parameter.\nI should call `get_weather` with `city` set to \"Beijing\".\n</think>\n\n",
+            "has_tool_calls": true
+          }
+        },
+        {
+          "name": "anthropic-basic",
+          "passed": true,
+          "error": null,
+          "duration": 4.021555185317993,
+          "details": {
+            "response_preview": "Here's a thinking process:\n\n1.  **Analyze User Input:**\n   - User says: \"Say \"hello\" in one word\"\n   - Key constraint: \"in one word\"\n   - Target: \"hello\"\n\n2.  **Identify Core Task:**\n   - The user wan"
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 12.045500755310059,
+      "details": {
+        "stop_systemd_service": "vllm-fp8",
+        "force_kill_pattern": "vllm serve.*Qwen3.6-27B-FP8",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 137.55490612983704,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/vllm-prod.yaml"
+}

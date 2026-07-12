@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Proxy Chain Analysis</title>
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400&display=swap" rel="stylesheet">
+<style>
+*, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #faf9f5; color: #3d3d3a; font-family: 'Inter', sans-serif; font-size: 16px; line-height: 1.6; }
+.container { max-width: 900px; margin: 0 auto; padding: 64px 32px; }
+h1 { font-family: 'Cormorant Garamond', serif; font-weight: 400; font-size: 48px; color: #141413; letter-spacing: -1px; line-height: 1.1; margin-bottom: 8px; }
+h2 { font-family: 'Cormorant Garamond', serif; font-weight: 400; font-size: 36px; color: #141413; letter-spacing: -0.5px; line-height: 1.15; margin-top: 64px; margin-bottom: 24px; padding-bottom: 12px; border-bottom: 1px solid #e6dfd8; }
+h3 { font-family: 'Cormorant Garamond', serif; font-weight: 400; font-size: 28px; color: #141413; letter-spacing: -0.3px; margin-top: 40px; margin-bottom: 16px; }
+.subtitle { font-family: 'Inter', sans-serif; font-size: 14px; color: #6c6a64; margin-bottom: 48px; }
+.card { background: #efe9de; border-radius: 12px; padding: 32px; margin: 24px 0; }
+.diagram { background: #181715; color: #faf9f5; font-family: 'JetBrains Mono', monospace; font-size: 14px; line-height: 1.6; border-radius: 12px; padding: 24px; margin: 24px 0; overflow-x: auto; white-space: pre; }
+.note { background: #efe9de; border-left: 4px solid #cc785c; border-radius: 0 8px 8px 0; padding: 20px 24px; margin: 24px 0; }
+table { width: 100%; border-collapse: collapse; margin: 24px 0; }
+th { background: #efe9de; font-family: 'Inter', sans-serif; font-weight: 500; font-size: 14px; padding: 12px 16px; text-align: left; }
+td { font-size: 14px; padding: 10px 16px; border-bottom: 1px solid #e6dfd8; }
+tr:nth-child(even) td { background: #f5f0e8; }
+code { font-family: 'JetBrains Mono', monospace; font-size: 14px; }
+.badge { display: inline-block; background: #efe9de; border-radius: 999px; padding: 4px 12px; font-size: 13px; font-weight: 500; margin-right: 4px; }
+.badge-coral { background: #cc785c; color: #fff; }
+.badge-green { background: #5db872; color: #fff; }
+hr { border: none; border-top: 1px solid #e6dfd8; margin: 48px 0; }
+</style>
+</head>
+<body>
+<div class="container">
+<h1>Proxy Chain Analysis</h1>
+<p class="subtitle">生成时间: 2026-07-08 · 当前状态: 生产链路已恢复，Agent 可正常使用</p>
+
+<h2>一、当前生产链路（Qwen3.6-27B-FP8）</h2>
+
+<h3>链路拓扑</h3>
+<div class="diagram">Agent (Claude Code / Cloud Code / Open Code)
+    │
+    │  ANTHROPIC_BASE_URL=http://127.0.0.1:15721
+    │  ANTHROPIC_API_KEY=sk-litellm-proxy
+    │  model=Qwen3.6-27B-FP8
+    ▼
+LiteLLM Proxy (:15721)
+    │
+    │  model_list 路由规则:
+    │  - Qwen3.6-27B-FP8 → openai/Qwen3.6-27B-FP8 @ :9070
+    │  - claude-* → openai/Qwen3.6-27B-FP8 @ :9070 (Anthropic→OpenAI 转换)
+    │  - fast → openai/Qwen3.6-27B-FP8 @ :9070
+    ▼
+vLLM Backend (:9070)
+    │
+    │  Qwen3.6-27B-FP8 (FP8 量化)
+    │  vLLM 0.21.0, TRITON_ATTN
+    │  ~70 GB GPU 内存
+    ▼
+NVIDIA RTX PRO 6000 Blackwell (96 GB)</div>
+
+<h3>Agent 端配置</h3>
+<p><strong>Claude Code</strong> (<code>~/.claude/settings.json</code>):</p>
+<div class="diagram">{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+    "ANTHROPIC_API_KEY": "sk-litellm-proxy"
+  },
+  "model": "Qwen3.6-27B-FP8"
+}</div>
+
+<h3>vLLM 后端配置</h3>
+<p><strong>启动脚本</strong>: <code>~/deploy/vllm-prod/start.sh</code></p>
+<p><strong>服务</strong>: <code>systemd user vllm-fp8.service</code></p>
+<p><strong>关键参数</strong>:</p>
+<table>
+<tr><th>参数</th><th>值</th><th>说明</th></tr>
+<tr><td><code>--served-model-name</code></td><td><code>Qwen3.6-27B-FP8</code></td><td>对外暴露的模型名</td></tr>
+<tr><td><code>--quantization</code></td><td><code>fp8</code></td><td>FP8 量化加载</td></tr>
+<tr><td><code>--gpu-memory-utilization</code></td><td><code>0.70</code></td><td>GPU 内存利用率</td></tr>
+<tr><td><code>--max-model-len</code></td><td><code>262144</code></td><td>最大上下文长度</td></tr>
+<tr><td><code>--attention-backend</code></td><td><code>TRITON_ATTN</code></td><td>纯 Triton 内核</td></tr>
+<tr><td><code>--max-num-seqs</code></td><td><code>8</code></td><td>并发序列数</td></tr>
+<tr><td><code>--max-num-batched-tokens</code></td><td><code>16384</code></td><td>批量 token 数</td></tr>
+</table>
+
+<h3>请求流程</h3>
+<ol style="padding-left: 24px; line-height: 2;">
+<li>Agent 发送 <code>POST /v1/messages</code> (Anthropic 格式) 或 <code>POST /v1/chat/completions</code> (OpenAI 格式)</li>
+<li>LiteLLM 接收请求，通过 <code>model_name</code> 匹配路由规则</li>
+<li>LiteLLM 将 Anthropic 格式请求转换为 OpenAI 格式（如需要）</li>
+<li>LiteLLM 转发到 <code>http://localhost:9070/v1/chat/completions</code></li>
+<li>vLLM 执行推理，返回流式响应</li>
+<li>LiteLLM 将响应流式返回给 Agent</li>
+</ol>
+
+<hr>
+
+<h2>二、测试链路对比（Qwen3.5-9B）</h2>
+
+<h3>链路拓扑</h3>
+<div class="diagram">Agent (E2E 测试脚本)
+    │
+    │  ANTHROPIC_BASE_URL=http://127.0.0.1:15721
+    │  ANTHROPIC_API_KEY=sk-litellm-proxy
+    │  model=Qwen3.5-9B (测试模型名)
+    ▼
+LiteLLM Proxy (:15721)
+    │
+    │  路由规则（测试时动态生成）:
+    │  - Qwen3.6-27B-FP8 → openai/Qwen3.5-9B @ :9070 (别名固定)
+    │  - claude-* → openai/Qwen3.5-9B @ :9070
+    │  - fast → openai/Qwen3.5-9B @ :9070
+    │  - Qwen3.5-9B → openai/Qwen3.5-9B @ :9070 (动态发现)
+    ▼
+vLLM Backend (:9070)
+    │
+    │  Qwen3.5-9B (BF16)
+    │  vLLM 0.21.0, TRITON_ATTN
+    │  ~28 GB GPU 内存
+    ▼
+NVIDIA RTX PRO 6000 Blackwell (96 GB)</div>
+
+<h3>vLLM 启动参数对比</h3>
+<table>
+<tr><th>参数</th><th>生产 (27B-FP8)</th><th>测试 (9B)</th></tr>
+<tr><td>模型路径</td><td><code>/home/xuefeiz2/models/Qwen3.6-27B-FP8</code></td><td><code>/home/xuefeiz2/models/Qwen3.5-9B</code></td></tr>
+<tr><td>Served Model Name</td><td><code>Qwen3.6-27B-FP8</code></td><td><code>Qwen3.5-9B</code></td></tr>
+<tr><td>Quantization</td><td><code>fp8</code></td><td>无 (BF16)</td></tr>
+<tr><td>GPU Memory Util</td><td><code>0.70</code></td><td><code>0.45</code></td></tr>
+<tr><td>Max Model Len</td><td><code>262144</code></td><td><code>131072</code></td></tr>
+<tr><td>Max Batched Tokens</td><td><code>16384</code></td><td><code>8192</code></td></tr>
+<tr><td>预估 GPU 内存</td><td>~70 GB</td><td>~28 GB</td></tr>
+</table>
+
+<h3>测试流程</h3>
+<ol style="padding-left: 24px; line-height: 2;">
+<li><strong>停止生产</strong>: <code>systemctl --user stop vllm-fp8</code></li>
+<li><strong>启动测试模型</strong>: <code>bash ~/deploy/qwen35-9b-prod/start.sh</code></li>
+<li><strong>等待就绪</strong>: 轮询 <code>:9070/v1/models</code> 直到返回 <code>Qwen3.5-9B</code></li>
+<li><strong>重启 LiteLLM</strong>: 调用 <code>start-litellm.sh --force</code> 重新生成配置</li>
+<li><strong>执行测试</strong>: 发送 OpenAI/Anthropic 格式请求，验证路由</li>
+<li><strong>恢复生产</strong>: <code>systemctl --user start vllm-fp8</code></li>
+</ol>
+
+<h3>测试结果（最新一轮）</h3>
+<table>
+<tr><th>测试用例</th><th>结果</th><th>说明</th></tr>
+<tr><td>openai-chat-Qwen3.6-27B-FP8</td><td><span class="badge badge-green">PASS</span></td><td>别名路由到 Qwen3.5-9B</td></tr>
+<tr><td>openai-chat-fast</td><td><span class="badge badge-green">PASS</span></td><td>别名路由到 Qwen3.5-9B</td></tr>
+<tr><td>openai-chat-claude-opus-4-8</td><td><span class="badge badge-green">PASS</span></td><td>Claude 别名路由</td></tr>
+<tr><td>anthropic-claude-opus-4-8</td><td><span class="badge badge-green">PASS</span></td><td>Anthropic 格式转换</td></tr>
+<tr><td>openai-chat-Qwen3.5-9B</td><td><span class="badge badge-green">PASS</span></td><td>直接模型名路由</td></tr>
+</table>
+
+<div class="note">
+<strong>测试状态</strong>: 最新一轮 (2026-07-08 22:33) 全部 6/6 通过。之前的 5/6 失败是因为 LiteLLM 路由配置未正确包含目标模型名（已修复）。
+</div>
+
+<hr>
+
+<h2>三、LiteLLM 实现详解</h2>
+
+<p>LiteLLM 原始设计是一个通用的 LLM 代理，支持多种后端（OpenAI、Anthropic、本地模型等）。我们的实现在此基础上做了以下定制：</p>
+
+<h3>1. 动态模型发现</h3>
+<p><strong>原始方案</strong>: 在 <code>litellm-proxy-config.yaml</code> 中硬编码模型名和后端地址。</p>
+<p><strong>问题</strong>: 每次切换后端模型需要手动修改配置，容易出错。</p>
+<p><strong>自定义实现</strong>: <code>generate-litellm-config.py</code> — 从后端 <code>/v1/models</code> 动态获取模型名，生成配置。</p>
+
+<div class="diagram">流程:
+1. 检测后端端口（支持 auto-scan 9070-9090）
+2. 查询 /v1/models 获取后端模型列表
+3. 使用模板生成 model_list 条目
+4. 输出到 litellm-proxy-config.yaml
+
+关键代码:
+
+def get_backend_info(port: int = 0):
+    """检测后端端口并发现模型名"""
+    if port == 0:
+        active = scan_active_ports()  # 扫描 9070-9090
+        port = active.port
+    # 查询 /v1/models
+    data = http_get_json(f"http://localhost:{port}/v1/models")
+    model_names = [m["id"] for m in data.get("data", [])]
+    return port, model_names
+
+def generate_config(template_path, output_path, backend_port, model_names):
+    """读取模板，替换占位符，生成配置"""
+    content = open(template_path).read()
+    content = content.replace("{{BACKEND_PORT}}", str(backend_port))
+    content = content.replace("__DYNAMIC_MODEL__", model_names[0])
+    # 生成动态条目...
+    with open(output_path, "w") as f:
+        f.write(content)</div>
+
+<h3>2. 模板设计</h3>
+<p><strong>模板文件</strong>: <code>litellm-proxy-config.template.yaml</code></p>
+<p>使用占位符：<code>{{BACKEND_PORT}}</code> 和 <code>__DYNAMIC_MODEL__</code>，由脚本运行时替换。</p>
+
+<div class="diagram">model_list:
+  # 固定别名
+  - model_name: 'Qwen3.6-27B-FP8'
+    litellm_params:
+      model: openai/__DYNAMIC_MODEL__    # 占位符
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # Claude 别名
+  - model_name: claude-*
+    litellm_params:
+      model: openai/__DYNAMIC_MODEL__    # 占位符
+      ...
+
+__DYNAMIC_MODEL_ENTRIES__   # 动态生成的模型条目</div>
+
+<h3>3. 别名系统</h3>
+<table>
+<tr><th>别名</th><th>行为</th><th>用途</th></tr>
+<tr><td><code>Qwen3.6-27B-FP8</code></td><td>固定指向当前后端模型</td><td>Agent 端 settings.json 配了这个模型名</td></tr>
+<tr><td><code>claude-*</code></td><td>通配符，匹配所有 claude- 开头的请求</td><td>Anthropic 格式转换</td></tr>
+<tr><td><code>fast</code></td><td>指向当前后端模型</td><td>快速测试</td></tr>
+<tr><td>动态模型名</td><td>从 <code>/v1/models</code> 发现的模型名直接暴露</td><td>模型名直连</td></tr>
+</table>
+
+<h3>4. 启动脚本</h3>
+<p><strong>脚本</strong>: <code>start-litellm.sh</code></p>
+<div class="diagram">启动流程:
+1. 检测后端模型（调用 generate-litellm-config.py）
+2. 生成配置（替换模板占位符）
+3. 杀掉旧进程（如 --force 模式）
+4. 启动 LiteLLM 进程
+5. 健康检查（轮询 /health 和 /v1/models）
+6. 启动失败时回滚</div>
+
+<h3>5. 认证</h3>
+<table>
+<tr><th>密钥</th><th>用途</th></tr>
+<tr><td><code>sk-litellm-proxy</code></td><td>主密钥，所有 Agent 使用</td></tr>
+<tr><td><code>sk-vllm-local</code></td><td>vLLM 后端密钥（LiteLLM 内部使用）</td></tr>
+<tr><td><code>sk-agent-01</code></td><td>预留</td></tr>
+<tr><td><code>sk-agent-02</code></td><td>预留</td></tr>
+</table>
+
+<h3>6. 格式转换</h3>
+<div class="diagram">Agent → Anthropic 格式请求 → LiteLLM
+  LiteLLM:
+    1. 接收 Anthropic 格式 (claude-*)
+    2. 转换为 OpenAI 格式
+    3. 转发给 vLLM (:9070)
+    4. 接收 OpenAI 格式响应
+    5. 转换回 Anthropic 格式
+    6. 流式返回给 Agent</div>
+
+<hr>
+
+<h2>四、问题记录</h2>
+
+<div class="card" style="border-left: 4px solid #c64545;">
+<h3 style="margin-top: 0;">问题 1: 生产恢复超时</h3>
+<p><strong>现象</strong>: 测试结束后恢复生产模型（vllm-fp8）超时（180s 不够）。</p>
+<p><strong>根因</strong>: Qwen3.6-27B-FP8 模型加载需要 ~3 分钟，脚本等待时间不足。</p>
+<p><strong>影响</strong>: 生产模型未能自动恢复，Agent 无法工作。</p>
+<p><strong>修复方案</strong>: 增加等待时间到 300s，或改为轮询 <code>/v1/models</code> 直到生产模型就绪。</p>
+</div>
+
+<div class="card" style="border-left: 4px solid #d4a017;">
+<h3 style="margin-top: 0;">问题 2: 配置残留</h3>
+<p><strong>现象</strong>: 测试结束后 LiteLLM 配置仍指向测试模型（Qwen3.5-9B）。</p>
+<p><strong>根因</strong>: 生产恢复后未重新生成 LiteLLM 配置。</p>
+<p><strong>影响</strong>: Agent 请求 <code>Qwen3.6-27B-FP8</code> → LiteLLM 路由到 <code>openai/Qwen3.5-9B</code> → 404。</p>
+<p><strong>修复方案</strong>: 生产恢复后重新运行 <code>generate-litellm-config.py</code> 并重启 LiteLLM。</p>
+</div>
+
+<div class="card" style="border-left: 4px solid #cc785c;">
+<h3 style="margin-top: 0;">问题 3: systemd 冲突</h3>
+<p><strong>现象</strong>: <code>proxy-tool switch litellm</code> 使用 systemd (<code>cc-switch-proxy.service</code>)，但 <code>start-litellm.sh</code> 直接启动进程，导致端口冲突。</p>
+<p><strong>根因</strong>: 两个启动方式同时存在，端口 15721 被占用。</p>
+<p><strong>修复方案</strong>: 禁用 <code>cc-switch-proxy.service</code>，统一使用 <code>start-litellm.sh</code> 直接启动。</p>
+</div>
+
+<h2>五、关键文件索引</h2>
+<table>
+<tr><th>文件</th><th>作用</th></tr>
+<tr><td><code>~/.claude/settings.json</code></td><td>Agent 端配置（URL、API Key、模型名）</td></tr>
+<tr><td><code>~/deploy/proxy-switch/litellm-proxy-config.yaml</code></td><td>LiteLLM 配置（动态生成）</td></tr>
+<tr><td><code>~/deploy/proxy-switch/litellm-proxy-config.template.yaml</code></td><td>LiteLLM 配置模板</td></tr>
+<tr><td><code>~/deploy/proxy-switch/core/generate-litellm-config.py</code></td><td>动态配置生成脚本</td></tr>
+<tr><td><code>~/deploy/proxy-switch/start-litellm.sh</code></td><td>LiteLLM 启动脚本</td></tr>
+<tr><td><code>~/deploy/vllm-prod/start.sh</code></td><td>生产模型启动脚本</td></tr>
+<tr><td><code>~/deploy/qwen35-9b-prod/start.sh</code></td><td>测试模型启动脚本</td></tr>
+<tr><td><code>~/deploy/vllm-next/model_litellm_e2e_test.py</code></td><td>E2E 测试脚本</td></tr>
+<tr><td><code>~/deploy/vllm-next/e2e-reports/</code></td><td>E2E 测试报告目录</td></tr>
+</table>
+
+<div style="margin-top: 64px; padding-top: 24px; border-top: 1px solid #e6dfd8; color: #6c6a64; font-size: 14px;">
+<p>报告生成时间: 2026-07-08 · 由 model_litellm_e2e_test.py 和手动分析生成</p>
+</div>
+
+</div>
+</body>
+</html>

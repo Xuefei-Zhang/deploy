@@ -105,6 +105,16 @@ class OffloadConfig:
 
 
 @dataclass
+class FailSafeConfig:
+    """Fail-safe 配置: 测试前停生产，测试后恢复"""
+    enabled: bool = False
+    stop_systemd_service: Optional[str] = None
+    stop_force_kill_pattern: Optional[str] = None
+    restore_systemd_service: Optional[str] = None
+    restore_wait_seconds: int = 300
+
+
+@dataclass
 class ProfileConfig:
     """完整的模型 profile 配置"""
     name: str
@@ -113,6 +123,7 @@ class ProfileConfig:
     deploy: DeployConfig
     tests: dict
     offload: OffloadConfig
+    fail_safe: FailSafeConfig = field(default_factory=FailSafeConfig)
 
 
 @dataclass
@@ -251,6 +262,16 @@ def load_profile_config(profile_name: str) -> ProfileConfig:
         force_kill_pattern=off.get("force_kill_pattern"),
     )
 
+    # 解析 fail_safe 配置
+    fs = raw.get("fail_safe", {})
+    fail_safe = FailSafeConfig(
+        enabled=fs.get("enabled", False),
+        stop_systemd_service=fs.get("stop_systemd_service"),
+        stop_force_kill_pattern=fs.get("stop_force_kill_pattern"),
+        restore_systemd_service=fs.get("restore_systemd_service"),
+        restore_wait_seconds=fs.get("restore_wait_seconds", 300),
+    )
+
     return ProfileConfig(
         name=raw.get("name", profile_name),
         description=raw.get("description", ""),
@@ -258,6 +279,7 @@ def load_profile_config(profile_name: str) -> ProfileConfig:
         deploy=deploy,
         tests=tests,
         offload=offload,
+        fail_safe=fail_safe,
     )
 
 
@@ -300,10 +322,10 @@ def discover_local_configs() -> dict[str, Path]:
 #  Step 1: 硬件资源校验
 # ═══════════════════════════════════════════════════════════════
 
-def _run_cmd(cmd: list[str], timeout: int = 10) -> subprocess.CompletedProcess:
+def _run_cmd(cmd: list[str], timeout: int = 10, env: Optional[dict] = None) -> subprocess.CompletedProcess:
     """运行命令并返回结果"""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
     except FileNotFoundError:
         return subprocess.CompletedProcess(cmd, -1, "", f"Command not found: {cmd[0]}")
     except subprocess.TimeoutExpired:
@@ -373,13 +395,15 @@ def check_port(port: int) -> tuple[bool, Optional[str]]:
     return True, None
 
 
-def check_dependency(dep: dict) -> tuple[bool, Optional[str]]:
+def check_dependency(dep: dict, env: Optional[dict] = None) -> tuple[bool, Optional[str]]:
     """检查单个依赖是否可用。
 
     支持三种模式:
     1. command 是 PATH 中的命令 (shutil.which)
     2. command 是文件路径 (os.path.isfile)
     3. check 命令直接验证 (跳过 command 检查)
+
+    如果提供了 env (来自 venv)，check 命令会使用该环境运行。
     """
     command = dep.get("command", "")
     hint = dep.get("hint", "")
@@ -387,7 +411,7 @@ def check_dependency(dep: dict) -> tuple[bool, Optional[str]]:
 
     # 模式 3: 如果有 check 命令，用它做主要验证
     if check_cmd:
-        result = _run_cmd(check_cmd.split(), timeout=10)
+        result = _run_cmd(check_cmd.split(), timeout=10, env=env)
         if result.returncode != 0:
             err = result.stderr[:100] if result.stderr else "exit code != 0"
             msg = f"Dependency check failed for '{command}': {err}"
@@ -399,7 +423,7 @@ def check_dependency(dep: dict) -> tuple[bool, Optional[str]]:
     if not command:
         return True, None
 
-    # 模式 1: PATH 查找
+    # 模式 1: PATH 查找 (如果有 env, 也检查 env 中的 PATH)
     if shutil.which(command):
         return True, None
 
@@ -437,11 +461,11 @@ def run_step1_hardware(config: ProfileConfig) -> StepResult:
         if not port_free:
             errors.append(port_err)
     details["ports"] = ports_status
-
-    # 1.3 检查依赖
+    # 1.3 检查依赖 (使用 venv 环境)
+    deps_env = _source_venv(config.deploy.venv) if config.deploy.venv else None
     deps_status = {}
     for dep in config.hardware.dependencies:
-        dep_ok, dep_err = check_dependency(dep)
+        dep_ok, dep_err = check_dependency(dep, env=deps_env)
         deps_status[dep.get("command", "?")] = {"ok": dep_ok}
         if not dep_ok:
             errors.append(dep_err)
@@ -636,13 +660,14 @@ def wait_for_model(port: int, timeout: int, label: str = "model") -> tuple[bool,
     return False, f"{label} timeout after {timeout}s on :{port}"
 
 
-def wait_for_proxy(port: int, timeout: int = 30) -> tuple[bool, str]:
+def wait_for_proxy(port: int, timeout: int = 30, api_key: str = "sk-litellm-proxy") -> tuple[bool, str]:
     """等待 proxy 层就绪。"""
     import urllib.request
     start_ts = time.time()
     while (time.time() - start_ts) < timeout:
         try:
             req = urllib.request.Request(f"http://localhost:{port}/v1/models", method="GET")
+            req.add_header("Authorization", f"Bearer {api_key}")
             with urllib.request.urlopen(req, timeout=3) as resp:
                 if resp.status == 200:
                     elapsed = int(time.time() - start_ts)
@@ -794,9 +819,10 @@ def run_anthropic_test(tc: TestCase, api_base: str, api_key: str) -> TestResult:
                 json=payload,
                 headers={
                     "Content-Type": "application/json",
-                    "x-api-key": api_key,
+                    "Authorization": f"Bearer {api_key}",
                 }
             )
+            data = resp.json()
             data = resp.json()
             content = None
             for block in data.get("content", []):
@@ -832,8 +858,12 @@ def run_anthropic_test(tc: TestCase, api_base: str, api_key: str) -> TestResult:
         )
 
 
-def run_step2_e2e(config: ProfileConfig) -> StepResult:
-    """Step 2: 模型启动 → E2E 测试"""
+def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
+    """Step 2: E2E 测试
+
+    If no_deploy=True, skip model startup and test already-running services
+    on the configured ports (live deployment test).
+    """
     start = time.time()
     sub_results = []
     errors = []
@@ -841,47 +871,75 @@ def run_step2_e2e(config: ProfileConfig) -> StepResult:
     proxy_process = None
 
     try:
-        # 2.1 检查端口是否可用 (再次确认)
-        for port in config.hardware.required_ports:
-            port_free, port_err = check_port(port)
-            if not port_free:
-                errors.append(f"Port {port} occupied before start: {port_err}")
-        if errors:
-            return StepResult(step=2, name="e2e_test", passed=False,
-                              error="; ".join(errors), duration=time.time() - start)
+        if no_deploy:
+            # ── Live deployment test mode ──
+            # Just verify services are up on the configured ports, then run tests
 
-        # 2.2 启动模型
-        model_process, err = start_model(config.deploy)
-        if err:
-            return StepResult(step=2, name="e2e_test", passed=False,
-                              error=f"Failed to start model: {err}", duration=time.time() - start)
-
-        # 2.3 等待模型就绪
-        ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds)
-        if not ready:
-            cleanup_process(model_process)
-            return StepResult(step=2, name="e2e_test", passed=False,
-                              error=msg, duration=time.time() - start)
-        sub_results.append(TestResult(name="model-startup", passed=True, details={"message": msg}))
-
-        # 2.4 启动 proxy (如果需要)
-        proxy_process, err = start_proxy(config.deploy)
-        if err:
-            cleanup_process(model_process)
-            return StepResult(step=2, name="e2e_test", passed=False,
-                              error=f"Failed to start proxy: {err}", duration=time.time() - start)
-
-        if proxy_process:
-            proxy_ready, proxy_msg = wait_for_proxy(config.deploy.proxy["port"])
-            sub_results.append(TestResult(name="proxy-startup", passed=proxy_ready,
-                                          details={"message": proxy_msg}))
-            if not proxy_ready:
-                cleanup_process(model_process)
-                cleanup_process(proxy_process)
+            # 2.1 Verify model is already running
+            model_port = config.deploy.port
+            model_ready, model_msg = wait_for_model(model_port, 30, label="model")
+            if not model_ready:
                 return StepResult(step=2, name="e2e_test", passed=False,
-                                  error=proxy_msg, duration=time.time() - start)
+                                  error=f"Model not responding on port {model_port}: {model_msg}",
+                                  duration=time.time() - start)
+            sub_results.append(TestResult(name="model-already-running", passed=True,
+                                          details={"message": model_msg}))
 
-        # 2.5 运行 OpenAI API 测试
+            # 2.2 Verify proxy is already running (if configured)
+            proxy_cfg = config.deploy.proxy or {}
+            if proxy_cfg.get("enabled", False):
+                proxy_port = proxy_cfg.get("port", 15721)
+                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
+                if not proxy_ready:
+                    return StepResult(step=2, name="e2e_test", passed=False,
+                                      error=f"Proxy not responding on port {proxy_port}: {proxy_msg}",
+                                      duration=time.time() - start)
+                sub_results.append(TestResult(name="proxy-already-running", passed=True,
+                                              details={"message": proxy_msg}))
+        else:
+            # ── Deploy mode: start fresh ──
+
+            # 2.1 Check port availability
+            for port in config.hardware.required_ports:
+                port_free, port_err = check_port(port)
+                if not port_free:
+                    errors.append(f"Port {port} occupied before start: {port_err}")
+            if errors:
+                return StepResult(step=2, name="e2e_test", passed=False,
+                                  error="; ".join(errors), duration=time.time() - start)
+
+            # 2.2 Start model
+            model_process, err = start_model(config.deploy)
+            if err:
+                return StepResult(step=2, name="e2e_test", passed=False,
+                                  error=f"Failed to start model: {err}", duration=time.time() - start)
+
+            # 2.3 Wait for model ready
+            ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds)
+            if not ready:
+                cleanup_process(model_process)
+                return StepResult(step=2, name="e2e_test", passed=False,
+                                  error=msg, duration=time.time() - start)
+            sub_results.append(TestResult(name="model-startup", passed=True, details={"message": msg}))
+
+            # 2.4 Start proxy (if configured)
+            proxy_process, err = start_proxy(config.deploy)
+            if err:
+                cleanup_process(model_process)
+                return StepResult(step=2, name="e2e_test", passed=False,
+                                  error=f"Failed to start proxy: {err}", duration=time.time() - start)
+
+            if proxy_process:
+                proxy_ready, proxy_msg = wait_for_proxy(config.deploy.proxy["port"])
+                sub_results.append(TestResult(name="proxy-startup", passed=proxy_ready,
+                                              details={"message": proxy_msg}))
+                if not proxy_ready:
+                    cleanup_process(model_process)
+                    cleanup_process(proxy_process)
+                    return StepResult(step=2, name="e2e_test", passed=False,
+                                      error=proxy_msg, duration=time.time() - start)
+
+        # ── 2.5 Run OpenAI API tests (shared) ──
         api_base = f"http://localhost:{config.deploy.port}/v1"
         api_key = "sk-vllm-local"
         model_name = config.deploy.served_model_name or os.path.basename(config.deploy.model_path)
@@ -892,14 +950,31 @@ def run_step2_e2e(config: ProfileConfig) -> StepResult:
             if not result.passed:
                 errors.append(f"[openai/{tc.name}] {result.error}")
 
-        # 2.6 运行 Anthropic API 测试 (通过 proxy)
+        # ── 2.5b Also test via proxy (OpenAI API) ──
         proxy_cfg = config.deploy.proxy or {}
+        if proxy_cfg.get("enabled", False):
+            proxy_port = proxy_cfg.get("port", 15721)
+            proxy_ready, _ = wait_for_proxy(proxy_port, timeout=10)
+            if proxy_ready:
+                proxy_api_base = f"http://localhost:{proxy_port}/v1"
+                proxy_api_key = "sk-litellm-proxy"
+                for tc in config.tests.get("openai_chat", []):
+                    tc_name = f"proxy-{tc.name}"
+                    result = run_single_test(tc, proxy_api_base, proxy_api_key, model_name)
+                    result.name = tc_name
+                    sub_results.append(result)
+                    if not result.passed:
+                        errors.append(f"[proxy/{tc.name}] {result.error}")
+            else:
+                errors.append("Proxy not ready, skipping proxy API tests")
+
+        # ── 2.6 Run Anthropic API tests (via proxy) ──
         if proxy_cfg.get("enabled", False) and config.tests.get("anthropic_messages"):
             proxy_port = proxy_cfg.get("port", 15721)
             proxy_ready, _ = wait_for_proxy(proxy_port, timeout=10)
             if proxy_ready:
                 anthro_base = f"http://localhost:{proxy_port}"
-                anthro_api_key = "sk-vllm-local"  # cc-switch proxy 校验的 key
+                anthro_api_key = "sk-litellm-proxy"
                 for tc in config.tests.get("anthropic_messages", []):
                     result = run_anthropic_test(tc, anthro_base, anthro_api_key)
                     sub_results.append(result)
@@ -925,11 +1000,7 @@ def run_step2_e2e(config: ProfileConfig) -> StepResult:
             error=str(e), duration=duration, sub_results=sub_results,
         )
     finally:
-        # 清理进程: 如果 Step 3 不会执行 (--steps 1-2 或 --skip-offload)，
-        # 则在这里确保进程被终止，避免泄漏
-        # 注意: run_e2e 通过需要知道 Step 3 是否执行来确定是否清理
-        # 通过检查 should_offload 判断 (在 run_e2e 中设置)
-        if hasattr(run_step2_e2e, '_should_cleanup') and run_step2_e2e._should_cleanup:
+        if not no_deploy and hasattr(run_step2_e2e, '_should_cleanup') and run_step2_e2e._should_cleanup:
             cleanup_process(model_process)
             cleanup_process(proxy_process)
 
@@ -977,6 +1048,71 @@ def wait_port_freed(port: int, timeout: int = 30) -> bool:
             return True
         time.sleep(2)
     return False
+
+
+def stop_production(config: ProfileConfig) -> Optional[str]:
+    """停止生产模型服务, 为测试让出资源。返回 error 或 None。"""
+    fs = config.fail_safe
+    if not fs.enabled:
+        return None
+
+    print(f"[FAIL-SAFE] 停止生产服务: {fs.stop_systemd_service}")
+
+    # 1. 尝试 systemd stop
+    if fs.stop_systemd_service:
+        _run_cmd(["systemctl", "--user", "stop", fs.stop_systemd_service], timeout=30)
+        time.sleep(2)
+
+    # 2. Force kill (如果有)
+    if fs.stop_force_kill_pattern:
+        killed = force_kill_processes(fs.stop_force_kill_pattern)
+        if killed > 0:
+            time.sleep(2)
+
+    # 3. 等待端口释放 (使用 deploy 中的端口)
+    port = config.deploy.port
+    freed = wait_port_freed(port, timeout=60)
+    if not freed:
+        return f"Production port {port} not freed after stop"
+
+    print(f"[FAIL-SAFE] 生产服务已停止, 端口 {port} 可用")
+    return None
+
+
+def restore_production(config: ProfileConfig) -> Optional[str]:
+    """恢复生产模型服务。返回 error 或 None。"""
+    fs = config.fail_safe
+    if not fs.enabled:
+        return None
+
+    if not fs.restore_systemd_service:
+        print("[FAIL-SAFE] 无恢复服务配置, 跳过")
+        return None
+
+    print(f"[FAIL-SAFE] 恢复生产服务: {fs.restore_systemd_service}")
+
+    # 1. 确保测试模型已被停止
+    force_kill_processes(f"vllm serve.*{config.deploy.model_path}")
+    time.sleep(1)
+
+    # 2. 等待端口释放
+    port = config.deploy.port
+    freed = wait_port_freed(port, timeout=30)
+    if not freed:
+        return f"Port {port} not freed before restore"
+
+    # 3. 启动生产服务
+    result = _run_cmd(["systemctl", "--user", "start", fs.restore_systemd_service], timeout=10)
+    if result.returncode != 0:
+        return f"Failed to start {fs.restore_systemd_service}: {result.stderr[:200]}"
+
+    # 4. 等待生产服务就绪
+    ready, msg = wait_for_model(port, timeout=fs.restore_wait_seconds, label="production")
+    if not ready:
+        return msg
+
+    print(f"[FAIL-SAFE] 生产服务已恢复: {msg}")
+    return None
 
 
 def run_step3_offload(config: ProfileConfig, step2_result: Optional[StepResult] = None) -> StepResult:
@@ -1130,18 +1266,61 @@ def parse_steps(steps_str: str) -> set[int]:
 
 def run_e2e(profile_name: str, steps: set[int] = {1, 2, 3},
             skip_hardware: bool = False,
-            skip_offload: bool = False) -> E2EResult:
-    """运行完整的 E2E 测试流程。"""
+            skip_offload: bool = False,
+            no_deploy: bool = False) -> E2EResult:
+    """运行完整的 E2E 测试流程。
+
+    如果配置了 fail_safe, 会先停止生产服务, 测试完成后恢复。
+    """
     total_start = time.time()
 
     # 加载配置
     config = load_profile_config(profile_name)
+    # ─── Fail-safe: 停止生产服务 (仅在非 live test 模式下执行) ───
+    production_stopped = False
+    if config.fail_safe.enabled and not no_deploy:
+        err = stop_production(config)
+        if err:
+            print(f"[FAIL-SAFE] ERROR: 无法停止生产服务: {err}")
+            total_duration = time.time() - total_start
+            return E2EResult(
+                profile=profile_name,
+                timestamp=datetime.now().isoformat(),
+                overall_passed=False,
+                steps=[StepResult(step=0, name="fail_safe_stop", passed=False,
+                                  error=err, duration=total_duration)],
+                total_duration=total_duration,
+                config_path=str(CONFIG_DIR / f"{profile_name}.yaml"),
+            )
+        production_stopped = True
+    try:
+        return _run_e2e_inner(profile_name, config, steps, skip_hardware, skip_offload, no_deploy, total_start)
+    finally:
+        # ─── Fail-safe: 恢复生产服务 ───
+        if production_stopped:
+            print()
+            print(f"{'='*60}")
+            print("  Fail-safe: 恢复生产服务")
+            print(f"{'='*60}")
+            err = restore_production(config)
+            if err:
+                print(f"  [FAIL-SAFE] ERROR: 恢复生产失败: {err}")
+                print(f"  请手动恢复: systemctl --user start {config.fail_safe.restore_systemd_service}")
+            else:
+                print("  [FAIL-SAFE] 生产服务已恢复")
+            print()
 
+
+def _run_e2e_inner(profile_name: str, config: ProfileConfig,
+                   steps: set[int], skip_hardware: bool, skip_offload: bool,
+                   no_deploy: bool,
+                   total_start: float) -> E2EResult:
+    """E2E 测试核心流程 (不带 fail-safe wrapper)。"""
     # 确定运行哪些步骤
     active_steps = steps
     if skip_hardware:
         active_steps.discard(1)
-    if skip_offload:
+    if skip_offload or no_deploy:
         active_steps.discard(3)
 
     # 通知 run_step2_e2e: 如果 Step 3 不会运行，则需要在 finally 中清理进程
@@ -1190,7 +1369,7 @@ def run_e2e(profile_name: str, steps: set[int] = {1, 2, 3},
         print(f"{'='*60}")
         print(f"  Step 2/3: E2E 测试")
         print(f"{'='*60}")
-        step2_result = run_step2_e2e(config)
+        step2_result = run_step2_e2e(config, no_deploy=no_deploy)
         step_results.append(step2_result)
         print(f"  Result: {'✅ PASS' if step2_result.passed else '❌ FAIL'} ({step2_result.duration:.1f}s)")
         if step2_result.error:
@@ -1321,6 +1500,8 @@ Examples:
     parser.add_argument("--skip-offload", action="store_true", help="Skip offload (Step 3)")
     parser.add_argument("--json", help="Path to write JSON report")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
+    parser.add_argument("--no-deploy", action="store_true",
+                        help="Skip model startup — test already running services on the configured ports (live deployment test)")
 
     args = parser.parse_args()
 
@@ -1356,7 +1537,7 @@ Examples:
             print(f"Report written to {args.json}")
         sys.exit(0 if all(r.overall_passed for r in results) else 1)
     else:
-        result = run_e2e(args.profile, steps, args.skip_hardware, args.skip_offload)
+        result = run_e2e(args.profile, steps, args.skip_hardware, args.skip_offload, args.no_deploy)
         print(format_report(result, verbose=args.verbose))
 
         if args.json:

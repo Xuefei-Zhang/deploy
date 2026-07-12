@@ -27,13 +27,10 @@ from pathlib import Path
 
 # ─── 常量 ──────────────────────────────────────────────────────
 DEPLOY_DIR = Path.home() / "deploy"
-LLM_PORT = 9070
+LLM_PORT = 9070  # default backend port; profiles can override with "port"
 LITELLM_PORT = 15721
 API_KEY = "sk-litellm-proxy"
-LITELLM_MODELS = ["claude-opus-4-8", "Qwen3.6-27B-FP8", "fast"]
 REPORT_DIR = DEPLOY_DIR / "vllm-next" / "e2e-reports"
-
-# ─── 模型 Profile 定义 ─────────────────────────────────────────
 PROFILES = [
     {
         "name": "vllm-prod",
@@ -41,6 +38,7 @@ PROFILES = [
         "engine": "vllm",
         "start_script": "vllm-prod/start.sh",
         "systemd_service": "vllm-fp8",
+        "port": 9070,
         "served_model": "Qwen3.6-27B-FP8",
         "test_model": "Qwen3.6-27B-FP8",
         "gpu_gb": 27,
@@ -52,6 +50,7 @@ PROFILES = [
         "engine": "llama-server",
         "start_script": "qwen35b-prod/start.sh",
         "systemd_service": None,
+        "port": 9070,
         "served_model": "Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
         "test_model": "claude-opus-4-8",
         "gpu_gb": 28,
@@ -154,29 +153,28 @@ def kill_process_on_port(port: int):
     run_cmd(["fuser", "-k", f"{port}/tcp"], timeout=10)
     time.sleep(2)
 
-def restart_litellm() -> bool:
-    """Regenerate LiteLLM config and restart via proxy-tool."""
-    log("  Regenerating LiteLLM config...")
-    gen_result = run_cmd([
-        "python3",
-        str(DEPLOY_DIR / "proxy-switch" / "core" / "generate-litellm-config.py"),
-        "--port", str(LLM_PORT),
-    ], timeout=30)
-    if gen_result.returncode != 0:
-        log(f"  ✗ Config generation failed: {gen_result.stderr[:200]}")
-        return False
-    log(f"  Config generated: {gen_result.stdout.strip()[-80:]}")
+def restart_litellm(backend_port: int = 0) -> bool:
+    """Restart LiteLLM: kill old, regenerate config, start fresh.
 
-    log("  Restarting LiteLLM via proxy-tool...")
-    # proxy-tool uses systemd; wait for port
-    switch_result = run_cmd([
-        str(DEPLOY_DIR / "proxy-switch" / "proxy-tool" / "proxy-tool"),
-        "switch", "litellm",
-    ], timeout=60)
-    if wait_for_port(LITELLM_PORT, timeout=60, desc="LiteLLM"):
+    Uses start-litellm.sh --force which handles:
+    - Kill existing processes on port 15721
+    - Stop systemd service to avoid conflict
+    - Regenerate config from /v1/models (auto-detect)
+    - Start LiteLLM directly
+    """
+    log("  Stopping old LiteLLM...")
+    kill_process_on_port(LITELLM_PORT)
+    time.sleep(2)
+
+    log("  Restarting LiteLLM (start-litellm.sh --force)...")
+    r = run_cmd(
+        ["bash", str(DEPLOY_DIR / "proxy-switch" / "start-litellm.sh"), "--force"],
+        timeout=120,
+    )
+    if r.returncode == 0 and wait_for_port(LITELLM_PORT, timeout=30, desc="LiteLLM"):
         log("  ✅ LiteLLM restarted")
         return True
-    log(f"  ✗ LiteLLM restart failed: {switch_result.stderr[:200]}")
+    log(f"  ✗ LiteLLM restart failed (exit={r.returncode})")
     return False
 
 
@@ -290,13 +288,14 @@ def test_anthropic_messages(model_name: str) -> dict:
 # ─── 模型启动 ──────────────────────────────────────────────────
 
 def start_model(profile: dict, skip_start: bool = False) -> bool:
-    """Kill current model on port 9070, start the target model."""
+    """Kill current model on the profile's port, start the target model."""
     if skip_start:
         log("  Skipping model start (--skip-start)")
         return True
 
-    log(f"  Killing current process on port {LLM_PORT}...")
-    kill_process_on_port(LLM_PORT)
+    backend_port = profile.get("port", LLM_PORT)
+    log(f"  Killing current process on port {backend_port}...")
+    kill_process_on_port(backend_port)
     time.sleep(3)
 
     # Check model path exists
@@ -343,7 +342,7 @@ def generate_report(profile: dict, results: dict) -> str:
     lines.append(f"**描述**: {desc}")
     lines.append(f"**引擎**: {profile['engine']}")
     lines.append(f"**Served Model Name**: {served}")
-    lines.append(f"**链路**: Agent → LiteLLM (:{LITELLM_PORT}) → Backend (:{LLM_PORT})")
+    lines.append(f"**链路**: Agent → LiteLLM (:{LITELLM_PORT}) → Backend (:{profile.get('port', LLM_PORT)})")
     lines.append(f"")
     lines.append(f"---")
     lines.append(f"")
@@ -427,8 +426,42 @@ def generate_report(profile: dict, results: dict) -> str:
 
 # ─── 主流程 ────────────────────────────────────────────────────
 
+def stop_production_model() -> bool:
+    """停止生产模型服务，为测试让出资源。"""
+    log("  [FAIL-SAFE] 停止生产服务 vllm-fp8...")
+    run_cmd(["systemctl", "--user", "stop", "vllm-fp8"], timeout=30)
+    time.sleep(2)
+    # 等待端口释放
+    for _ in range(30):
+        r = run_cmd(["fuser", "9070/tcp"], timeout=5)
+        if r.returncode != 0:
+            break
+        time.sleep(1)
+    log("  [FAIL-SAFE] 生产服务已停止")
+    return True
+
+
+def restore_production_model() -> bool:
+    """恢复生产模型服务。"""
+    log("  [FAIL-SAFE] 恢复生产服务 vllm-fp8...")
+    # 确保测试模型已停止
+    run_cmd(["fuser", "-k", "9070/tcp"], timeout=10)
+    time.sleep(2)
+    # 启动生产服务
+    r = run_cmd(["systemctl", "--user", "start", "vllm-fp8"], timeout=10)
+    if r.returncode != 0:
+        log(f"  [FAIL-SAFE] ✗ 启动生产服务失败: {r.stderr[:100]}")
+        return False
+    # 等待就绪
+    if wait_for_port(9070, timeout=180, desc="production"):
+        log("  [FAIL-SAFE] ✓ 生产服务已恢复")
+        return True
+    log("  [FAIL-SAFE] ✗ 生产服务恢复超时")
+    return False
+
+
 def run_single_test(profile: dict, skip_start: bool = False) -> dict:
-    """Run full test for a single model profile."""
+    """Run full test for a single model profile with fail-safe wrapper."""
     name = profile["name"]
     log(f"\n{'='*60}")
     log(f"  测试: {name} — {profile['desc']}")
@@ -438,77 +471,89 @@ def run_single_test(profile: dict, skip_start: bool = False) -> dict:
     total = 0
     ok = 0
 
-    # Step 1: Start model
-    log("")
-    log("Step 1/5: 启动模型")
-    if not start_model(profile, skip_start):
-        results["startup"] = "FAILED"
-        results["ok_count"] = 0
-        results["total_count"] = 0
-        return results
+    # Check if this profile needs fail-safe (not the production model itself)
+    is_prod = profile.get("systemd_service") == "vllm-fp8"
+    should_restore = not is_prod and not skip_start
 
-    # Step 2: Wait for model
-    log("")
-    log("Step 2/5: 等待模型就绪")
-    if not skip_start:
-        ready = wait_for_port(LLM_PORT, timeout=300, desc=profile["name"])
-        if not ready:
-            results["startup"] = "TIMEOUT"
+    if should_restore:
+        stop_production_model()
+
+    try:
+        log("")
+        log("Step 1/5: 启动模型")
+        if not start_model(profile, skip_start):
+            results["startup"] = "FAILED"
             results["ok_count"] = 0
             results["total_count"] = 0
             return results
-    else:
-        log("  (跳过等待，模型已运行)")
 
-    # Step 3: Restart LiteLLM
-    log("")
-    log("Step 3/5: 重启 LiteLLM")
-    if not restart_litellm():
-        results["litellm_restart"] = "FAILED"
-
-    # Step 4: Test LiteLLM models endpoint
-    log("")
-    log("Step 4/5: 测试 LiteLLM 暴露模型")
-    models_result = test_litellm_models()
-    results["litellm_models"] = models_result
-    if models_result.get("status") == 200:
-        ok += 1
-    total += 1
-
-    # Step 5: Test through LiteLLM
-    log("")
-    log("Step 5/5: 测试推理请求")
-    
-    # Test with three model name patterns
-    test_models = list(set([
-        profile["served_model"],      # Backend model name
-        "claude-opus-4-8",            # Claude wildcard
-        "Qwen3.6-27B-FP8",           # Static alias
-        "fast",                       # Fast alias
-    ]))
-
-    for tm in test_models:
-        log(f"  Testing model={tm} (OpenAI format)...")
-        r = test_openai_chat(tm)
-        total += 1
-        if r.get("http_status") == 200 and not r.get("error"):
-            ok += 1
-            log(f"    ✅ {r.get('content', '?')[:60]}")
+        log("")
+        log("Step 2/5: 等待模型就绪")
+        backend_port = profile.get("port", LLM_PORT)
+        if not skip_start:
+            ready = wait_for_port(backend_port, timeout=300, desc=profile["name"])
+            if not ready:
+                results["startup"] = "TIMEOUT"
+                results["ok_count"] = 0
+                results["total_count"] = 0
+                return results
         else:
-            log(f"    ❌ HTTP {r.get('http_status')}: {r.get('error', '?')[:80]}")
-        results[f"openai-{tm}"] = r
+            log("  (跳过等待，模型已运行)")
 
-        # Also test Anthropic format (only for claude-* models)
-        if tm.startswith("claude-"):
-            log(f"  Testing model={tm} (Anthropic format)...")
-            r2 = test_anthropic_messages(tm)
+        # Step 3: Restart LiteLLM
+        log("")
+        log("Step 3/5: 重启 LiteLLM")
+        if not restart_litellm(backend_port):
+            results["litellm_restart"] = "FAILED"
+
+        # Step 4: Test LiteLLM models endpoint
+        log("")
+        log("Step 4/5: 测试 LiteLLM 暴露模型")
+        models_result = test_litellm_models()
+        results["litellm_models"] = models_result
+        if models_result.get("status") == 200:
+            ok += 1
+        total += 1
+
+        # Step 5: Test through LiteLLM
+        log("")
+        log("Step 5/5: 测试推理请求")
+
+        # Test with model name patterns
+        test_models = list(set([
+            profile["served_model"],      # Backend model name
+            "claude-opus-4-8",            # Claude wildcard
+            "Qwen3.6-27B-FP8",           # Static alias
+            "fast",                       # Fast alias
+        ]))
+
+        for tm in test_models:
+            log(f"  Testing model={tm} (OpenAI format)...")
+            r = test_openai_chat(tm)
             total += 1
-            if r2.get("http_status") == 200 and not r2.get("error"):
+            if r.get("http_status") == 200 and not r.get("error"):
                 ok += 1
-                log(f"    ✅ Anthropic OK")
+                log(f"    ✅ {r.get('content', '?')[:60]}")
             else:
-                log(f"    ❌ HTTP {r2.get('http_status')}: {r2.get('error', '?')[:80]}")
-            results[f"anthropic-{tm}"] = r2
+                log(f"    ❌ HTTP {r.get('http_status')}: {r.get('error', '?')[:80]}")
+            results[f"openai-{tm}"] = r
+
+            # Also test Anthropic format (only for claude-* models)
+            if tm.startswith("claude-"):
+                log(f"  Testing model={tm} (Anthropic format)...")
+                r2 = test_anthropic_messages(tm)
+                total += 1
+                if r2.get("http_status") == 200 and not r2.get("error"):
+                    ok += 1
+                    log(f"    ✅ Anthropic OK")
+                else:
+                    log(f"    ❌ HTTP {r2.get('http_status')}: {r2.get('error', '?')[:80]}")
+                results[f"anthropic-{tm}"] = r2
+    finally:
+        # Always restore production, regardless of test result
+        if should_restore:
+            log("")
+            restore_production_model()
 
     results["ok_count"] = ok
     results["total_count"] = total

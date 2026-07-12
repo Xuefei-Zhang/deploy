@@ -1,0 +1,6 @@
+[project]
+name = "vllm-024"
+version = "0.1.0"
+description = "vLLM 0.24.0 NVFP4 test environment"
+requires-python = ">=3.12"
+dependencies = []

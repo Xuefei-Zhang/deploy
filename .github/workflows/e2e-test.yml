@@ -133,21 +133,9 @@ jobs:
               echo "  ✅ Port ${port} is free"
             fi
           done
-      - name: Run E2E tests
+      - name: Run E2E tests (live deployment)
         run: |
-          PROFILE="${{ github.event.inputs.profile }}"
-          STEPS="${{ github.event.inputs.steps || '1-3' }}"
-          SKIP_HW="${{ github.event.inputs.skip_hardware || 'false' }}"
-
-          if [ -n "$PROFILE" ]; then
-            # 测试指定模型
-            ARGS="--profile $PROFILE --steps $STEPS"
-            [ "$SKIP_HW" = "true" ] && ARGS="$ARGS --skip-hardware"
-            python3 $E2E_SCRIPT $ARGS --json /tmp/e2e-report.json
-          else
-            # 测试所有模型 (串行)
-            python3 $E2E_SCRIPT --all
-          fi
+          python3 $E2E_SCRIPT --all --no-deploy --steps 2
 
       - name: Upload test report
         if: always()

@@ -1,0 +1,123 @@
+{
+  "profile": "qwopus-prod",
+  "timestamp": "2026-07-07T21:18:39.404883",
+  "overall_passed": true,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 4.589147090911865,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 28672,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "vllm": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": true,
+      "error": null,
+      "duration": 105.69426488876343,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "model ready on :9070 in 94s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 2.799358367919922,
+          "details": {
+            "response_preview": "\n\nHello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 2.274635076522827,
+          "details": {
+            "response_preview": "\n\nYour name is Alice!",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 2.2124359607696533,
+          "details": {
+            "response_preview": "\n\n1, 2, 3, 4, 5",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "tool-calling",
+          "passed": true,
+          "error": null,
+          "duration": 4.126393556594849,
+          "details": {
+            "response_preview": null,
+            "has_tool_calls": true
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 12.043797969818115,
+      "details": {
+        "stop_systemd_service": "qwopus",
+        "force_kill_pattern": "vllm serve.*Qwopus3.6-27B-v2-FP8",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 122.33633494377136,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwopus-prod.yaml"
+}

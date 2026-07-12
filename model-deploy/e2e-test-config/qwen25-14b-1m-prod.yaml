@@ -21,7 +21,6 @@ deploy:
     enabled: false
   args:
     dtype: bfloat16
-    attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
     gpu-memory-utilization: 0.55
     max-model-len: 131072
@@ -31,8 +30,7 @@ deploy:
     max-num-seqs: 8
     max-num-batched-tokens: 8192
     disable-custom-all-reduce: true
-    async-scheduling: true
-  timeout_seconds: 180
+  timeout_seconds: 300
 
 tests:
   openai_chat:
@@ -79,3 +77,10 @@ offload:
   wait_seconds: 5
   verify_port_freed: true
   force_kill_pattern: "vllm serve.*Qwen2.5-14B-Instruct-1M"
+
+fail_safe:
+  enabled: true
+  stop_systemd_service: vllm-fp8
+  stop_force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  restore_systemd_service: vllm-fp8
+  restore_wait_seconds: 180

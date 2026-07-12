@@ -1,0 +1,103 @@
+{
+  "profile": "qwen35b-prod",
+  "timestamp": "2026-07-07T22:57:40.079719",
+  "overall_passed": true,
+  "steps": [
+    {
+      "step": 1,
+      "name": "hardware_check",
+      "passed": true,
+      "error": null,
+      "duration": 0.03673553466796875,
+      "details": {
+        "gpu": {
+          "ok": true,
+          "details": {
+            "gpus": [
+              {
+                "index": 0,
+                "name": "NVIDIA RTX PRO 6000 Blackwell Workstation Edition",
+                "memory_total_mb": 97887.0,
+                "memory_free_mb": 97245.0
+              }
+            ],
+            "required_mb": 24576,
+            "available_mb": 97245.0
+          }
+        },
+        "ports": {
+          "9070": {
+            "free": true
+          }
+        },
+        "dependencies": {
+          "llama-server": {
+            "ok": true
+          },
+          "nvidia-smi": {
+            "ok": true
+          }
+        },
+        "model_path": {
+          "path": "/home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf",
+          "exists": true
+        }
+      },
+      "sub_results": []
+    },
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": true,
+      "error": null,
+      "duration": 32.626524448394775,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-startup",
+          "passed": true,
+          "error": null,
+          "duration": 0.0,
+          "details": {
+            "message": "model ready on :9070 in 24s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 7.786091327667236,
+          "details": {
+            "response_preview": "Hello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 0.7879676818847656,
+          "details": {
+            "response_preview": "Your name is Alice!",
+            "has_tool_calls": false
+          }
+        }
+      ]
+    },
+    {
+      "step": 3,
+      "name": "offload",
+      "passed": true,
+      "error": null,
+      "duration": 7.0343968868255615,
+      "details": {
+        "stop_systemd_service": "qwen35b",
+        "force_kill_pattern": "llama-server.*Qwen3.6-35B-A3B-UD-Q4_K_XL",
+        "port_freed": true
+      },
+      "sub_results": []
+    }
+  ],
+  "total_duration": 39.711419105529785,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen35b-prod.yaml"
+}
