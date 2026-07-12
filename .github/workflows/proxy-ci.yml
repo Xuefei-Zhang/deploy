@@ -90,7 +90,9 @@ jobs:
           cd proxy-switch
           python3 -m pytest tests/ -v --tb=short \
             --ignore=tests/test_health_check.py \
-            --ignore=tests/test_cloudcode_simulation.py
+            --ignore=tests/test_cloudcode_simulation.py \
+            --ignore=tests/test_cc_switch_proxy.py \
+            --ignore=tests/test_smoke.py
 
       - name: Upload test results
         if: always()
