@@ -165,17 +165,9 @@ jobs:
 
       - name: Notify on failure
         if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const profile = '${{ github.event.inputs.profile }}' || 'all models';
-            github.rest.issues.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              title: `❌ E2E Test Failed: ${profile}`,
-              body: `E2E test failed for ${profile}.\n\nRun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`,
-              labels: ['e2e-test', 'failure']
-            });
+        run: |
+          echo "❌ E2E test failed - check logs for details"
+          echo "Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   # ─── Job 3: Dry-run 模式 (无 GPU 也跑, 只做配置文件检查) ─
   dry-run:
@@ -198,22 +190,22 @@ jobs:
             profile=$(basename "$config" .yaml)
             echo "Checking profile: $profile"
             python3 -c "
-            import yaml, sys
-            with open('$config') as f:
-                data = yaml.safe_load(f)
-            required = ['name', 'hardware', 'deploy', 'tests', 'offload']
-            for r in required:
-                if r not in data:
-                    print(f'  ❌ missing section: {r}')
-                    sys.exit(1)
-            hw = data['hardware']
-            assert 'min_gpu_memory_gb' in hw, 'missing min_gpu_memory_gb'
-            assert 'min_gpu_count' in hw, 'missing min_gpu_count'
-            dep = data['deploy']
-            assert 'engine' in dep, 'missing deploy.engine'
-            assert 'model_path' in dep, 'missing deploy.model_path'
-            assert 'port' in dep, 'missing deploy.port'
-            assert 'tests' in data and len(data['tests']) > 0, 'no tests defined'
-            print(f'  ✅ {profile} config OK')
-            "
+      import yaml, sys
+      with open('$config') as f:
+          data = yaml.safe_load(f)
+      required = ['name', 'hardware', 'deploy', 'tests', 'offload']
+      for r in required:
+          if r not in data:
+              print(f'  ❌ missing section: {r}')
+              sys.exit(1)
+      hw = data['hardware']
+      assert 'min_gpu_memory_gb' in hw, 'missing min_gpu_memory_gb'
+      assert 'min_gpu_count' in hw, 'missing min_gpu_count'
+      dep = data['deploy']
+      assert 'engine' in dep, 'missing deploy.engine'
+      assert 'model_path' in dep, 'missing deploy.model_path'
+      assert 'port' in dep, 'missing deploy.port'
+      assert 'tests' in data and len(data['tests']) > 0, 'no tests defined'
+      print(f'  ✅ {profile} config OK')
+      "
           done
