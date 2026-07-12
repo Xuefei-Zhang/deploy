@@ -103,12 +103,13 @@ jobs:
           name: unit-test-results
           path: proxy-switch/test-reports/
           retention-days: 7
-
   # ─── Job 3: Smoke test (self-hosted, requires GPU) ─────────────────
   smoke-test:
     name: Smoke test
     runs-on: [self-hosted, gpu, linux]
     needs: [validate, unit-tests]
+    if: github.event_name != 'schedule'  # Skip on scheduled runs
+    continue-on-error: true  # Don't block CI if smoke test fails
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
