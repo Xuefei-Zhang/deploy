@@ -183,29 +183,28 @@ jobs:
 
       - name: Install dependencies
         run: pip install pyyaml
-
       - name: Dry-run all profiles
         run: |
-          for config in model-deploy/e2e-test-config/*.yaml; do
-            profile=$(basename "$config" .yaml)
-            echo "Checking profile: $profile"
-            python3 -c "
-      import yaml, sys
-      with open('$config') as f:
-          data = yaml.safe_load(f)
-      required = ['name', 'hardware', 'deploy', 'tests', 'offload']
-      for r in required:
-          if r not in data:
-              print(f'  ❌ missing section: {r}')
-              sys.exit(1)
-      hw = data['hardware']
-      assert 'min_gpu_memory_gb' in hw, 'missing min_gpu_memory_gb'
-      assert 'min_gpu_count' in hw, 'missing min_gpu_count'
-      dep = data['deploy']
-      assert 'engine' in dep, 'missing deploy.engine'
-      assert 'model_path' in dep, 'missing deploy.model_path'
-      assert 'port' in dep, 'missing deploy.port'
-      assert 'tests' in data and len(data['tests']) > 0, 'no tests defined'
-      print(f'  ✅ {profile} config OK')
-      "
-          done
+          cat > /tmp/dry_run.py << 'PYEOF'
+          import yaml, sys, os, glob
+          for config in glob.glob('model-deploy/e2e-test-config/*.yaml'):
+              profile = os.path.basename(config).replace('.yaml', '')
+              print(f"Checking profile: {profile}")
+              with open(config) as f:
+                  data = yaml.safe_load(f)
+              required = ['name', 'hardware', 'deploy', 'tests', 'offload']
+              for r in required:
+                  if r not in data:
+                      print(f'  ❌ missing section: {r}')
+                      sys.exit(1)
+              hw = data['hardware']
+              assert 'min_gpu_memory_gb' in hw, 'missing min_gpu_memory_gb'
+              assert 'min_gpu_count' in hw, 'missing min_gpu_count'
+              dep = data['deploy']
+              assert 'engine' in dep, 'missing deploy.engine'
+              assert 'model_path' in dep, 'missing deploy.model_path'
+              assert 'port' in dep, 'missing deploy.port'
+              assert 'tests' in data and len(data['tests']) > 0, 'no tests defined'
+              print(f'  ✅ {profile} config OK')
+          PYEOF
+          python3 /tmp/dry_run.py
