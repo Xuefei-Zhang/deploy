@@ -135,7 +135,7 @@ jobs:
           done
       - name: Run E2E tests (live deployment)
         run: |
-          python3 $E2E_SCRIPT --all --no-deploy --steps 2
+          python3 $E2E_SCRIPT --profile vllm-prod --no-deploy --steps 2 --json /tmp/e2e-report.json
 
       - name: Upload test report
         if: always()

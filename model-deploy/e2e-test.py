@@ -1407,7 +1407,8 @@ def _run_e2e_inner(profile_name: str, config: ProfileConfig,
 
 
 def run_all_models(steps: set[int] = {1, 2, 3},
-                   skip_hardware: bool = False) -> list[E2EResult]:
+                   skip_hardware: bool = False,
+                   no_deploy: bool = False) -> list[E2EResult]:
     """串行测试所有模型 (端口互斥的自动跳过)。"""
     profiles = list_available_profiles()
     results = []
@@ -1435,8 +1436,7 @@ def run_all_models(steps: set[int] = {1, 2, 3},
         if any(p in occupied_ports for p in ports):
             print(f"  ⚠ Ports {ports} already used by previous model, skipping")
             continue
-
-        result = run_e2e(profile, steps, skip_hardware)
+        result = run_e2e(profile, steps, skip_hardware, no_deploy=no_deploy)
         results.append(result)
 
         # 记录占用的端口
@@ -1527,7 +1527,7 @@ Examples:
 
     if args.all:
         # run_all_models 串行测试: 每个模型独立完成 Step 1-3 后再测下一个
-        results = run_all_models(steps, args.skip_hardware)
+        results = run_all_models(steps, args.skip_hardware, args.no_deploy)
         if args.json:
             # Write all results
             data = [_strip_nested_dataclasses(r) for r in results]
