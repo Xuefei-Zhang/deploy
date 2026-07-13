@@ -108,7 +108,6 @@ jobs:
     name: Smoke test
     runs-on: [self-hosted, gpu, linux]
     needs: [validate, unit-tests]
-    if: github.event_name != 'schedule'  # Skip on scheduled runs
     continue-on-error: true  # Don't block CI if smoke test fails
     timeout-minutes: 30
     steps:
