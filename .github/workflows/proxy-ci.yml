@@ -121,7 +121,17 @@ jobs:
       - name: Install dependencies
         run: |
           pip install pytest pyyaml openai httpx
-
+      - name: Ensure proxy is running
+        run: |
+          if ! curl -sf -H "Authorization: Bearer sk-litellm-proxy" http://localhost:15721/v1/models > /dev/null 2>&1; then
+            echo "Starting LiteLLM proxy..."
+            cd ${{ github.workspace }}/proxy-switch
+            nohup litellm --config litellm-proxy-config.yaml --port 15721 > /tmp/litellm-proxy.log 2>&1 &
+            sleep 10
+            curl -sf -H "Authorization: Bearer sk-litellm-proxy" http://localhost:15721/v1/models && echo "Proxy started"
+          else
+            echo "Proxy already running"
+          fi
       - name: Run smoke tests
         run: |
           cd proxy-switch
