@@ -19,7 +19,7 @@ deploy:
   served_model_name: Qwen3.6-27B-FP8  # Qwopus 使用同一 served name
   chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
   proxy:
-    enabled: false
+    enabled: true
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1

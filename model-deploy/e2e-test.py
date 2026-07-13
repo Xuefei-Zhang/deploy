@@ -868,7 +868,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
     sub_results = []
     errors = []
     model_process = None
-    proxy_process = None
+    # proxy is external — we never start/stop it, only health-check
 
     try:
         if no_deploy:
@@ -885,17 +885,17 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
             sub_results.append(TestResult(name="model-already-running", passed=True,
                                           details={"message": model_msg}))
 
-            # 2.2 Verify proxy is already running (if configured)
+            # 2.2 Proxy health check (external — assume running)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
                 proxy_port = proxy_cfg.get("port", 15721)
-                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
-                if not proxy_ready:
-                    return StepResult(step=2, name="e2e_test", passed=False,
-                                      error=f"Proxy not responding on port {proxy_port}: {proxy_msg}",
-                                      duration=time.time() - start)
-                sub_results.append(TestResult(name="proxy-already-running", passed=True,
-                                              details={"message": proxy_msg}))
+                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=10)
+                if proxy_ready:
+                    sub_results.append(TestResult(name="proxy-health-check", passed=True,
+                                                  details={"message": "proxy is running"}))
+                else:
+                    sub_results.append(TestResult(name="proxy-health-check", passed=False,
+                                                  details={"message": f"proxy not responding: {proxy_msg}"}))
         else:
             # ── Deploy mode: start fresh ──
 
@@ -922,22 +922,17 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                                   error=msg, duration=time.time() - start)
             sub_results.append(TestResult(name="model-startup", passed=True, details={"message": msg}))
 
-            # 2.4 Start proxy (if configured)
-            proxy_process, err = start_proxy(config.deploy)
-            if err:
-                cleanup_process(model_process)
-                return StepResult(step=2, name="e2e_test", passed=False,
-                                  error=f"Failed to start proxy: {err}", duration=time.time() - start)
-
-            if proxy_process:
-                proxy_ready, proxy_msg = wait_for_proxy(config.deploy.proxy["port"])
-                sub_results.append(TestResult(name="proxy-startup", passed=proxy_ready,
-                                              details={"message": proxy_msg}))
-                if not proxy_ready:
-                    cleanup_process(model_process)
-                    cleanup_process(proxy_process)
-                    return StepResult(step=2, name="e2e_test", passed=False,
-                                      error=proxy_msg, duration=time.time() - start)
+            # 2.4 Proxy health check (external — assume running)
+            proxy_cfg = config.deploy.proxy or {}
+            if proxy_cfg.get("enabled", False):
+                proxy_port = proxy_cfg.get("port", 15721)
+                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=10)
+                if proxy_ready:
+                    sub_results.append(TestResult(name="proxy-health-check", passed=True,
+                                                  details={"message": "proxy is running"}))
+                else:
+                    sub_results.append(TestResult(name="proxy-health-check", passed=False,
+                                                  details={"message": f"proxy not responding: {proxy_msg}"}))
 
         # ── 2.5 Run OpenAI API tests (shared) ──
         api_base = f"http://localhost:{config.deploy.port}/v1"
@@ -1002,7 +997,6 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
     finally:
         if not no_deploy and hasattr(run_step2_e2e, '_should_cleanup') and run_step2_e2e._should_cleanup:
             cleanup_process(model_process)
-            cleanup_process(proxy_process)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1244,7 +1238,49 @@ def write_json_report(result: E2EResult, path: str) -> None:
     data = _sanitize_for_json(data)
     with open(path, "w") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
-    print(f"Report written to {path}")
+
+
+def write_markdown_report(result: E2EResult, path: str) -> None:
+    """将报告写入 Markdown 文件。"""
+    lines = []
+    lines.append(f"# E2E Test Report — {result.profile}")
+    lines.append("")
+    lines.append(f"- **Timestamp**: {result.timestamp}")
+    lines.append(f"- **Overall**: {'✅ PASS' if result.overall_passed else '❌ FAIL'}")
+    lines.append(f"- **Duration**: {result.total_duration:.1f}s")
+    lines.append(f"- **Config**: {result.config_path}")
+    lines.append("")
+    lines.append("## Steps")
+    lines.append("")
+
+    for step in result.steps:
+        status = "PASS" if step.passed else "FAIL"
+        lines.append(f"### Step {step.step}: {step.name} ({status})")
+        lines.append("")
+        lines.append(f"- **Duration**: {step.duration:.1f}s")
+        if step.error:
+            lines.append(f"- **Error**: {step.error}")
+        lines.append("")
+
+        if step.sub_results:
+            lines.append("| Test | Status | Duration |")
+            lines.append("|------|--------|----------|")
+            for sr in step.sub_results:
+                s = "PASS" if sr.passed else "FAIL"
+                lines.append(f"| {sr.name} | {s} | {sr.duration:.1f}s |")
+            lines.append("")
+
+    # Summary
+    total = sum(len(s.sub_results) for s in result.steps)
+    passed = sum(1 for s in result.steps for r in s.sub_results if r.passed)
+    lines.append("## Summary")
+    lines.append("")
+    lines.append(f"- **Tests**: {passed}/{total} passed")
+    lines.append("")
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"Markdown report written to {path}")
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1499,6 +1535,7 @@ Examples:
     parser.add_argument("--skip-hardware", action="store_true", help="Skip hardware check (Step 1)")
     parser.add_argument("--skip-offload", action="store_true", help="Skip offload (Step 3)")
     parser.add_argument("--json", help="Path to write JSON report")
+    parser.add_argument("--markdown", help="Path to write Markdown report")
     parser.add_argument("--verbose", "-v", action="store_true", help="Verbose output")
     parser.add_argument("--no-deploy", action="store_true",
                         help="Skip model startup — test already running services on the configured ports (live deployment test)")
@@ -1542,6 +1579,8 @@ Examples:
 
         if args.json:
             write_json_report(result, args.json)
+        if args.markdown:
+            write_markdown_report(result, args.markdown)
 
         sys.exit(0 if result.overall_passed else 1)
 
