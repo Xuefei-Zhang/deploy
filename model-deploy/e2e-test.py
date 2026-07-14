@@ -898,8 +898,9 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=f"Model not responding on port {model_port}: {model_msg}",
                                   duration=time.time() - start)
+            elapsed = time.time() - start
             sub_results.append(TestResult(name="model-already-running", passed=True,
-                                          details={"message": model_msg}))
+                                          details={"message": model_msg}, duration=elapsed))
 
             # 2.2 Start proxy (managed lifecycle)
             proxy_cfg = config.deploy.proxy or {}
@@ -909,10 +910,12 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                     errors.append(f"Failed to start proxy: {proxy_err}")
                 else:
                     proxy_port = proxy_cfg.get("port", 15721)
+                    proxy_start = time.time()
                     proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
                     if proxy_ready:
+                        proxy_elapsed = time.time() - proxy_start
                         sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                      details={"message": f"proxy started: {proxy_msg}"}))
+                                                      details={"message": f"proxy started: {proxy_msg}"}, duration=proxy_elapsed))
                     else:
                         errors.append(f"Proxy not responding: {proxy_msg}")
         else:
@@ -933,13 +936,16 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=f"Failed to start model: {err}", duration=time.time() - start)
 
-            # 2.3 Wait for model ready
+            # 2.3 Wait for model ready (track duration)
+            startup_start = time.time()
             ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds)
             if not ready:
                 cleanup_process(model_process)
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=msg, duration=time.time() - start)
-            sub_results.append(TestResult(name="model-startup", passed=True, details={"message": msg}))
+            startup_elapsed = time.time() - startup_start
+            sub_results.append(TestResult(name="model-startup", passed=True,
+                                          details={"message": msg}, duration=startup_elapsed))
             # 2.4 Start proxy (managed lifecycle)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
@@ -948,10 +954,12 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                     errors.append(f"Failed to start proxy: {proxy_err}")
                 else:
                     proxy_port = proxy_cfg.get("port", 15721)
+                    proxy_start = time.time()
                     proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
                     if proxy_ready:
+                        proxy_elapsed = time.time() - proxy_start
                         sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                      details={"message": f"proxy started: {proxy_msg}"}))
+                                                      details={"message": f"proxy started: {proxy_msg}"}, duration=proxy_elapsed))
                     else:
                         errors.append(f"Proxy not responding: {proxy_msg}")
 
