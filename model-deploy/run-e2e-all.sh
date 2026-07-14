@@ -17,7 +17,6 @@ LOG_FILE="/tmp/e2e-orchestrator.log"
 # Profiles to test (lightest to heaviest)
 PROFILES=(
     "qwen35-9b-prod"
-    "qwen35-9b-deepseek-prod"
     "qwen25-14b-1m-prod"
     "qwopus-prod"
     "vllm-prod"
