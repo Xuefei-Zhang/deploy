@@ -634,11 +634,27 @@ def start_proxy(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
         except Exception as e:
             return None, str(e)
     elif proxy_type == "litellm":
-        # LiteLLM 模式通过 proxy-tool 切换
-        proxy_tool = proxy_cfg.get("proxy_tool_path")
-        if proxy_tool:
-            _run_cmd([proxy_tool, "switch", "litellm"])
-        return None, None
+        proxy_port = proxy_cfg.get("port", 15721)
+        start_script = str(PROJECT_ROOT / "proxy-switch" / "start-litellm.sh")
+        if not os.path.exists(start_script):
+            return None, f"LiteLLM start script not found: {start_script}"
+        cmd = [
+            "bash", start_script,
+            "--port", str(proxy_port),
+            "--force",
+        ]
+        log_path = Path(f"/tmp/e2e-test-litellm-{proxy_port}.log")
+        try:
+            log_fd = open(log_path, "w")
+            process = subprocess.Popen(
+                cmd,
+                stdout=log_fd,
+                stderr=subprocess.STDOUT,
+                preexec_fn=os.setsid
+            )
+            return process, None
+        except Exception as e:
+            return None, str(e)
     else:
         return None, f"Unknown proxy type: {proxy_type}"
 
@@ -868,7 +884,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
     sub_results = []
     errors = []
     model_process = None
-    # proxy is external — we never start/stop it, only health-check
+    proxy_process = None
 
     try:
         if no_deploy:
@@ -885,17 +901,20 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
             sub_results.append(TestResult(name="model-already-running", passed=True,
                                           details={"message": model_msg}))
 
-            # 2.2 Proxy health check (external — assume running)
+            # 2.2 Start proxy (managed lifecycle)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
-                proxy_port = proxy_cfg.get("port", 15721)
-                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=10)
-                if proxy_ready:
-                    sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                  details={"message": "proxy is running"}))
+                proxy_process, proxy_err = start_proxy(config.deploy)
+                if proxy_err:
+                    errors.append(f"Failed to start proxy: {proxy_err}")
                 else:
-                    sub_results.append(TestResult(name="proxy-health-check", passed=False,
-                                                  details={"message": f"proxy not responding: {proxy_msg}"}))
+                    proxy_port = proxy_cfg.get("port", 15721)
+                    proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
+                    if proxy_ready:
+                        sub_results.append(TestResult(name="proxy-health-check", passed=True,
+                                                      details={"message": f"proxy started: {proxy_msg}"}))
+                    else:
+                        errors.append(f"Proxy not responding: {proxy_msg}")
         else:
             # ── Deploy mode: start fresh ──
 
@@ -921,18 +940,20 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=msg, duration=time.time() - start)
             sub_results.append(TestResult(name="model-startup", passed=True, details={"message": msg}))
-
-            # 2.4 Proxy health check (external — assume running)
+            # 2.4 Start proxy (managed lifecycle)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
-                proxy_port = proxy_cfg.get("port", 15721)
-                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=10)
-                if proxy_ready:
-                    sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                  details={"message": "proxy is running"}))
+                proxy_process, proxy_err = start_proxy(config.deploy)
+                if proxy_err:
+                    errors.append(f"Failed to start proxy: {proxy_err}")
                 else:
-                    sub_results.append(TestResult(name="proxy-health-check", passed=False,
-                                                  details={"message": f"proxy not responding: {proxy_msg}"}))
+                    proxy_port = proxy_cfg.get("port", 15721)
+                    proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
+                    if proxy_ready:
+                        sub_results.append(TestResult(name="proxy-health-check", passed=True,
+                                                      details={"message": f"proxy started: {proxy_msg}"}))
+                    else:
+                        errors.append(f"Proxy not responding: {proxy_msg}")
 
         # ── 2.5 Run OpenAI API tests (shared) ──
         api_base = f"http://localhost:{config.deploy.port}/v1"
@@ -1136,10 +1157,32 @@ def run_step3_offload(config: ProfileConfig, step2_result: Optional[StepResult] 
         if not freed:
             errors.append(f"Port {config.deploy.port} still in use after offload")
 
-    # 3.5 清理 cc-switch proxy (如果有)
+    # 3.5 清理 proxy 层 (cc-switch / litellm)
     proxy_cfg = config.deploy.proxy or {}
-    if proxy_cfg.get("enabled", False) and proxy_cfg.get("type") == "cc-switch":
-        force_kill_processes("cc-switch-proxy.py")
+    if proxy_cfg.get("enabled", False):
+        proxy_type = proxy_cfg.get("type", "cc-switch")
+        proxy_port = proxy_cfg.get("port", 15721)
+        if proxy_type == "cc-switch":
+            force_kill_processes("cc-switch-proxy.py")
+        elif proxy_type == "litellm":
+            # Stop LiteLLM proxy via PID file or force-kill
+            pid_file = Path(f"/tmp/litellm-advanced.pid")
+            if pid_file.exists():
+                try:
+                    pid = int(pid_file.read_text().strip())
+                    os.kill(pid, signal.SIGTERM)
+                    time.sleep(1)
+                    # Verify killed or force-kill
+                    try:
+                        os.kill(pid, 0)  # Check if still alive
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                except (ValueError, ProcessLookupError, OSError):
+                    pass
+                pid_file.unlink(missing_ok=True)
+            else:
+                force_kill_processes("litellm")
 
     duration = time.time() - start
     return StepResult(

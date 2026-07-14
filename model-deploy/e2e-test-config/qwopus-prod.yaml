@@ -20,6 +20,7 @@ deploy:
   chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
   proxy:
     enabled: true
+    type: litellm
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
