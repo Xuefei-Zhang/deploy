@@ -1,118 +1,118 @@
 #!/usr/bin/env bash
 set -eu
 
-MODEL_PATH="models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
 PORT=9070
-PROJECT_DIR="$HOME/deploy/qwen35b-prod"
+MODEL_NAME="Qwen3.6-35B-A3B-GGUF"
+MODEL_PATH_PGREP="models/Qwen3.6-35B-A3B-GGUF/"
 
-# ─── Helpers ──────────────────────────────────────────────────
+# ─── Helpers ─────────────────────────────────────────────────
 
-find_pid() {
-    pgrep -f "llama-server.*$MODEL_PATH" 2>/dev/null || true
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - llama-server failed to start"
+      echo "  systemctl --user status qwen35b"
+      echo "  journalctl --user -u qwen35b -n 50"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
 }
 
-is_running() {
-    local pid
-    pid=$(find_pid)
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
-}
-
-# ─── Commands ─────────────────────────────────────────────────
+# ─── start ─────────────────────────────────────────────────────
 
 start() {
-    if is_running; then
-        echo "Already running (PID $(find_pid))"
-        exit 0
-    fi
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
 
-    echo "Starting Qwen3.6-35B-A3B-GGUF on :$PORT (via systemd)..."
-    systemctl --user start qwen35b
+  # [1] Already running?
+  if pgrep -f "llama-server.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/3] Not already running                       ✓"
+    exit 0
+  fi
+  echo "  [1/3] Not already running                       ✓"
 
-    echo "Waiting for llama-server to be ready..."
-    local wait_start
-    wait_start=$(date +%s)
-    local timeout=120
-    while true; do
-        local elapsed
-        elapsed=$(( $(date +%s) - wait_start ))
-        if [ "$elapsed" -ge "$timeout" ]; then
-            echo "TIMEOUT after ${timeout}s — llama-server failed to start."
-            echo "Check: journalctl --user -u qwen35b -n 50"
-            exit 1
-        fi
-        if curl -sf "http://localhost:$PORT/v1/models" >/dev/null 2>&1; then
-            echo "Ready in ${elapsed}s"
-            break
-        fi
-        sleep 1
-    done
+  # [2] Start systemd
+  systemctl --user start qwen35b
+  echo "  [2/3] systemd start                               ✓"
+
+  # [3] Wait for llama-server
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" 120
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [3/3] llama-server ready on :${PORT} (${elapsed}s)    ✓"
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  llama : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
 }
+
+# ─── stop ──────────────────────────────────────────────────────
 
 stop() {
-    if is_running; then
-        local pid
-        pid=$(find_pid)
-        echo "Stopping llama-server (PID $pid)..."
-        systemctl --user stop qwen35b
-        # Force kill if systemd didn't
-        sleep 1
-        if is_running; then
-            kill "$pid" 2>/dev/null && echo "Force killed" || true
-        fi
-        echo "Stopped"
-    else
-        echo "Not running"
+  if pgrep -f "llama-server.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "llama-server.*${MODEL_PATH_PGREP}")
+    echo "Stopping ${MODEL_NAME} (PID $VPID) ..."
+    systemctl --user stop qwen35b
+    # Force kill if systemd didn't
+    sleep 1
+    if pgrep -f "llama-server.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+      kill "$VPID" 2>/dev/null && echo "Force killed" || true
     fi
+    echo "  ${MODEL_NAME} stopped"
+  else
+    echo "  ${MODEL_NAME} not running"
+  fi
 }
 
-status() {
-    echo "═══════════════════════════════════════════════════"
-    echo "  Qwen3.6-35B-A3B-GGUF Status — $(date '+%H:%M:%S %Z')"
-    echo "═══════════════════════════════════════════════════"
-
-    local sd_state
-    sd_state=$(systemctl --user is-active qwen35b 2>/dev/null || echo "inactive")
-    echo "  systemd   : $sd_state"
-
-    if is_running; then
-        echo "  Process   : running (PID $(find_pid))"
-    else
-        echo "  Process   : stopped"
-    fi
-
-    if curl -sf "http://localhost:$PORT/v1/models" >/dev/null 2>&1; then
-        echo "  API       : responding on :$PORT"
-    else
-        echo "  API       : not reachable on :$PORT"
-    fi
-
-    echo ""
-    echo "── GPU ────────────────────────────────────────────"
-    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
-
-    echo ""
-    echo "═══════════════════════════════════════════════════"
-}
+# ─── restart ───────────────────────────────────────────────────
 
 restart() {
-    stop
-    sleep 2
-    start
+  stop
+  sleep 2
+  start
 }
 
-# ─── Dispatch ─────────────────────────────────────────────────
+# ─── status ────────────────────────────────────────────────────
 
-case "${1:-usage}" in
-    start) start ;;
-    stop) stop ;;
-    status) status ;;
-    restart) restart ;;
-    *)
-        echo "Usage: qwen35b [start|stop|status|restart]"
-        echo ""
-        echo "  start    - launch llama-server with Qwen3.6-35B-A3B-GGUF"
-        echo "  stop     - stop llama-server"
-        echo "  status   - show process + GPU status"
-        echo "  restart  - stop then start"
-        ;;
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active qwen35b 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
+
+  if pgrep -f "llama-server.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "llama-server.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+  else
+    echo "  Process  : stopped"
+  fi
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
 esac

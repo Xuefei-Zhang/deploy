@@ -1,147 +1,149 @@
 #!/usr/bin/env bash
 set -eu
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PORT=9070
+MODEL_NAME="Qwopus3.6-27B-v2-FP8"
+SERVICE_NAME="qwopus"
+MODEL_PATH_PGREP="models/Qwopus3.6-27B-v2-FP8"
 
-# ─── Commands ─────────────────────────────────────────────────
+# ─── Helpers ─────────────────────────────────────────────────
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - vLLM failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+metrics() {
+  local port=$1
+  local live
+  live=$(curl -sf --max-time 3 "http://localhost:${port}/metrics" 2>/dev/null) || true
+  if [ -n "$live" ]; then
+    local kv rr rw
+    kv=$(echo "$live" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+    rr=$(echo "$live" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+    rw=$(echo "$live" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+    echo "  KV Cache  : ${kv:-N/A}"
+    echo "  Running   : ${rr:-N/A}"
+    echo "  Waiting   : ${rw:-N/A}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
 
 start() {
-    # 模型路径：用于 pgrep 精确匹配（与 vllm-fp8 使用不同模型路径区分）
-    local MODEL_PATH="models/Qwopus3.6-27B-v2-FP8"
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
 
-    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
-        echo "Already running (PID $(pgrep -f "vllm serve.*$MODEL_PATH"))"
-        exit 0
-    fi
+  # [1] Already running?
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/5] Not already running                       ✓"
+    exit 0
+  fi
+  echo "  [1/5] Not already running                       ✓"
 
-    # 检查是否有其他 vLLM 进程占用 9070 端口
-    if pgrep -f "vllm serve.*Qwen3.6-27B-FP8" >/dev/null 2>&1; then
-        echo "WARN: vLLM FP8 (Qwen3.6) is using port 9070. Stop it first: vllm_fp8 stop"
-        exit 1
-    fi
-    # 检查是否有未知进程占用 9070
-    if ss -tlnp 2>/dev/null | grep -q ":9070 "; then
-        echo "WARN: Port 9070 is already in use by another process."
-        echo "       Run: ss -tlnp | grep :9070  to see who"
-        exit 1
-    fi
+  # [2] Port conflict?
+  if ss -tlnp 2>/dev/null | grep -q ":${PORT} "; then
+    echo "  [2/5] Port ${PORT} free                           ✗"
+    echo "  Port ${PORT} is already in use:"
+    ss -tlnp | grep ":${PORT}" | head -3
+    echo ""
+    echo "  Stop the occupant first, then retry."
+    exit 1
+  fi
+  echo "  [2/5] Port ${PORT} free                           ✓"
 
-    echo "Starting Qwopus3.6-27B-v2-FP8 on :9070 (via systemd)..."
-    systemctl --user start qwopus
+  # [3] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [3/5] systemd start                               ✓"
 
-    # ─── Wait for vLLM to be ready ──
-    WAIT_START=$(date +%s)
-    TIMEOUT=300
-    echo "Waiting for vLLM to be ready (timeout: ${TIMEOUT}s)..."
-    while true; do
-      WAIT_ELAPSED=$(( $(date +%s) - WAIT_START ))
-      if [ "$WAIT_ELAPSED" -ge "$TIMEOUT" ]; then
-        echo "[vLLM]    TIMEOUT after ${TIMEOUT}s — vLLM failed to start."
-        echo "[vLLM]    Check: systemctl --user status qwopus"
-        echo "[vLLM]    Check: journalctl --user -u qwopus -n 50"
-        exit 1
-      fi
-      if curl -sf http://localhost:9070/v1/models >/dev/null 2>&1; then
-        echo "[vLLM]    ready in ${WAIT_ELAPSED}s"
-        break
-      fi
-      sleep 1
-    done
+  # [4] Wait for vLLM
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" 300
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [4/5] vLLM ready on :${PORT} (${elapsed}s)            ✓"
 
-    # ─── Start cc-switch proxy ──
-    pkill -f "cc-switch-proxy.py" 2>/dev/null || true
-    sleep 0.5
-    nohup python3 ~/deploy/vllm-prod/cc-switch-proxy.py \
-      --port 15721 --upstream http://localhost:9070 \
-      >> /tmp/cc-switch-proxy.log 2>&1 &
-    echo "[PROXY]   started (PID $!, port 15721 -> vLLM:9070)"
+  # [5] Done
+  echo "  [5/5] Done                                        ✓"
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  vLLM    : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
 }
+
+# ─── stop ──────────────────────────────────────────────────────
 
 stop() {
-    local MODEL_PATH="models/Qwopus3.6-27B-v2-FP8"
-    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
-        VLLM_PID=$(pgrep -f "vllm serve.*$MODEL_PATH")
-        echo "Stopping qwopus (PID $VLLM_PID)..."
-        systemctl --user stop qwopus
-        pkill -f "cc-switch-proxy.py" 2>/dev/null && echo "[PROXY]   stopped" || true
-        echo "qwopus stopped"
-    else
-        pkill -f "cc-switch-proxy.py" 2>/dev/null || true
-        echo "qwopus not running"
-    fi
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "vllm serve.*${MODEL_PATH_PGREP}")
+    echo "Stopping ${MODEL_NAME} (PID $VPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+    echo "  ${MODEL_NAME} stopped"
+  else
+    echo "  ${MODEL_NAME} not running"
+  fi
 }
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
 
 status() {
-    local MODEL_PATH="models/Qwopus3.6-27B-v2-FP8"
+  echo "  ${MODEL_NAME} -- $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
 
-    echo "═══════════════════════════════════════════════════"
-    echo "  Qwopus Status — $(date '+%H:%M:%S %Z')"
-    echo "───────────────────────────────────────────────────"
-    echo "  Served as  : Qwen3.6-27B-FP8 (agents see same name)"
-    echo "═══════════════════════════════════════════════════"
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
 
-    # systemd service
-    echo ""
-    local sd_state
-    sd_state=$(systemctl --user is-active qwopus 2>/dev/null || echo "inactive")
-    echo "  systemd   : $sd_state"
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "vllm serve.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+  else
+    echo "  Process  : stopped"
+  fi
 
-    # vLLM process
-    if pgrep -f "vllm serve.*$MODEL_PATH" >/dev/null 2>&1; then
-        local vpid
-        vpid=$(pgrep -f "vllm serve.*$MODEL_PATH")
-        echo "  vLLM      : running (PID $vpid)"
-    else
-        echo "  vLLM      : stopped"
-    fi
+  echo ""
+  echo "-- Live Metrics --"
+  metrics "$PORT"
 
-    # GPU
-    echo ""
-    echo "── GPU ────────────────────────────────────────────"
-    nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  nvidia-smi unavailable"
-
-    # Live metrics
-    echo ""
-    echo "── Live Metrics ───────────────────────────────────"
-    if LIVE=$(curl -sf --max-time 3 http://localhost:9070/metrics 2>/dev/null); then
-        KV=$(echo "$LIVE" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
-        RR=$(echo "$LIVE" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
-        RW=$(echo "$LIVE" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
-        echo "  KV Cache    : ${KV:-N/A}"
-        echo "  Running     : ${RR:-N/A}"
-        echo "  Waiting     : ${RW:-N/A}"
-    else
-        echo "  ⚠ vLLM not responding on :9070"
-        echo "  (Is another model using this port?)"
-    fi
-
-    # Proxy
-    echo ""
-    echo "── Claude Code Proxy ──────────────────────────────"
-    echo -n "  Proxy     : "
-    if pgrep -f "cc-switch-proxy.py" >/dev/null 2>&1; then
-        echo "running (PID $(pgrep -f cc-switch-proxy.py))"
-    else
-        echo "stopped"
-    fi
-
-    echo ""
-    echo "═══════════════════════════════════════════════════"
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
 }
 
-# ─── Dispatch ─────────────────────────────────────────────────
+# ─── Dispatch ──────────────────────────────────────────────────
 
 case "${1:-start}" in
-    start) start ;;
-    stop|kill) stop ;;
-    restart) stop; sleep 2; start ;;
-    status) status ;;
-    *)
-        echo "Usage: qwopus [start|stop|status|restart]"
-        echo ""
-        echo "  start    - launch Qwopus model + proxy"
-        echo "  stop     - stop Qwopus + proxy"
-        echo "  status   - Qwopus + GPU + live metrics"
-        echo "  restart  - stop then start"
-        ;;
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
 esac
