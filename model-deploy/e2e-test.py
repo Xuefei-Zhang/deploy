@@ -726,9 +726,13 @@ def run_single_test(tc: TestCase, api_base: str, api_key: str, model_name: str) 
                 stream = client.chat.completions.create(**kwargs)
                 for chunk in stream:
                     if chunk.choices:
-                        if chunk.choices[0].delta.content:
-                            collected += chunk.choices[0].delta.content
-                        if chunk.choices[0].delta.tool_calls:
+                        delta = chunk.choices[0].delta
+                        if delta.content:
+                            collected += delta.content
+                        reasoning = getattr(delta, 'reasoning', None)
+                        if reasoning:
+                            collected += reasoning
+                        if delta.tool_calls:
                             has_tool_calls = True
                 content = collected if collected else None
             else:
@@ -764,6 +768,9 @@ def run_single_test(tc: TestCase, api_base: str, api_key: str, model_name: str) 
                                     chunk = json.loads(line[6:])
                                     if chunk["choices"][0]["delta"].get("content"):
                                         collected += chunk["choices"][0]["delta"]["content"]
+                                    reasoning = chunk["choices"][0]["delta"].get("reasoning")
+                                    if reasoning:
+                                        collected += reasoning
                                     if chunk["choices"][0]["delta"].get("tool_calls"):
                                         has_tool_calls = True
                                 except (json.JSONDecodeError, KeyError, IndexError):

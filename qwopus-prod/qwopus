@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
 
 PORT=9070
 MODEL_NAME="Qwopus3.6-27B-v2-FP8"
@@ -79,8 +80,12 @@ start() {
   local elapsed=$(( $(date +%s) - started ))
   echo "  [4/5] vLLM ready on :${PORT} (${elapsed}s)            ✓"
 
-  # [5] Done
-  echo "  [5/5] Done                                        ✓"
+  # [5] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [5/5] Register with LiteLLM            ✓"
+  else
+    echo "  [5/5] Register with LiteLLM (non-fatal) ⚠"
+  fi
 
   echo ""
   echo "  ${MODEL_NAME} is ready!"

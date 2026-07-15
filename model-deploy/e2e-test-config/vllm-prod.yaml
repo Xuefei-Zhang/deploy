@@ -29,9 +29,7 @@ deploy:
   chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
   proxy:
     enabled: true
-    port: 15721
-    type: cc-switch             # cc-switch | litellm | none
-    proxy_tool_path: ~/deploy/proxy-switch/proxy-tool/proxy-tool
+    type: litellm
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1

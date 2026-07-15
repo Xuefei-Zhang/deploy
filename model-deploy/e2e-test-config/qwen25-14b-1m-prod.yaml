@@ -18,7 +18,8 @@ deploy:
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen2.5-14B-Instruct-1M
   proxy:
-    enabled: false
+    enabled: true
+    type: litellm
   args:
     dtype: bfloat16
     tensor-parallel-size: 1

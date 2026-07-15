@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
 
 PORT=9070
 MODEL_NAME="Qwen3.6-35B-A3B-GGUF"
@@ -49,6 +50,14 @@ start() {
   wait_for_ready "$PORT" 120
   local elapsed=$(( $(date +%s) - started ))
   echo "  [3/3] llama-server ready on :${PORT} (${elapsed}s)    ✓"
+
+
+  # [4] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [4/4] Register with LiteLLM            ✓"
+  else
+    echo "  [4/4] Register with LiteLLM (non-fatal) ⚠"
+  fi
 
   echo ""
   echo "  ${MODEL_NAME} is ready!"

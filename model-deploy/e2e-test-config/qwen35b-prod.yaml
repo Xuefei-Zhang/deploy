@@ -17,7 +17,8 @@ deploy:
   model_path: /home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
   port: 9070
   proxy:
-    enabled: false
+    enabled: true
+    type: litellm
   args:
     n-gpu-layers: 99
     ctx-size: 1048576

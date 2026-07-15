@@ -19,7 +19,9 @@ deploy:
   served_model_name: Qwen3.5-9B
   chat_template: /home/xuefeiz2/models/Qwen3.5-9B/chat_template.jinja
   proxy:
-    enabled: false
+    enabled: true
+    type: litellm
+    port: 15721
   args:
     dtype: bfloat16
     attention-backend: TRITON_ATTN
