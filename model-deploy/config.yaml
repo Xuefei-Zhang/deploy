@@ -16,6 +16,9 @@ profiles:
     engine: llama-server
     model: /home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
     port: 9070
+    systemd_service: qwen35b
+    start_script: ~/deploy/qwen35b-prod/qwen35b
+    pgrep_pattern: "llama-server.*Qwen3.6-35B-A3B"
     args:
       n-gpu-layers: 99
       ctx-size: 262144
@@ -40,6 +43,9 @@ profiles:
     engine: vllm
     model: /home/xuefeiz2/models/Qwen3.6-27B-FP8
     port: 9070
+    systemd_service: vllm-fp8
+    start_script: ~/deploy/vllm-prod/vllm_fp8
+    pgrep_pattern: "models/Qwen3.6-27B-FP8 --"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
     served_name: Qwen3.6-27B-FP8
@@ -71,6 +77,9 @@ profiles:
     engine: vllm
     model: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8
     port: 9070
+    systemd_service: qwopus
+    start_script: ~/deploy/qwopus-prod/qwopus
+    pgrep_pattern: "models/Qwopus3.6-27B-v2-FP8 --"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
