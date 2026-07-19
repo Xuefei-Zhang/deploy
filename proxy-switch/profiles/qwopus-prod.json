@@ -1,17 +1,13 @@
 {
   "name": "vLLM + Qwopus3.6-27B-v2-FP8",
-  "model_type": "directory",
   "engine": "vllm",
   "model": "Qwopus3.6-27B-v2-FP8",
   "model_path": "/home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8",
+  "model_type": "directory",
   "port": 9070,
   "proxy_port": null,
   "proxy_type": null,
-  "proxy_tool": null,
-  "proxy_tool_path": null,
-  "litellm_config": null,
-  "cc_switch_script": null,
-  "health_endpoint": "/metrics",
-  "metrics_prefix": "vllm:",
+  "health_endpoint": "/v1/models",
+  "metrics_prefix": null,
   "description": "vLLM with Qwopus3.6-27B-v2-FP8, no proxy layer (direct connection)"
 }

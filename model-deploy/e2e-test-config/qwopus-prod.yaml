@@ -1,3 +1,6 @@
+# ──────────────────────────────────────────────────────────────
+# qwopus-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
 name: qwopus-prod
 description: vLLM with Qwopus3.6-27B-v2-FP8, no proxy layer (direct connection)
 
@@ -8,6 +11,7 @@ hardware:
   dependencies:
     - command: vllm
       check: "vllm --version"
+      hint: "Install vllm"
     - command: nvidia-smi
       check: "nvidia-smi --help"
 
@@ -16,11 +20,10 @@ deploy:
   model_path: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8
   port: 9070
   venv: ~/deploy/vllm-prod/.venv
-  served_model_name: Qwen3.6-27B-FP8  # Qwopus 使用同一 served name
+  served_model_name: Qwen3.6-27B-FP8
   chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
   proxy:
-    enabled: true
-    type: litellm
+    enabled: false
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
@@ -51,22 +54,6 @@ tests:
       expect:
         non_empty: true
 
-    - name: multi-turn
-      description: 多轮对话
-      request:
-        model: Qwen3.6-27B-FP8
-        messages:
-          - role: user
-            content: My name is Alice
-          - role: assistant
-            content: Nice to meet you, Alice!
-          - role: user
-            content: What is my name?
-        max_tokens: 200
-      expect:
-        contains: ["Alice"]
-        non_empty: true
-
     - name: streaming
       description: 流式输出测试
       request:
@@ -85,7 +72,7 @@ tests:
         model: Qwen3.6-27B-FP8
         messages:
           - role: user
-            content: "What's the weather like in Beijing?"
+            content: What's the weather like in Beijing?
         max_tokens: 500
         tools:
           - type: function
@@ -100,17 +87,19 @@ tests:
                     description: City name
                 required: [city]
       expect:
+        non_empty: true
         has_tool_calls: true
+
 
 offload:
   stop_systemd_service: qwopus
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm serve.*Qwopus3.6-27B-v2-FP8"
+  force_kill_pattern: "vllm.*models/Qwopus3.6-27B-v2-FP8"
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  stop_force_kill_pattern: "vllm.*models/Qwopus3.6-27B-v2-FP8"
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180

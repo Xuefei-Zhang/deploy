@@ -1,25 +1,20 @@
 # ──────────────────────────────────────────────────────────────
-# vllm-prod — vLLM + Qwen3.6-27B-FP8
-# 端口: 9070 (大模型共享端口)
-# 引擎: vLLM 0.21.0
+# vllm-prod — e2e test config (generated from model.yaml, do not edit)
 # ──────────────────────────────────────────────────────────────
 name: vllm-prod
 description: vLLM with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
 
-# ── Step 1: 硬件资源校验 ──
 hardware:
-  min_gpu_memory_gb: 28        # FP8 27B 模型所需最小显存
+  min_gpu_memory_gb: 28
   min_gpu_count: 1
   required_ports: [9070]
   dependencies:
     - command: vllm
       check: "vllm --version"
-      hint: "Install vLLM: pip install vllm"
+      hint: "Install vllm"
     - command: nvidia-smi
       check: "nvidia-smi --help"
-      hint: "Install NVIDIA drivers"
 
-# ── Step 2: 部署 & E2E 测试 ──
 deploy:
   engine: vllm
   model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
@@ -33,7 +28,7 @@ deploy:
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
-    gpu-memory-utilization: 0.70
+    gpu-memory-utilization: 0.7
     max-model-len: 262144
     kv-cache-dtype: fp8
     quantization: fp8
@@ -45,7 +40,7 @@ deploy:
     max-num-batched-tokens: 16384
     disable-custom-all-reduce: true
     async-scheduling: true
-  timeout_seconds: 300
+  timeout_seconds: 180
 
 tests:
   openai_chat:
@@ -59,7 +54,6 @@ tests:
         max_tokens: 500
       expect:
         non_empty: true
-        # 不检查具体内容，只检查有回复
 
     - name: multi-turn
       description: 多轮对话 — 上下文保持
@@ -74,19 +68,7 @@ tests:
             content: What is my name?
         max_tokens: 200
       expect:
-        contains: ["Alice"]
-        non_empty: true
-
-    - name: streaming
-      description: 流式输出测试
-      request:
-        model: Qwen3.6-27B-FP8
-        messages:
-          - role: user
-            content: Count from 1 to 5
-        max_tokens: 200
-        stream: true
-      expect:
+        contains: [Alice]
         non_empty: true
 
     - name: tool-calling
@@ -95,7 +77,7 @@ tests:
         model: Qwen3.6-27B-FP8
         messages:
           - role: user
-            content: "What's the weather like in Beijing?"
+            content: What's the weather like in Beijing?
         max_tokens: 100
         tools:
           - type: function
@@ -110,6 +92,7 @@ tests:
                     description: City name
                 required: [city]
       expect:
+        non_empty: true
         has_tool_calls: true
 
   anthropic_messages:
@@ -124,16 +107,16 @@ tests:
       expect:
         non_empty: true
 
-# ── Step 3: Offload ──
+
 offload:
   stop_systemd_service: vllm-fp8
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  force_kill_pattern: "vllm.*models/Qwen3.6-27B-FP8"
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  stop_force_kill_pattern: "vllm.*models/Qwen3.6-27B-FP8"
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180

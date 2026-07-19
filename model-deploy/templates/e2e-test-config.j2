@@ -1,0 +1,176 @@
+# ──────────────────────────────────────────────────────────────
+# {{ id }} — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: {{ id }}
+description: {{ description }}
+
+{% if engine.type == 'vllm' %}
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: vllm
+      check: "vllm --version"
+      hint: "Install vllm"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+{% elif engine.type == 'llama-server' %}
+hardware:
+  min_gpu_memory_gb: 24
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: llama-server
+      check: "test -f {{ engine.llama_build_dir }}/bin/llama-server"
+      hint: "Build from https://github.com/ggerganov/llama.cpp"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+{% endif %}
+
+deploy:
+  engine: {{ engine.type }}
+  model_path: {{ model.path }}
+  port: {{ network.port }}
+{% if engine.venv %}
+  venv: {{ engine.venv }}
+{% endif %}
+{% if engine.type == 'vllm' %}
+  served_model_name: {{ model.served_name }}
+  chat_template: {{ vllm.chat_template }}
+{% elif engine.type == 'llama-server' %}
+  llama_build_dir: {{ engine.llama_build_dir }}
+{% endif %}
+  proxy:
+    enabled: {{ proxy.enabled | default(false) | lower }}
+{% if proxy.enabled %}
+    type: {{ proxy.type }}
+{% endif %}
+  args:
+{% if engine.type == 'vllm' %}
+    attention-backend: {{ vllm.attention_backend }}
+    tensor-parallel-size: {{ vllm.tensor_parallel_size }}
+    gpu-memory-utilization: {{ vllm.gpu_memory_utilization }}
+    max-model-len: {{ vllm.max_model_len }}
+    kv-cache-dtype: {{ vllm.kv_cache_dtype }}
+{% if vllm.quantization %}
+    quantization: {{ vllm.quantization }}
+{% endif %}
+    enable-auto-tool-choice: {{ vllm.enable_auto_tool_choice | lower }}
+    tool-call-parser: {{ vllm.tool_call_parser }}
+{% if vllm.reasoning_parser %}
+    reasoning-parser: {{ vllm.reasoning_parser }}
+{% endif %}
+    enable-chunked-prefill: {{ vllm.enable_chunked_prefill | lower }}
+    enable-prefix-caching: {{ vllm.enable_prefix_caching | lower }}
+    max-num-seqs: {{ vllm.max_num_seqs }}
+    max-num-batched-tokens: {{ vllm.max_num_batched_tokens }}
+    disable-custom-all-reduce: {{ vllm.disable_custom_all_reduce | lower }}
+    async-scheduling: {{ vllm.async_scheduling | lower }}
+{% elif engine.type == 'llama-server' %}
+    n-gpu-layers: {{ llama_server.n_gpu_layers }}
+    ctx-size: {{ llama_server.ctx_size }}
+    parallel: {{ llama_server.parallel }}
+    batch-size: {{ llama_server.batch_size }}
+    ubatch-size: {{ llama_server.ubatch_size }}
+    threads: {{ llama_server.threads }}
+    cont-batching: {{ llama_server.cont_batching | lower }}
+    cache-type-k: {{ llama_server.cache_type_k }}
+    cache-type-v: {{ llama_server.cache_type_v }}
+    rope-scaling: {{ llama_server.rope_scaling }}
+    yarn-orig-ctx: {{ llama_server.yarn_orig_ctx }}
+    yarn-ext-factor: {{ llama_server.yarn_ext_factor }}
+    yarn-attn-factor: {{ llama_server.yarn_attn_factor }}
+    yarn-beta-fast: {{ llama_server.yarn_beta_fast }}
+    yarn-beta-slow: {{ llama_server.yarn_beta_slow }}
+{% endif %}
+  timeout_seconds: {{ startup.timeout_seconds }}
+
+{% if tests %}
+tests:
+{% if tests.openai_chat %}
+  openai_chat:
+{% for test in tests.openai_chat %}
+    - name: {{ test.name }}
+      description: {{ test.description }}
+{% if test.model %}
+      request:
+        model: {{ test.model }}
+{% else %}
+      request:
+        model: {{ model.served_name }}
+{% endif %}
+{% if test.messages %}
+        messages:
+{% for msg in test.messages %}
+          - role: {{ msg.role }}
+            content: {{ msg.content }}
+{% endfor %}
+{% endif %}
+        max_tokens: {{ test.max_tokens }}
+{% if test.stream %}
+        stream: true
+{% endif %}
+{% if test.tools %}
+        tools:
+{% for tool in test.tools %}
+          - type: {{ tool.type }}
+            function:
+              name: {{ tool.function.name }}
+              description: {{ tool.function.description }}
+              parameters:
+                type: {{ tool.function.parameters.type }}
+                properties:
+{% for prop_name, prop_def in tool.function.parameters.properties.items() %}
+                  {{ prop_name }}:
+                    type: {{ prop_def.type }}
+                    description: {{ prop_def.description }}
+{% endfor %}
+                required: [{{ ', '.join(tool.function.parameters.required) }}]
+{% endfor %}
+{% endif %}
+      expect:
+{% if test.expect.contains %}
+        contains: [{{ ', '.join(test.expect.contains) }}]
+{% endif %}
+        non_empty: true
+{% if test.expect.has_tool_calls %}
+        has_tool_calls: true
+{% endif %}
+
+{% endfor %}{% endif %}
+{% if tests.anthropic_messages %}
+  anthropic_messages:
+{% for test in tests.anthropic_messages %}
+    - name: {{ test.name }}
+      description: {{ test.description }}
+      request:
+        model: {{ test.model }}
+{% if test.messages %}
+        messages:
+{% for msg in test.messages %}
+          - role: {{ msg.role }}
+            content: {{ msg.content }}
+{% endfor %}
+{% endif %}
+        max_tokens: {{ test.max_tokens }}
+      expect:
+        non_empty: true
+
+{% endfor %}{% endif %}
+{% endif %}
+
+offload:
+  stop_systemd_service: {{ service.name }}
+  wait_seconds: {{ offload.wait_seconds }}
+  verify_port_freed: true
+  force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+
+{% if fail_safe.enabled %}
+fail_safe:
+  enabled: true
+  stop_systemd_service: {{ fail_safe.restore_service }}
+  stop_force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+  restore_systemd_service: {{ fail_safe.restore_service }}
+  restore_wait_seconds: {{ fail_safe.restore_wait_seconds }}
+{% endif %}

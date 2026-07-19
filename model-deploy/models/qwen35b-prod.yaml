@@ -1,0 +1,91 @@
+# ──────────────────────────────────────────────────────────────
+# qwen35b-prod: llama.cpp + Qwen3.6-35B-A3B-GGUF
+# ──────────────────────────────────────────────────────────────
+
+id: qwen35b-prod
+folder: qwen35b-prod
+description: llama.cpp with Qwen3.6-35B-A3B-GGUF, no proxy layer (direct connection)
+
+model:
+  display_name: Qwen3.6-35B-A3B-GGUF
+  path: /home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+  served_name: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+  pgrep_pattern: "Qwen3.6-35B-A3B-UD-Q4_K_XL"
+
+service:
+  name: qwen35b
+  cli_name: qwen35b
+
+engine:
+  type: llama-server
+  venv:
+  # llama-build-dir defines the path where llama-server was compiled
+  llama_build_dir: "$HOME/3rd/llm_inference/llama.cpp/build_release"
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+llama_server:
+  n_gpu_layers: 99
+  ctx_size: 1048576
+  rope_scaling: yarn
+  yarn_orig_ctx: 262144
+  yarn_ext_factor: 4.0
+  yarn_attn_factor: 0.1
+  yarn_beta_fast: 32
+  yarn_beta_slow: 1
+  cache_type_k: q4_0
+  cache_type_v: q4_0
+  threads: "$(nproc)"
+  batch_size: 2048
+  ubatch_size: 512
+  parallel: 4
+  cont_batching: true
+
+proxy:
+  enabled: false
+
+startup:
+  timeout_seconds: 120
+  custom_steps: []
+  # llama-server CLI script uses 3-step start: [check, systemd, wait]
+  start_steps: 3
+
+offload:
+  wait_seconds: 5
+  verify_port_freed: true
+  force_kill_pattern: "llama-server.*Qwen3.6-35B-A3B-UD-Q4_K_XL"
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-fp8
+  restore_wait_seconds: 180
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话
+      model: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话
+      model: Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf
+      max_tokens: 200
+      messages:
+        - role: user
+          content: My name is Alice
+        - role: assistant
+          content: Nice to meet you, Alice!
+        - role: user
+          content: What is my name?
+      expect:
+        contains:
+          - Alice
+        non_empty: true

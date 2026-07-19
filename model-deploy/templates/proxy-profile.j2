@@ -1,0 +1,20 @@
+{
+  "name": "{% if engine.type == 'vllm' %}vLLM{% elif engine.type == 'llama-server' %}llama.cpp{% else %}{{ engine.type|upper }}{% endif %} + {{ model.display_name }}",
+  "engine": "{{ engine.type }}",
+  "model": "{{ model.display_name }}",
+  "model_path": "{{ model.path }}",
+  "model_type": "{{ 'directory' if engine.type == 'vllm' else 'file' }}",
+  "port": {{ network.port }},
+{% if proxy.enabled %}
+  "proxy_port": {{ proxy.port or 'null' }},
+  "proxy_type": "{{ proxy.type }}",
+  "health_endpoint": "{{ proxy.health_endpoint }}",
+  "metrics_prefix": "{{ proxy.metrics_prefix }}",
+{% else %}
+  "proxy_port": null,
+  "proxy_type": null,
+  "health_endpoint": "/v1/models",
+  "metrics_prefix": null,
+{% endif %}
+  "description": "{{ description }}"
+}

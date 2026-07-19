@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+set -eu
+source ~/deploy/common/port9070-guard.sh
+
+{% if engine.venv %}
+source {{ engine.venv }}/bin/activate
+{% endif %}
+
+{% if engine.type == 'vllm' %}
+# ─── 环境自检 ──────────────────────────────────────────────
+# 防止 flash-attn 被意外安装后导致编译 crash
+if pip list 2>/dev/null | grep -q "^flash-attn "; then
+  echo "FATAL: flash-attn is installed — this causes compile crash on this hardware."
+  echo "Remove it: uv pip uninstall flash-attn"
+  exit 1
+fi
+
+# 确认关键版本（与 requirements.lock 一致）
+VLLM_VER=$(python -c "import vllm; print(vllm.__version__)" 2>/dev/null || echo "0.0.0")
+TORCH_VER=$(python -c "import torch; print(torch.__version__)" 2>/dev/null || echo "0.0.0")
+
+if [ "$VLLM_VER" != "0.21.0" ]; then
+  echo "WARN: vLLM version is $VLLM_VER, expected 0.21.0"
+fi
+
+if ! echo "$TORCH_VER" | grep -q "cu130"; then
+  echo "WARN: torch version $TORCH_VER does not match cu130"
+fi
+# ─────────────────────────────────────────────────────────────
+{% elif engine.type == 'llama-server' %}
+LLAMA_CPP_DIR="$HOME/3rd/llm_inference/llama.cpp"
+BUILD_DIR="{{ engine.llama_build_dir }}"
+MODEL_PATH="{{ model.path }}"
+
+export LD_LIBRARY_PATH="$BUILD_DIR/lib:$BUILD_DIR/src:${LD_LIBRARY_PATH:-}"
+
+if [ ! -f "$MODEL_PATH" ]; then
+    echo "FATAL: Model not found at $MODEL_PATH"
+    exit 1
+fi
+if [ ! -f "$BUILD_DIR/bin/llama-server" ]; then
+    echo "FATAL: llama-server not found"
+    exit 1
+fi
+{% endif %}
+
+echo "Starting {{ model.display_name }}..."
+
+{% if engine.type == 'vllm' %}
+guard_port9070 "{{ id }}" || exit 1
+vllm serve "{{ model.path }}" \
+  --attention-backend {{ vllm.attention_backend }} \
+  --host {{ network.host }} \
+  --port {{ network.port }} \
+  --chat-template "{{ vllm.chat_template }}" \
+  --tokenizer-mode {{ vllm.tokenizer_mode }} \
+  --tensor-parallel-size {{ vllm.tensor_parallel_size }} \
+  --served-model-name {{ model.served_name }} \
+  --max-model-len {{ vllm.max_model_len }} \
+  --trust-remote-code \
+  --gpu-memory-utilization {{ vllm.gpu_memory_utilization }} \
+  --kv-cache-dtype {{ vllm.kv_cache_dtype }} \
+{% if vllm.quantization %}  --quantization {{ vllm.quantization }} \
+{% endif %}{% if vllm.enable_auto_tool_choice %}  --enable-auto-tool-choice \
+{% endif %}{% if vllm.tool_call_parser %}  --tool-call-parser {{ vllm.tool_call_parser }} \
+{% endif %}{% if vllm.reasoning_parser %}  --reasoning-parser {{ vllm.reasoning_parser }} \
+{% endif %}{% if vllm.enable_chunked_prefill %}  --enable-chunked-prefill \
+{% endif %}{% if vllm.enable_prefix_caching %}  --enable-prefix-caching \
+{% endif %}  --max-num-seqs {{ vllm.max_num_seqs }} \
+  --max-num-batched-tokens {{ vllm.max_num_batched_tokens }} \
+{% if vllm.disable_custom_all_reduce %}  --disable-custom-all-reduce \
+{% endif %}  --async-scheduling
+{% elif engine.type == 'llama-server' %}
+guard_port9070 "{{ id }}" || exit 1
+exec "$BUILD_DIR/bin/llama-server" \
+  --model "$MODEL_PATH" \
+  --host {{ network.host }} \
+  --port {{ network.port }} \
+  --n-gpu-layers {{ llama_server.n_gpu_layers }} \
+  --ctx-size {{ llama_server.ctx_size }} \
+  --rope-scaling {{ llama_server.rope_scaling }} \
+  --yarn-orig-ctx {{ llama_server.yarn_orig_ctx }} \
+  --yarn-ext-factor {{ llama_server.yarn_ext_factor }} \
+  --yarn-attn-factor {{ llama_server.yarn_attn_factor }} \
+  --yarn-beta-fast {{ llama_server.yarn_beta_fast }} \
+  --yarn-beta-slow {{ llama_server.yarn_beta_slow }} \
+  --cache-type-k {{ llama_server.cache_type_k }} \
+  --cache-type-v {{ llama_server.cache_type_v }} \
+  --threads "{{ llama_server.threads }}" \
+  --batch-size {{ llama_server.batch_size }} \
+  --ubatch-size {{ llama_server.ubatch_size }} \
+  --parallel {{ llama_server.parallel }} \
+  --cont-batching
+{% endif %}

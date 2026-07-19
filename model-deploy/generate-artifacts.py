@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+"""
+Generate deployment artifacts from model.yaml profiles.
+
+Reads model.yaml from model-deploy/models/ and renders Jinja2 templates
+to produce: start.sh, systemd unit, e2e-test.sh, e2e-test-config, proxy profile.
+
+Usage:
+    python3 model-deploy/generate-artifacts.py              # Generate all profiles
+    python3 model-deploy/generate-artifacts.py vllm-prod    # Generate one profile
+    python3 model-deploy/generate-artifacts.py --dry-run    # Show diffs only
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import json
+import sys
+from pathlib import Path
+
+import jinja2
+import yaml
+
+DEPLOY_ROOT = Path("/home/xuefeiz2/deploy")
+TEMPLATES_DIR = DEPLOY_ROOT / "model-deploy" / "templates"
+MODELS_DIR = DEPLOY_ROOT / "model-deploy" / "models"
+PROFILES_DIR = DEPLOY_ROOT / "proxy-switch" / "profiles"
+
+jinja_env = jinja2.Environment(
+    loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
+    trim_blocks=True,
+    lstrip_blocks=True,
+)
+
+# ── Artifact registry ──────────────────────────────────────
+
+ARTIFACTS = [
+    # (output_path_func, template_name)
+    (lambda p: DEPLOY_ROOT / p["folder"] / "start.sh", "start.sh.j2"),
+    (
+        lambda p: DEPLOY_ROOT / p["folder"] / "services" / f"{p['service']['name']}.service",
+        "service.j2",
+    ),
+    (lambda p: DEPLOY_ROOT / p["folder"] / "e2e-test.sh", "e2e-test.sh.j2"),
+    (
+        lambda p: DEPLOY_ROOT / "model-deploy" / "e2e-test-config" / f"{p['id']}.yaml",
+        "e2e-test-config.j2",
+    ),
+    (lambda p: PROFILES_DIR / f"{p['id']}.json", "proxy-profile.j2"),
+]
+
+# ── Rendering ────────────────────────────────────────────────
+
+def build_context(profile: dict) -> dict:
+    """Build Jinja2 context from model.yaml profile."""
+    ctx = {
+        "id": profile["id"],
+        "folder": profile["folder"],
+        "model": profile["model"],
+        "service": profile["service"],
+        "engine": profile["engine"],
+        "network": profile["network"],
+        "proxy": profile.get("proxy", {"enabled": False}),
+        "startup": profile.get("startup", {"timeout_seconds": 180}),
+        "offload": profile.get("offload", {"wait_seconds": 10, "verify_port_freed": True}),
+        "fail_safe": profile.get("fail_safe", {"enabled": False}),
+        "tests": profile.get("tests", {}),
+        "description": profile.get("description", ""),
+    }
+    engine_type = profile["engine"]["type"]
+    if engine_type == "vllm":
+        vllm = profile.get("vllm", {})
+        ctx["vllm"] = vllm
+    elif engine_type == "llama-server":
+        ctx["llama_server"] = profile.get("llama_server", {})
+    return ctx
+
+def render_artifact(profile: dict, path_func, template_name):
+    ctx = build_context(profile)
+    tmpl = jinja_env.get_template(template_name)
+    content = tmpl.render(ctx).rstrip("\n") + "\n"
+    out_path = path_func(profile)
+    return out_path, content
+
+# ── File writing ────────────────────────────────────────────────
+
+def write_or_diff(out_path: Path, content: str, dry_run: bool) -> bool:
+    """Write content or show diff. Return True if there's a change."""
+    rel = out_path.relative_to(DEPLOY_ROOT)
+
+    if out_path.exists():
+        old = out_path.read_text()
+        if old == content:
+            print(f"  [ok] {rel} (unchanged)")
+            return False
+        if dry_run:
+            print(f"\n  [changed] {rel}")
+            for line in difflib.unified_diff(
+                old.splitlines(keepends=True),
+                content.splitlines(keepends=True),
+                f"a/{rel}",
+                f"b/{rel}",
+            ):
+                print(f"    {line.rstrip()}")
+            return True
+    else:
+        if dry_run:
+            print(f"  [create] {rel} ({len(content)} bytes)")
+            return True
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(content)
+    print(f"  [{rel} ({len(content)} bytes)")
+    return True
+
+# ── Main ─────────────────────────────────────────────────────
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Generate deployment artifacts from model.yaml profiles"
+    )
+    parser.add_argument("profile", nargs="?", help="Profile ID (e.g. vllm-prod). Omit for all profiles")
+    parser.add_argument("--dry-run", action="store_true", help="Show diffs only")
+    args = parser.parse_args()
+
+    # Load profiles
+    profiles = {}
+    for yml in sorted(MODELS_DIR.glob("*.yaml")):
+        data = yaml.safe_load(yml.read_text())
+        profiles[data["id"]] = data
+
+    if args.profile:
+        if args.profile not in profiles:
+            print(f"Error: profile '{args.profile}' not found. Available: {', '.join(sorted(profiles))}")
+            sys.exit(1)
+        target_ids = [args.profile]
+    else:
+        target_ids = sorted(profiles)
+
+    changed = False
+    for pid in target_ids:
+        profile = profiles[pid]
+        print(f"\n=== {pid} ({profile['engine']['type']}) ===")
+        for path_func, tmpl_name in ARTIFACTS:
+            try:
+                out_path, content = render_artifact(profile, path_func, tmpl_name)
+                if write_or_diff(out_path, content, args.dry_run):
+                    changed = True
+            except Exception as e:
+                print(f"  [ERROR] {tmpl_name}: {e}")
+                sys.exit(1)
+
+    print()
+    if args.dry_run and not changed:
+        print("No changes needed.")
+    elif args.dry_run:
+        print("Changes staged for review. Run without --dry-run to apply.")
+    else:
+        print("Artifacts written.")
+
+if __name__ == "__main__":
+    main()

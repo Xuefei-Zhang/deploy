@@ -1,13 +1,12 @@
 [Unit]
-Description=Qwen3.6-35B-A3B-GGUF via llama-server
-After=network-online.target
+Description=llama.cpp Qwen3.6-35B-A3B-GGUF
+After=network-online.target nvidia-driver.service
 Wants=network-online.target
 
 [Service]
 Type=simple
 ExecStart=/bin/bash /home/xuefeiz2/deploy/qwen35b-prod/start.sh
-Restart=on-failure
-RestartSec=10
+Restart=no
 WorkingDirectory=/home/xuefeiz2/deploy/qwen35b-prod
 
 [Install]

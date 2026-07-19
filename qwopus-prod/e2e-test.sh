@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
-# qwopus-prod e2e-test wrapper
+# qwopus-prod e2e-test wrapper — generated from model.yaml, do not edit
 # ──────────────────────────────────────────────────────────────
 set -eu
 

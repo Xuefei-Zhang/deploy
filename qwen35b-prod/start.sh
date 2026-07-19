@@ -2,9 +2,10 @@
 set -eu
 source ~/deploy/common/port9070-guard.sh
 
+
 LLAMA_CPP_DIR="$HOME/3rd/llm_inference/llama.cpp"
-BUILD_DIR="$LLAMA_CPP_DIR/build_release"
-MODEL_PATH="$HOME/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
+BUILD_DIR="$HOME/3rd/llm_inference/llama.cpp/build_release"
+MODEL_PATH="/home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf"
 
 export LD_LIBRARY_PATH="$BUILD_DIR/lib:$BUILD_DIR/src:${LD_LIBRARY_PATH:-}"
 
@@ -17,7 +18,7 @@ if [ ! -f "$BUILD_DIR/bin/llama-server" ]; then
     exit 1
 fi
 
-echo "Starting Qwen3.6-35B-A3B-GGUF via llama-server on :9070 ..."
+echo "Starting Qwen3.6-35B-A3B-GGUF..."
 
 guard_port9070 "qwen35b-prod" || exit 1
 exec "$BUILD_DIR/bin/llama-server" \

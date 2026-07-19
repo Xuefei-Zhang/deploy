@@ -1,0 +1,25 @@
+[Unit]
+{% if engine.type == 'vllm' %}
+Description=vLLM {{ model.display_name }} ({{ vllm.attention_backend }})
+{% elif engine.type == 'llama-server' %}
+Description=llama.cpp {{ model.display_name }}
+{% else %}
+Description={{ engine.type }} {{ model.display_name }}
+{% endif %}
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+{% for key, value in (engine.env or {}).items() %}
+Environment={{ key }}={{ value }}
+{% endfor %}
+ExecStart=/bin/bash /home/xuefeiz2/deploy/{{ folder }}/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/{{ folder }}
+{% for key, value in (engine.systemd_extra or {}).items() %}
+{{ key }}={{ value }}
+{% endfor %}
+
+[Install]
+WantedBy=default.target
