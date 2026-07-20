@@ -183,8 +183,8 @@ def render_topology(stdscr, topology):
     lines.append("")
 
     max_agents = min(4, len(topology["agents"]))
-    box_w = min(w - 6, 70)  # Max width for agent boxes
-    slot_w = max(18, (box_w - 4) // max_agents)
+    box_w = min(w - 6, 80)  # Max width for agent boxes (allow wider terminals)
+    slot_w = max(22, (box_w - 2) // max_agents)  # Ensure enough width for names+PID
 
     # Render agents in a row
     agent_line = "  "
