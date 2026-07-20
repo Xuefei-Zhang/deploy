@@ -316,6 +316,22 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 | `proxy-switch/litellm-proxy-config.template.yaml` | Template — has `__CURRENT_MODEL__` placeholder |
 | `proxy-switch/core/generate-litellm-config.py` | Reads backend /v1/models, fills template → generates config |
 
+### Regression History: "All Green but Broken" (2026-07-20, commit dd8738c)
+
+**Symptom**: TUI showed "all green" but proxy was routing to wrong model (Qwen3.5-9B instead of Qwen3.6-27B-FP8).
+
+**Root Cause**: `check_litellm_health()` only checked `/health` and `/v1/models` endpoints. These respond 200 even when routing is broken. The old proxy process from a different session/venv (PID 1368530 from ~/.venv) was still serving stale routes.
+
+**Why it took 20+ iterations to fix**:
+1. The PID file pattern was deeply embedded — every deploy script trusted it
+2. The health check pattern was copied everywhere — no one questioned it
+3. The TUI "all green" gave false confidence — it looked like success
+4. The real test (send a request through the proxy) was never written
+
+**Fix**: Added `verify_routing()` to `register_litellm` (deploy time) AND `check_litellm_health` (runtime). Both now send a real `chat/completions` request through the proxy to verify end-to-end routing.
+
+**Rule**: A health check that doesn't test the actual data path is not a health check. `/health` returning 200 means the process is alive, not that it's doing the right thing.
+
 ### Critical Bug Pattern: PID File Mismatch (2026-07-20, commit 4b28fd9)
 
 **Problem**: The proxy can be started from multiple sources (systemd, manual CLI, different venvs). The PID file (`/tmp/litellm-advanced.pid`) only tracks one process. When another process occupies port 15721 from a different session, `register_litellm` would:
