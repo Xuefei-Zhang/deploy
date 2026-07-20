@@ -69,8 +69,16 @@ def check_agent_status(name, pgrep_pattern, binary_path=None):
 
 
 def check_litellm_health():
-    """Check LiteLLM proxy health on port 15721."""
-    result = {"ok": False, "detail": "", "models": [], "error": ""}
+    """Check LiteLLM proxy health on port 15721.
+
+    Checks:
+    1. /health endpoint responds
+    2. /v1/models returns model list
+    3. Routing verification: sends a real chat/completions request
+       through the proxy to confirm end-to-end routing works.
+       This is the check that catches stale proxy processes with old routing.
+    """
+    result = {"ok": False, "detail": "", "models": [], "error": "", "routing_ok": False}
     # Check /health with auth
     ok, data, err = check_http_health(f"http://localhost:{LITELLM_PORT}/health",
                                        headers=LITELLM_HEADERS)
@@ -88,6 +96,42 @@ def check_litellm_health():
             headers=LITELLM_HEADERS)
         if ok2 and models_data:
             result["models"] = [m.get("id", "") for m in models_data.get("data", [])]
+            # Routing verification: send a real request through the proxy
+            # This catches the case where the proxy process is from a different
+            # session/venv with stale routing (e.g. Qwen3.5-9B instead of Qwen3.6-27B-FP8)
+            backend_model = None
+            ok3, vllm_data, err3 = check_http_health(
+                f"http://localhost:{VLLM_PORT}/v1/models", timeout=3)
+            if ok3 and vllm_data:
+                vllm_models = vllm_data.get("data", [])
+                if vllm_models:
+                    backend_model = vllm_models[0].get("id", "")
+
+            if backend_model:
+                try:
+                    payload = json.dumps({
+                        "model": backend_model,
+                        "messages": [{"role": "user", "content": "hi"}],
+                        "max_tokens": 2
+                    }).encode()
+                    req = urllib.request.Request(
+                        f"http://localhost:{LITELLM_PORT}/v1/chat/completions",
+                        data=payload,
+                        headers={**LITELLM_HEADERS, "Content-Type": "application/json"}
+                    )
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        response_data = json.loads(resp.read().decode())
+                        content = response_data.get("choices", [{}])[0].get("message", {}).get("content", "")
+                        if content:
+                            result["routing_ok"] = True
+                        else:
+                            result["detail"] += " | routing: no content"
+                            result["routing_ok"] = False
+                except Exception as e:
+                    result["detail"] += f" | routing: {str(e)[:40]}"
+                    result["routing_ok"] = False
+            else:
+                result["detail"] += " | routing: no backend model"
     else:
         result["error"] = err or "Connection failed"
     return result
@@ -141,8 +185,10 @@ def gather_topology():
     topology["cc_switch"] = check_cc_switch_proxy()
     topology["vllm"] = check_vllm_health()
 
-    # Overall chain health: litellm OK + vllm OK
-    topology["chain_ok"] = topology["litellm"]["ok"] and topology["vllm"]["ok"]
+    # Overall chain health: litellm OK + routing OK + vllm OK
+    litellm = topology["litellm"]
+    topology["chain_ok"] = (litellm.get("ok") and litellm.get("routing_ok")
+                            and topology["vllm"].get("ok"))
 
     return topology
 
@@ -225,6 +271,13 @@ def render_topology(stdscr, topology):
     lines.append(f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}")
     if ll.get("error"):
         lines.append(f"           Error: {ll['error']}")
+    # Routing status
+    routing_ok = ll.get("routing_ok", False)
+    routing_sym = "✓" if routing_ok else "✗"
+    if not routing_ok:
+        lines.append(f"           ⚠ Routing: {routing_sym} — proxy may have stale routes!")
+    else:
+        lines.append(f"           Routing: {routing_sym}")
 
     # cc-switch status (deprecated)
     cs = topology["cc_switch"]
