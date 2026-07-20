@@ -297,6 +297,47 @@ If the user asks about these or directs work on them, that instruction overrides
 
 ---
 
+## Proxy Lifecycle (Port 15721) — CRITICAL
+
+The proxy (LiteLLM) is the most fragile component. It has caused the most regressions.
+
+### Architecture
+
+```
+Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
+```
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `deploy-lib/litellm-register.sh` | Core registration script — generates config, manages proxy lifecycle |
+| `proxy-switch/litellm-proxy-config.yaml` | Generated config (DO NOT edit manually) |
+| `proxy-switch/litellm-proxy-config.template.yaml` | Template — has `__CURRENT_MODEL__` placeholder |
+| `proxy-switch/core/generate-litellm-config.py` | Reads backend /v1/models, fills template → generates config |
+
+### Critical Bug Pattern: PID File Mismatch (2026-07-20, commit 4b28fd9)
+
+**Problem**: The proxy can be started from multiple sources (systemd, manual CLI, different venvs). The PID file (`/tmp/litellm-advanced.pid`) only tracks one process. When another process occupies port 15721 from a different session, `register_litellm` would:
+
+1. Read PID file → find stale/dead PID
+2. Think "no proxy running" → skip kill
+3. Start new proxy → port 15721 already occupied → bind fails or binds to wrong port
+4. Old proxy continues serving stale routes (e.g., `Qwen3.5-9B` instead of `Qwen3.6-27B-FP8`)
+5. Health checks (`/health`, `/v1/models`) return 200 → TUI shows all-green
+6. **Actual routing is broken**
+
+**Fix**: `register_litellm` now uses `fuser 15721/tcp` to detect ANY process on the port, kills it with SIGTERM then SIGKILL, then starts fresh. After start, `verify_routing()` sends a real `chat/completions` request through the proxy to confirm end-to-end routing works before declaring success.
+
+### Rules
+
+- **NEVER trust the PID file** to determine if the proxy is running. Always use `fuser 15721/tcp`.
+- **Always verify routing end-to-end**. A 200 on `/health` or `/v1/models` does NOT mean routing works.
+- **The template `model_name` is intentionally hardcoded**. `Qwen3.6-27B-FP8` in `litellm-proxy-config.template.yaml` is a fixed alias — it's the name agents use to request the model. The backend routing (`litellm_params.model`) uses `__CURRENT_MODEL__` which is replaced dynamically.
+- **When debugging proxy issues**, check: (1) what's on port 15721 (`fuser`), (2) what config LiteLLM loaded (`/tmp/litellm-advanced.log`), (3) send a real request through the proxy, not just health checks.
+
+---
+
 ## Git
 
 Single mono-repo. All deployment directories under one git history.
