@@ -1,0 +1,52 @@
+name: Chain Link Tests
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'proxy-switch/**'
+      - 'e2e-streaming/**'
+      - '.github/workflows/chain-test.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'proxy-switch/**'
+      - 'e2e-streaming/**'
+      - '.github/workflows/chain-test.yml'
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * *'  # Daily UTC 06:00
+
+jobs:
+  chain-test:
+    name: Chain Link Tests
+    runs-on: [self-hosted, gpu, linux]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install httpx
+
+      - name: Verify services
+        run: |
+          # Check if services are running
+          curl -sf http://localhost:9070/v1/models || echo "vLLM not running"
+          curl -sf -H "Authorization: Bearer sk-litellm-proxy" http://localhost:15721/v1/models || echo "LiteLLM not running"
+
+      - name: Run chain tests
+        run: |
+          cd e2e-streaming
+          python3 -m e2e_streaming --json /tmp/chain-test-report.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-test-report
+          path: /tmp/chain-test-report.json
