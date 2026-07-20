@@ -24,11 +24,12 @@ LITELLM_API_KEY = "sk-litellm-proxy"
 LITELLM_HEADERS = {"Authorization": f"Bearer {LITELLM_API_KEY}"}
 
 # Agent definitions: (display_name, pgrep_pattern, binary_path)
+# NOTE: Keep this list accurate - pgrep must match running processes
 AGENTS = [
-    ("Claude Code (Me)", "claude --dangerously-skip-permissions", "/home/xuefeiz2/.local/bin/claude"),
+    ("Claude Code", "claude --dangerously-skip-permissions", "/home/xuefeiz2/.local/bin/claude"),
+    ("OMP", "omp --model", "/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp"),
     ("OpenCode", "opencode", "/home/xuefeiz2/.bun/bin/opencode"),
     ("Grok", "xai-grok-pager", None),
-    ("Claude Code 3", "claude.*--continue", "/home/xuefeiz2/.local/bin/claude"),
 ]
 
 
@@ -183,6 +184,7 @@ def render_topology(stdscr, topology):
 
     max_agents = min(4, len(topology["agents"]))
     box_w = min(w - 6, 70)  # Max width for agent boxes
+    slot_w = max(18, (box_w - 4) // max_agents)
 
     # Render agents in a row
     agent_line = "  "
@@ -190,17 +192,14 @@ def render_topology(stdscr, topology):
     for i, agent in enumerate(topology["agents"][:max_agents]):
         a_ok = agent["running"]
         status_sym = "●" if a_ok else "○"
-        agent_str = f" [{status_sym} {agent['name']}]"
-        if a_ok:
-            agent_str += f" PID:{agent['pid']}"
+        name = agent["name"]
+        if a_ok and agent.get("pid"):
+            pid = agent["pid"][-4:]  # Show last 4 digits of PID
+            agent_str = f" [{status_sym} {name} P{pid}]"
         else:
-            agent_str += " (idle)"
+            agent_str = f" [{status_sym} {name} idle]"
 
-        # Truncate if needed
-        slot_w = max(15, (box_w - 4) // max_agents - 1)
         agent_line += agent_str[:slot_w].ljust(slot_w)
-
-        # Connection line
         conn_line += "  │   "[:max(5, slot_w)]
 
     lines.append(agent_line)
@@ -319,17 +318,35 @@ def load_profiles():
         cfg = yaml.safe_load(f)
     return cfg.get("defaults", {}), cfg.get("profiles", {})
 
-
 def process_running(pgrep_pattern):
     """Check if a process matching pgrep_pattern is running. Returns PID or None."""
+    try:
+        # Use pgrep -f but exclude the pgrep process itself and the current Python process
+        r = subprocess.run(["pgrep", "-f", "-x", pgrep_pattern],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            pids = [p.strip() for p in r.stdout.strip().split("\n") if p.strip()]
+            # Filter out our own PID and the pgrep process
+            import os
+            my_pid = str(os.getpid())
+            valid_pids = [p for p in pids if p != my_pid]
+            if valid_pids:
+                return valid_pids[0]
+    except Exception:
+        pass
+    # Fallback: try without -x flag
     try:
         r = subprocess.run(["pgrep", "-f", pgrep_pattern],
                            capture_output=True, text=True, timeout=5)
         if r.returncode == 0:
-            return r.stdout.strip().split("\n")[0]
+            pids = [p.strip() for p in r.stdout.strip().split("\n") if p.strip()]
+            import os
+            my_pid = str(os.getpid())
+            valid_pids = [p for p in pids if p != my_pid]
+            if valid_pids:
+                return valid_pids[0]
     except Exception:
         pass
-    return None
 
 
 def port_in_use(port):
