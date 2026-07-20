@@ -24,7 +24,7 @@ BACKUP_PID_FILE="/tmp/cc-switch-legacy.pid"
 FORCE=false
 STOP=false
 RESTORE_CC=false
-
+NO_CONFIG=false
 # ── Colors ──
 RED='\033[0;31m'; GREEN='\033[0;32m'; YELLOW='\033[1;33m'; BLUE='\033[0;34m'; NC='\033[0m'
 ok()     { echo -e "${GREEN}[✓] $1${NC}" | tee -a "$LOG"; }
@@ -68,11 +68,13 @@ Options:
   --force          Kill anything on the port first
   --stop           Stop LiteLLM proxy
   --restore        After stop, restart cc-switch
+  --no-config      Skip config regeneration (use existing config)
   --status, -s     Show current proxy state
   --help, -h       Show this help
 EOF
             exit 0
             ;;
+        --no-config)  NO_CONFIG=true; shift ;;
         *) error "Unknown option: $1"; exit 1 ;;
     esac
 done
@@ -113,12 +115,17 @@ if ! command -v litellm &>/dev/null; then
 fi
 
 # ── Auto-detect backend and generate config ──
-info "Detecting backend model on port 9070..."
-python3 "${SCRIPT_DIR}/core/generate-litellm-config.py" --template "${TEMPLATE}" --output "${CONFIG}"
-
-# Read back the detected model for display
-BACKEND_MODEL=$(grep -m1 'model: openai/' "$CONFIG" | sed 's/.*openai\///' | sed 's/"//g')
-info "Config generated with backend model: $BACKEND_MODEL"
+if $NO_CONFIG; then
+    info "Skipping config regeneration (--no-config set)"
+    BACKEND_MODEL=$(grep -m1 'model: openai/' "$CONFIG" | sed 's/.*openai\///' | sed 's/"//g')
+    info "Using existing config with backend model: $BACKEND_MODEL"
+else
+    info "Detecting backend model on port 9070..."
+    python3 "${SCRIPT_DIR}/core/generate-litellm-config.py" --template "${TEMPLATE}" --output "${CONFIG}"
+    # Read back the detected model for display
+    BACKEND_MODEL=$(grep -m1 'model: openai/' "$CONFIG" | sed 's/.*openai\///' | sed 's/"//g')
+    info "Config generated with backend model: $BACKEND_MODEL"
+fi
 
 # ── Health check ──
 wait_for_port() {
