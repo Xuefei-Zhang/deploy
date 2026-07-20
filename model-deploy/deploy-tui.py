@@ -281,10 +281,10 @@ def render_topology(stdscr, topology):
             attr = curses.color_pair(9)
         elif "╔" in line or "║" in line or "╚" in line:
             attr = curses.color_pair(9) | curses.A_BOLD
-        elif "(idle)" in line:
+        elif "idle]" in line:
             attr = curses.color_pair(10)
-        elif "○" in line:
-            attr = curses.color_pair(8)
+        # Don't check for ○ alone - agent line has mixed status
+        # Each agent status is rendered individually below
 
         try:
             stdscr.addstr(y + 1, 0, (line + " " * 40)[:w - 1], attr)
