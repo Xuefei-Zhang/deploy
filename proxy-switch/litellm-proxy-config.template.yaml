@@ -4,17 +4,14 @@
 #
 # Routes:
 #   1. Qwen3.6-27B-FP8 → 固定别名，Agent 写死的模型名映射到后端当前模型
-#   2. claude-*         → Anthropic API 直连 vLLM（vLLM 0.21.0 原生支持 /v1/messages）
+#   2. claude-*         → Anthropic 格式转换
 #   3. *                → 兜底通配，任意模型名透传到后端
 #
-# IMPORTANT: Uses `anthropic/` prefix (not `openai/`) because vLLM 0.21.0
-# natively supports the Anthropic Messages API. Using `openai/` forces
-# LiteLLM to convert OpenAI→Anthropic format, which emits duplicate
-# `message_start` SSE events that break the Anthropic SDK, causing silent
-# stream termination in tool_use scenarios.
-#
-# CRITICAL: `anthropic/` prefix requires `api_base` WITHOUT trailing `/v1`.
-# LiteLLM's anthropic handler appends `/v1/messages` automatically.
+# NOTE: Uses `openai/` prefix because vLLM's Anthropic API endpoint (/v1/messages)
+# rejects system messages in the messages array (strict Anthropic spec compliance).
+# Claude Code inserts system messages between tool_use/tool_result pairs, which
+# causes 400 errors with `anthropic/` prefix. Using `openai/` routes through
+# vLLM's native OpenAI endpoint which accepts system messages in the array.
 # See AGENTS.md "Proxy Lifecycle" regression history for details.
 # ──────────────────────────────────────────────────────────────────
 
@@ -22,17 +19,17 @@ model_list:
   # ── 固定别名：Agent 写死的模型名 ──────────────────────────────────
   - model_name: 'Qwen3.6-27B-FP8'
     litellm_params:
-      model: anthropic/__CURRENT_MODEL__
-      api_base: http://localhost:{{BACKEND_PORT}}
+      model: openai/__CURRENT_MODEL__
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
 
-  # ── Anthropic API 直连 vLLM ─────────────────────────────────────
+  # ── Claude 格式转换：Anthropic API → OpenAI API ──────────────────
   - model_name: 'claude-*'
     litellm_params:
-      model: anthropic/__CURRENT_MODEL__
-      api_base: http://localhost:{{BACKEND_PORT}}
+      model: openai/__CURRENT_MODEL__
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
@@ -40,8 +37,8 @@ model_list:
   # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
   - model_name: '*'
     litellm_params:
-      model: anthropic/__CURRENT_MODEL__
-      api_base: http://localhost:{{BACKEND_PORT}}
+      model: openai/__CURRENT_MODEL__
+      api_base: http://localhost:{{BACKEND_PORT}}/v1
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
