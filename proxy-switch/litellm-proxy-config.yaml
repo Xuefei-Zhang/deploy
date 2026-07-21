@@ -4,25 +4,35 @@
 #
 # Routes:
 #   1. Qwen3.6-27B-FP8 → 固定别名，Agent 写死的模型名映射到后端当前模型
-#   2. claude-*         → Anthropic 格式转换
+#   2. claude-*         → Anthropic API 直连 vLLM（vLLM 0.21.0 原生支持 /v1/messages）
 #   3. *                → 兜底通配，任意模型名透传到后端
+#
+# IMPORTANT: Uses `anthropic/` prefix (not `openai/`) because vLLM 0.21.0
+# natively supports the Anthropic Messages API. Using `openai/` forces
+# LiteLLM to convert OpenAI→Anthropic format, which emits duplicate
+# `message_start` SSE events that break the Anthropic SDK, causing silent
+# stream termination in tool_use scenarios.
+#
+# CRITICAL: `anthropic/` prefix requires `api_base` WITHOUT trailing `/v1`.
+# LiteLLM's anthropic handler appends `/v1/messages` automatically.
+# See AGENTS.md "Proxy Lifecycle" regression history for details.
 # ──────────────────────────────────────────────────────────────────
 
 model_list:
   # ── 固定别名：Agent 写死的模型名 ──────────────────────────────────
   - model_name: 'Qwen3.6-27B-FP8'
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
 
-  # ── Claude 格式转换：Anthropic API → OpenAI API ──────────────────
+  # ── Anthropic API 直连 vLLM ─────────────────────────────────────
   - model_name: 'claude-*'
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2
@@ -30,8 +40,8 @@ model_list:
   # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
   - model_name: '*'
     litellm_params:
-      model: openai/Qwen3.6-27B-FP8
-      api_base: http://localhost:9070/v1
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
       api_key: sk-vllm-local
       timeout: 600
       max_retries: 2

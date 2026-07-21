@@ -117,13 +117,13 @@ fi
 # ── Auto-detect backend and generate config ──
 if $NO_CONFIG; then
     info "Skipping config regeneration (--no-config set)"
-    BACKEND_MODEL=$(grep -m1 'model: openai/' "$CONFIG" | sed 's/.*openai\///' | sed 's/"//g')
+    BACKEND_MODEL=$(grep -m1 'model: openai/\|model: anthropic/' "$CONFIG" | sed 's/.*openai\///;s/.*anthropic\///' | sed 's/"//g')
     info "Using existing config with backend model: $BACKEND_MODEL"
 else
     info "Detecting backend model on port 9070..."
     python3 "${SCRIPT_DIR}/core/generate-litellm-config.py" --template "${TEMPLATE}" --output "${CONFIG}"
     # Read back the detected model for display
-    BACKEND_MODEL=$(grep -m1 'model: openai/' "$CONFIG" | sed 's/.*openai\///' | sed 's/"//g')
+    BACKEND_MODEL=$(grep -m1 'model: openai/\|model: anthropic/' "$CONFIG" | sed 's/.*openai\///;s/.*anthropic\///' | sed 's/"//g')
     info "Config generated with backend model: $BACKEND_MODEL"
 fi
 
