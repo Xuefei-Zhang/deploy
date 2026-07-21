@@ -41,7 +41,6 @@ jobs:
 
       - name: Run chain tests
         run: |
-          cd e2e-streaming
           python3 -m e2e_streaming --json /tmp/chain-test-report.json
 
       - name: Upload report

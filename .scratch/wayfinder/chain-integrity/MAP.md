@@ -17,6 +17,19 @@
 
 ## Decisions so far
 
+### T01 — 诊断 (2026-07-21)
+
+- **根因**: `openai/` 前缀触发 LiteLLM OpenAI→Anthropic 格式转换，在 SSE 流中生成重复 `message_start` 事件，Anthropic SDK 处理不当导致流静默终止
+- **为什么 loopback 受影响**: TCP chunk 边界和时序差异使重复事件更容易触发 SDK 边界条件
+- **验证方法**: `grep -oP '"type"\s*:\s*"[^"]*"' | sort | uniq -c` 统计 SSE 事件类型
+
+### T02 — 修复 (2026-07-21)
+
+- **方案**: 将 `model` 前缀从 `openai/` 改为 `anthropic/`，`api_base` 去掉 `/v1` 尾部
+- **约束**: `anthropic/` 前缀 + `api_base` 必须配对修改
+- **验证**: `message_start` 从 2 次降为 1 次，全部 8 个测试通过
+- **提交**: 791d554 (迁移) + 3eb798c (测试断言)
+
 ### T03 — Code Review (2026-07-20)
 
 - **e2e-streaming.py 适合作为扩展基础**: httpx + SSE 解析 + TestResult 模式成熟，Anthropic 测试可直接迁移
@@ -52,8 +65,7 @@
 
 ## Not yet specified
 
-- 修复方案的具体技术路径（取决于诊断结果）
-- CI workflow 是否需要拆分或合并现有 e2e-test.yml 和 proxy-ci.yml
+- CI workflow 是否需要拆分或合并现有 e2e-test.yml 和 proxy-ci.yml（当前三者的触发路径有重叠但不冲突）
 
 ## Out of scope
 

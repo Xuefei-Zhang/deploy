@@ -351,6 +351,17 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 - **Always verify routing end-to-end**. A 200 on `/health` or `/v1/models` does NOT mean routing works.
 - **The template `model_name` is intentionally hardcoded**. `Qwen3.6-27B-FP8` in `litellm-proxy-config.template.yaml` is a fixed alias — it's the name agents use to request the model. The backend routing (`litellm_params.model`) uses `__CURRENT_MODEL__` which is replaced dynamically.
 - **When debugging proxy issues**, check: (1) what's on port 15721 (`fuser`), (2) what config LiteLLM loaded (`/tmp/litellm-advanced.log`), (3) send a real request through the proxy, not just health checks.
+- **`anthropic/` prefix and `api_base` must be changed together**. The template uses `anthropic/__CURRENT_MODEL__` with `api_base: http://localhost:{{BACKEND_PORT}}` (no trailing `/v1`). LiteLLM's anthropic handler appends `/v1/messages` automatically. Changing the prefix without adjusting `api_base` (or vice versa) causes 404 errors on all requests.
+
+### Regression: anthropic/ 前缀迁移不完整 (2026-07-20)
+
+**Symptom**: All proxy requests returned 404 after config regeneration.
+
+**Root Cause**: `model` prefix was changed from `openai/` to `anthropic/`, but `api_base` still had `/v1` suffix, causing LiteLLM to construct `http://localhost:9070/v1/v1/messages` → vLLM returned Not Found.
+
+**Fix**: Changed `api_base` from `http://localhost:{{BACKEND_PORT}}/v1` to `http://localhost:{{BACKEND_PORT}}`.
+
+**Why anthropic/ prefix**: The `openai/` prefix forces LiteLLM to convert OpenAI→Anthropic format, which emits duplicate `message_start` SSE events that break the Anthropic SDK (used by Claude Code), causing silent stream termination in tool_use scenarios. The `anthropic/` prefix uses vLLM's native Anthropic Messages API (vLLM 0.21.0+), bypassing the conversion layer entirely.
 
 ---
 
