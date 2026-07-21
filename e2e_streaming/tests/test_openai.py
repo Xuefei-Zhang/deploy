@@ -299,8 +299,18 @@ def test_multi_turn(
 def run_all(proxy: str = config.PROXY_URL, **kwargs) -> list[TestResult]:
     """Run all OpenAI API tests."""
     return [
-        test_basic_stream(proxy=proxy, **kwargs),
-        test_long_stream(proxy=proxy, **kwargs),
-        test_tool_call(proxy=proxy, **kwargs),
-        test_multi_turn(proxy=proxy, **kwargs),
+        test_basic_stream(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                          model=kwargs.get("model", config.OPENAI_MODEL),
+                          timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_long_stream(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                         model=kwargs.get("model", config.OPENAI_MODEL),
+                         max_tokens=kwargs.get("max_tokens", config.LONG_STREAM_MAX_TOKENS),
+                         timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_tool_call(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                       model=kwargs.get("model", config.OPENAI_MODEL),
+                       timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_multi_turn(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                        model=kwargs.get("model", config.OPENAI_MODEL),
+                        rounds=kwargs.get("rounds", config.MULTI_TURN_ROUNDS),
+                        timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
     ]

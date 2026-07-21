@@ -105,6 +105,7 @@ class StreamAnalysis:
     has_tool_use: bool = False
     tool_calls: list[dict] = field(default_factory=list)
     event_types: list[str] = field(default_factory=list)
+    start_event_count: int = 0        # number of message_start events (should be 1)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -127,6 +128,7 @@ def analyze_anthropic_stream(events: list[dict]) -> StreamAnalysis:
         etype = ev.get("type", "")
         if etype == "message_start":
             analysis.has_start = True
+            analysis.start_event_count += 1
         elif etype == "message_stop":
             analysis.has_stop = True
         elif etype == "message_delta":

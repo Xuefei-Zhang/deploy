@@ -79,6 +79,18 @@ def test_basic_stream(
                 details=analysis.to_dict(),
             )
 
+        if analysis.start_event_count != 1:
+            return TestResult(
+                name="anthropic/basic-stream",
+                passed=False,
+                duration=duration,
+                error=(
+                    f"Expected 1 message_start event, got {analysis.start_event_count} — "
+                    "duplicate events may break Anthropic SDK (stream termination in tool_use)"
+                ),
+                details=analysis.to_dict(),
+            )
+
         return TestResult(
             name="anthropic/basic-stream",
             passed=True,
@@ -376,8 +388,19 @@ def test_multi_turn(
 def run_all(proxy: str = config.PROXY_URL, **kwargs) -> list[TestResult]:
     """Run all Anthropic API tests."""
     return [
-        test_basic_stream(proxy=proxy, **kwargs),
-        test_long_stream(proxy=proxy, **kwargs),
-        test_tool_call_loop(proxy=proxy, **kwargs),
-        test_multi_turn(proxy=proxy, **kwargs),
+        test_basic_stream(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                          model=kwargs.get("model", config.ANTHROPIC_MODEL),
+                          timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_long_stream(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                         model=kwargs.get("model", config.ANTHROPIC_MODEL),
+                         max_tokens=kwargs.get("max_tokens", config.LONG_STREAM_MAX_TOKENS),
+                         timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_tool_call_loop(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                            model=kwargs.get("model", config.ANTHROPIC_MODEL),
+                            max_rounds=kwargs.get("max_rounds", config.TOOL_CALL_MAX_ROUNDS),
+                            timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
+        test_multi_turn(proxy=proxy, api_key=kwargs.get("api_key", config.PROXY_API_KEY),
+                        model=kwargs.get("model", config.ANTHROPIC_MODEL),
+                        rounds=kwargs.get("rounds", config.MULTI_TURN_ROUNDS),
+                        timeout=kwargs.get("timeout", config.TEST_TIMEOUT)),
     ]
