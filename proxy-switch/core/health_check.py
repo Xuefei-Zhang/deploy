@@ -126,18 +126,25 @@ def check_llama_server(port: int = 9070, timeout: int = 5) -> HealthResult:
 
 def check_proxy_health(port: int = 15721, timeout: int = 5) -> dict:
     """检查代理层健康状态（cc-switch 或 LiteLLM）"""
-    # Check port is listening
-    try:
-        req = urllib.request.Request(f"http://localhost:{port}/v1/models", method="GET")
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return {
-            "healthy": True,
-            "port": port,
-            "models": [m.get("id", "?") for m in data.get("data", [])],
-        }
-    except Exception as e:
-        return {"healthy": False, "port": port, "error": str(e)}
+    # Try with auth header first (LiteLLM), then without (cc-switch)
+    for headers in [
+        {"Authorization": "Bearer sk-litellm-proxy"},
+        {},  # No auth fallback for cc-switch
+    ]:
+        try:
+            req = urllib.request.Request(f"http://localhost:{port}/v1/models", method="GET")
+            for k, v in headers.items():
+                req.add_header(k, v)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            return {
+                "healthy": True,
+                "port": port,
+                "models": [m.get("id", "?") for m in data.get("data", [])],
+            }
+        except Exception:
+            continue
+    return {"healthy": False, "port": port, "error": "all auth attempts failed"}
 
 
 def _extract_metric(metrics_text: str, metric_name: str) -> Optional[str]:

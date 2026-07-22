@@ -1,5 +1,6 @@
-# Deploy Daily Triage — GitHub Actions (cloud scheduler)
-# Collects open Issues and PRs, generates task_list.md for the local harness.
+# Deploy Daily Triage — Self-hosted runner with Agent-based triage
+# Runs on the local machine via GitHub Actions self-hosted runner.
+# The wrapper script handles model readiness, prompt building, and Agent spawn.
 
 name: Deploy Daily Triage
 
@@ -19,7 +20,7 @@ permissions:
 
 jobs:
   triage:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, deploy]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,22 +31,7 @@ jobs:
           git config user.name "deploy-loop[bot]"
           git config user.email "deploy-loop@users.noreply.github.com"
 
-      - name: Generate task list
-        run: bash scripts/gather-tasks.sh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Commit and push task list
-        run: |
-          git add task_list.md
-          if git diff --cached --quiet; then
-            echo "No changes to task_list.md, skipping commit"
-          else
-            git commit -m "loop: update task list ($(date -u +%Y-%m-%d))"
-            git push origin HEAD || echo "WARNING: push failed"
-          fi
-
-      - name: Post triage comment on new issues
-        run: bash scripts/comment-new-issues.sh
+      - name: Run triage agent
+        run: timeout 300 bash scripts/loop-agent-run.sh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

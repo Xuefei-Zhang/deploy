@@ -4,13 +4,14 @@
 
 - 所有 Agent 使用本机模型（vLLM / llama.cpp）
 - 无 token 计费 → 无 daily/per_run cap
-- 无 API rate limit → 无并发限制
+- 无 API rate limit → 但有 GPU 并发限制（最多 3 个 Agent 同时运行）
 
 ## 实际约束
 
 - GPU 内存：port 9070 独占，同一时间只能跑一个推理模型
-- 上下文窗口：200K–256K → 超出则持久化到 STATE.md 等文件
+- 上下文窗口：200K-256K → 超出则持久化到 STATE.md 等文件
 - 磁盘 I/O：Agent 读写大量文件时注意
+- Agent 超时：5 分钟 per spawn
 
 ## 上下文持久化策略
 
@@ -35,6 +36,7 @@
 - 通过 git worktree 隔离文件系统
 - 通过 STATE.md 协调任务分配
 - GPU 内存共享（都走同一个 vLLM 端口）
+- **并发上限：3 个 Agent 同时运行**（超过则排队等待空槽）
 
 ## Run Log
 

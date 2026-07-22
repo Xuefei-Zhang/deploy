@@ -1,60 +1,67 @@
-loop: Deploy Loop Engineering {
+loop: Deploy Loop Engineering — Hybrid Mode {
 
-  cloud: Cloud Layer — GitHub Actions {
+  cloud: Cloud Layer — GitHub Actions (Self-Hosted Runner) {
     shape: cloud
 
-    trigger: Trigger
+    trigger: Trigger (schedule + events)
+    wrapper: loop-agent-run.sh {
+      model_check: model-ready-check.sh
+      prompt_build: triage.mds + STATE.md + signals
+      agent_spawn: grok -p (primary) / omp -p (fallback)
+      commit: git commit + push
+    }
+  }
 
-    gather: gather-tasks.sh
-    comment: comment-new-issues.sh
-    push: Commit + Push
+  runner: Self-Hosted Runner {
+    shape: cylinder
+    systemd: gh-runner-deploy.service
+    labels: [self-hosted, deploy]
   }
 
   git: Git Repo (Shared State Bus) {
     shape: cylinder
 
-    task_list: task_list.md
     state: .loop/STATE.md
     runlog: .loop/loop-run-log.md
-    skill: .loop/skills/watchdog-triage.mds
+    escalations: .loop/escalations.md
+    skill: .loop/skills/triage.mds
     budget: .loop/loop-budget.md
   }
 
   local: Local Layer — systemd + Harness {
-    timer: systemd Timer
-    service: loop-harness.service
+    timer: systemd Timer (6h weekdays)
 
     harness: loop-harness.py {
-      step1: git pull
-      step2: 解析 task_list.md
-      step3: 逐任务 spawn Agent
-      step4: commit + push
-    }
-
-    agent: Agent (Claude Code / Grok) {
-      mode: L1 仅报告
-      cmd: claude -p prompt headless
+      concurrency: max 3 concurrent Agents
+      model_check: model-ready-check.sh
+      spawn: grok -p / omp -p
+      commit: git commit + push
     }
   }
 
-  cloud.trigger -> cloud.gather
-  cloud.gather -> cloud.push
-  cloud.comment -> github_issues: GitHub Issues
+  infra: Infrastructure {
+    vllm: vLLM (port 9070)
+    proxy: LiteLLM (port 15721)
+    gpu: GPU (sm_120)
+  }
 
-  cloud.push -> git.task_list: git push
+  cloud.trigger -> cloud.wrapper
+  cloud.wrapper.model_check -> infra.vllm: 健康检查
+  cloud.wrapper.model_check -> infra.proxy: 健康检查
+  cloud.wrapper.agent_spawn -> cloud.commit
+  cloud.commit -> git.state: push results
+
+  runner -> cloud: runs-on: [self-hosted, deploy]
 
   git -> local.timer: 定时触发
 
-  local.timer -> local.service
-  local.service -> local.harness
-
-  local.harness -> git.task_list: git pull
+  local.timer -> local.harness
+  local.harness.model_check -> infra.vllm: 健康检查
+  local.harness.model_check -> infra.proxy: 健康检查
   local.harness -> git.skill: 读取 triage 规则
-  local.harness -> local.agent: spawn 子进程
-
-  local.agent -> git.state: 更新状态
-  local.agent -> github_issues: 评论 Issue
-  local.agent -> git.runlog: 追加运行记录
+  local.harness -> git.state: 更新状态
+  local.harness -> git.runlog: 追加运行记录
+  local.harness -> git.escalations: 记录 escalation
 
   local.harness -> git: commit + push 结果
 }
