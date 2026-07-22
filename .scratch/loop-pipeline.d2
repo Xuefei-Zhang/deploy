@@ -1,0 +1,134 @@
+pipeline: Deploy Loop Engineering — 完整 Pipeline {
+
+  infra: 底层基础设施 {
+    gpu: GPU (RTX PRO 6000)
+    vllm: vLLM (port 9070)
+    proxy: LiteLLM Proxy (port 15721)
+    runner: GitHub Self-Hosted Runner
+    timer: systemd Timer (每6h)
+
+    gpu -> vllm: 推理引擎
+    vllm -> proxy: 后端服务
+    proxy -> runner: Agent 使用
+    proxy -> timer: Agent 使用
+  }
+
+  cloud_path: 云端路径 (GitHub Actions) {
+
+    trigger: ① GitHub Event {
+      cron: 工作日 08:00 UTC
+      events: Issue 创建/重开/打标签/评论
+    }
+
+    workflow: ② Workflow 启动 {
+      file: daily-triage.yml
+      runs_on: self-hosted deploy-loop
+    }
+
+    check_runner: ⓛ 检查点: Runner 在线? {
+      check: systemctl --user is-active gh-runner-deploy
+      fail: workflow 排队等待 (Runner 自动重启)
+    }
+
+    check_model: ⓛ 检查点: 模型就绪? {
+      check1: curl localhost:9070/v1/models → 200
+      check2: curl localhost:15721/health → 200
+      fail: 执行 offload + restore (120s 超时)
+    }
+
+    restore: 模型恢复 (如果失败) {
+      step1: vllm_fp8 stop (offload 清理)
+      step2: vllm_fp8 start (重新部署)
+      step3: 等待 healthy (每5s检查, 最多120s)
+      fail: escalation → 通知用户 → 跳过本轮
+    }
+
+    agent: ③ Agent Triage {
+      primary: grok -p --always-approve
+      fallback: omp -p --auto-approve
+      timeout: 300s
+    }
+
+    check_agent: ⓛ 检查点: Agent 执行成功? {
+      check: exit code 0 within 300s
+      fail: Grok → OMP 降级 → 都失败则 escalation
+    }
+
+    commit: ④ Commit + Push {
+      files: task_list.md, STATE.md, run-log
+    }
+
+    trigger -> workflow
+    workflow -> check_runner
+    check_runner -> check_model
+    check_model -> restore: 失败
+    check_model -> agent: 通过
+    restore -> agent: 恢复成功
+    agent -> check_agent
+    check_agent -> commit: 通过
+    commit -> git_repo: git push
+  }
+
+  local_path: 本地路径 (systemd Timer) {
+
+    local_timer: ⑤ Timer 触发 {
+      schedule: 工作日 02/14/20 (避开云端08)
+    }
+
+    harness: ⑥ loop-harness.py {
+      step1: git pull (获取云端 task_list.md)
+      step2: 解析待处理任务
+      step3: 逐任务 spawn Agent
+    }
+
+    check_harness: ⓛ 检查点: Pull + 模型? {
+      check1: git pull 成功
+      check2: 模型就绪 (同云端)
+      fail: 跳过本轮 → 记录日志
+    }
+
+    local_agent: ⑦ Local Agent Triage {
+      input: task_list.md + Issue 详情
+      work: 深度分析 + 优先级判断
+      output: STATE.md 更新 + Issue 评论
+    }
+
+    local_commit: ⑧ Commit + Push {
+      files: STATE.md, run-log
+    }
+
+    local_timer -> harness
+    harness -> check_harness
+    check_harness -> local_agent: 通过
+    local_agent -> local_commit
+    local_commit -> git_repo: git push
+  }
+
+  git_repo: Git Repo (共享状态总线) {
+    shape: cylinder
+
+    task_list: task_list.md (云端→本地)
+    state: .loop/STATE.md (持久化记忆)
+    runlog: .loop/loop-run-log.md (运行历史)
+    skill: .loop/skills/triage.mds (规则)
+    budget: .loop/loop-budget.md (本地模型模式)
+  }
+
+  git_repo -> local_path: 本地 pull 云端结果
+
+  notifications: 通知通道 (异步) {
+    github: GitHub Issue Comment (已有)
+    telegram: Telegram (待配置)
+    email: 邮箱 (待配置)
+  }
+
+  cloud_path.restore -> notifications: escalation
+  cloud_path.check_agent -> notifications: escalation
+  local_path.check_harness -> notifications: escalation
+
+  legend: 检查点说明 {
+    p1: ⓛ = 检查点 — 通过则继续，失败则降级或 escalation
+    p2: Escalation = 记录 + 通知 + 继续（不 block）
+    p3: 降级 = Grok → OMP → 都失败则 escalation
+  }
+}

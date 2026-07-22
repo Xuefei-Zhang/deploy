@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Deploy Loop Engineering — 完整架构</title>
+<style>
+  :root {
+    --bg: #faf9f7;
+    --card: #ffffff;
+    --text: #1a1a1a;
+    --muted: #6b7280;
+    --accent: #2563eb;
+    --border: #e5e7eb;
+    --green: #16a34a;
+    --orange: #ea580c;
+    --purple: #9333ea;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.7;
+    padding: 2rem 1rem;
+  }
+  .container { max-width: 1100px; margin: 0 auto; }
+  h1 {
+    font-size: 2rem;
+    font-weight: 700;
+    margin-bottom: 0.25rem;
+    letter-spacing: -0.02em;
+  }
+  .subtitle {
+    color: var(--muted);
+    font-size: 1.05rem;
+    margin-bottom: 2rem;
+  }
+  .diagram-wrap {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.5rem;
+    margin-bottom: 2.5rem;
+    overflow-x: auto;
+  }
+  .diagram-wrap svg { max-width: 100%; height: auto; }
+  h2 {
+    font-size: 1.35rem;
+    font-weight: 600;
+    margin: 2rem 0 1rem;
+    padding-bottom: 0.5rem;
+    border-bottom: 2px solid var(--border);
+  }
+  h3 {
+    font-size: 1.1rem;
+    font-weight: 600;
+    margin: 1.5rem 0 0.75rem;
+  }
+  .tag {
+    display: inline-block;
+    padding: 0.15em 0.6em;
+    border-radius: 9999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    vertical-align: middle;
+  }
+  .tag-cloud { background: #dbeafe; color: #1d4ed8; }
+  .tag-git { background: #fce7f3; color: #be185d; }
+  .tag-local { background: #d1fae5; color: #065f46; }
+  .tag-l1 { background: #fef3c7; color: #92400e; }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 1.25rem;
+    margin: 1rem 0;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 1.25rem;
+  }
+  .card h3 { margin-top: 0; }
+  .card p { color: var(--muted); font-size: 0.95rem; }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 1rem 0;
+    font-size: 0.95rem;
+  }
+  th, td {
+    text-align: left;
+    padding: 0.6rem 0.8rem;
+    border-bottom: 1px solid var(--border);
+  }
+  th { font-weight: 600; color: var(--muted); font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; }
+  code {
+    background: #f3f4f6;
+    padding: 0.15em 0.4em;
+    border-radius: 4px;
+    font-size: 0.9em;
+    font-family: "JetBrains Mono", "Fira Code", monospace;
+  }
+  .flow {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+    margin: 0.75rem 0;
+    font-size: 0.95rem;
+  }
+  .flow .arrow { color: var(--accent); font-weight: bold; }
+  .flow .step {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 0.4rem 0.8rem;
+  }
+  .upgrade {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    margin: 1rem 0;
+    flex-wrap: wrap;
+  }
+  .upgrade .level {
+    padding: 0.5rem 1rem;
+    border-radius: 8px;
+    font-weight: 600;
+    font-size: 0.95rem;
+  }
+  .upgrade .arrow-up { font-size: 1.2rem; color: var(--muted); }
+  .level-active { background: #dbeafe; color: #1d4ed8; }
+  .level-future { background: #f3f4f6; color: var(--muted); }
+  .footer {
+    margin-top: 3rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+    color: var(--muted);
+    font-size: 0.85rem;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>Deploy Loop Engineering — 完整架构</h1>
+<p class="subtitle">独立于 Agent 的定时调度脚手架 · 云端 + 本地双层 · Git 仓库作为共享状态总线 · 当前 L1（仅报告）模式</p>
+
+<!-- SVG Diagram -->
+<div class="diagram-wrap">
+<object data="loop-architecture.svg" type="image/svg+xml" style="width:100%;"></object>
+</div>
+
+<!-- Three Layers -->
+<h2>三层架构</h2>
+<div class="grid">
+  <div class="card">
+    <h3><span class="tag tag-cloud">Cloud</span> GitHub Actions</h3>
+    <p>云端调度器，负责信号收集与任务分发。</p>
+    <table>
+      <tr><th>触发</th><td>工作日 08:00 UTC + Issue/PR 事件</td></tr>
+      <tr><th>脚本</th><td><code>gather-tasks.sh</code> + <code>comment-new-issues.sh</code></td></tr>
+      <tr><th>输出</th><td><code>task_list.md</code> commit & push</td></tr>
+      <tr><th>位置</th><td><code>.github/workflows/daily-triage.yml</code></td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3><span class="tag tag-git">Shared</span> Git 仓库</h3>
+    <p>云端与本地之间的共享状态总线——所有通信通过 Git 完成。</p>
+    <table>
+      <tr><th><code>task_list.md</code></th><td>云端→本地的任务队列</td></tr>
+      <tr><th><code>.loop/STATE.md</code></th><td>持久化状态：高优/观察/噪声</td></tr>
+      <tr><th><code>loop-run-log.md</code></th><td>运行历史（append-only）</td></tr>
+      <tr><th><code>skills/*.mds</code></th><td>Triage 规则定义</td></tr>
+      <tr><th><code>loop-budget.md</code></th><td>Token 预算控制</td></tr>
+    </table>
+  </div>
+  <div class="card">
+    <h3><span class="tag tag-local">Local</span> systemd + Harness</h3>
+    <p>本地执行器，拉取任务后 spawn Agent 处理。</p>
+    <table>
+      <tr><th>触发</th><td>systemd timer 每 6h (02/08/14/20)</td></tr>
+      <tr><th>脚本</th><td><code>loop-harness.py</code></td></tr>
+      <tr><th>Agent</th><td><code>claude -p</code> / <code>grok -p</code>（headless）</td></tr>
+      <tr><th>超时</th><td>单次 30 min / Agent 300s</td></tr>
+      <tr><th>日志</th><td><code>/tmp/deploy-loop-harness.log</code></td></tr>
+    </table>
+  </div>
+</div>
+
+<!-- Data Flow -->
+<h2>完整数据流</h2>
+
+<h3>云端 → 本地</h3>
+<div class="flow">
+  <span class="step">GitHub Issue/PR 事件</span>
+  <span class="arrow">→</span>
+  <span class="step"><code>daily-triage.yml</code></span>
+  <span class="arrow">→</span>
+  <span class="step"><code>gather-tasks.sh</code></span>
+  <span class="arrow">→</span>
+  <span class="step"><code>task_list.md</code> push</span>
+  <span class="arrow">→</span>
+  <span class="step">本地 git pull</span>
+</div>
+
+<h3>本地执行</h3>
+<div class="flow">
+  <span class="step">systemd Timer</span>
+  <span class="arrow">→</span>
+  <span class="step"><code>loop-harness.py</code></span>
+  <span class="arrow">→</span>
+  <span class="step">解析 task_list.md</span>
+  <span class="arrow">→</span>
+  <span class="step">gh issue view</span>
+  <span class="arrow">→</span>
+  <span class="step">spawn Agent</span>
+</div>
+
+<h3>Agent 工作（L1 模式）</h3>
+<div class="flow">
+  <span class="step">读取 triage Skill</span>
+  <span class="arrow">→</span>
+  <span class="step">分类 + 优先级</span>
+  <span class="arrow">→</span>
+  <span class="step">评论 GitHub Issue</span>
+  <span class="arrow">→</span>
+  <span class="step">更新 STATE.md</span>
+  <span class="arrow">→</span>
+  <span class="step">commit + push</span>
+</div>
+
+<!-- Trust Levels -->
+<h2>信任升级路径</h2>
+<div class="upgrade">
+  <div class="level level-active">L1 当前 — 仅报告</div>
+  <span class="arrow-up">→</span>
+  <div class="level level-future">L2 — 自动简单修复</div>
+  <span class="arrow-up">→</span>
+  <div class="level level-future">L3 — 无人值守 + Maker/Checker</div>
+</div>
+<table>
+  <tr><th>级别</th><th>能力</th><th>约束</th><th>升级条件</th></tr>
+  <tr><td><span class="tag tag-l1">L1</span></td><td>分类 Issue、评论、更新 STATE.md</td><td>不修改代码、不关闭 Issue</td><td>运行 1-2 周稳定</td></tr>
+  <tr><td>L2</td><td>自动实现简单修复（配置、文档）</td><td>高风险变更需人工审核</td><td>30 天升级率 &lt; 10%</td></tr>
+  <tr><td>L3</td><td>Maker/Checker 拆分、自动闭环</td><td>安全门控 + 预算限制</td><td>待定</td></tr>
+</table>
+
+<!-- Key Design Decisions -->
+<h2>关键设计决策</h2>
+<div class="grid">
+  <div class="card">
+    <h3>为什么用 Git 做总线？</h3>
+    <p>云端和本地是隔离的运行环境。Git push/pull 是最简单的可靠通信机制——无需消息队列、WebSocket 或共享存储。task_list.md 就是云端给本地写的便签。</p>
+  </div>
+  <div class="card">
+    <h3>为什么 Agent 是 headless？</h3>
+    <p><code>claude -p "prompt"</code> 或 <code>grok -p "prompt"</code> 在子进程中运行，harness 完全控制生命周期（300s 超时）。不需要用户打开 TUI、不需要交互式会话。</p>
+  </div>
+  <div class="card">
+    <h3>为什么 L1 只报告？</h3>
+    <p>渐进信任：先让 Agent 做零风险工作（分类、评论），验证 triage 质量后再逐步放开。L1 阶段不会破坏任何部署配置。</p>
+  </div>
+  <div class="card">
+    <h3>systemd 为什么随机延迟？</h3>
+    <p><code>RandomizedDelaySec=120</code> 避免多个 timer 精确同时触发，降低瞬间资源竞争。Persistent=true 确保错过的执行会在下次启动时补上。</p>
+  </div>
+</div>
+
+<!-- File Inventory -->
+<h2>文件清单</h2>
+<table>
+  <tr><th>文件</th><th>角色</th><th>层</th></tr>
+  <tr><td><code>.github/workflows/daily-triage.yml</code></td><td>GitHub Actions 工作流定义</td><td>Cloud</td></tr>
+  <tr><td><code>scripts/gather-tasks.sh</code></td><td>收集 Issue/PR，生成 task_list.md</td><td>Cloud</td></tr>
+  <tr><td><code>scripts/comment-new-issues.sh</code></td><td>新 Issue 自动回复接收确认</td><td>Cloud</td></tr>
+  <tr><td><code>task_list.md</code></td><td>任务队列（自动生成）</td><td>Shared</td></tr>
+  <tr><td><code>.loop/STATE.md</code></td><td>持久化状态跟踪</td><td>Shared</td></tr>
+  <tr><td><code>.loop/loop-run-log.md</code></td><td>运行历史日志</td><td>Shared</td></tr>
+  <tr><td><code>.loop/loop-budget.md</code></td><td>Token 预算与 kill switch</td><td>Shared</td></tr>
+  <tr><td><code>.loop/skills/watchdog-triage.mds</code></td><td>Triage 规则定义</td><td>Shared</td></tr>
+  <tr><td><code>scripts/loop-harness.py</code></td><td>本地执行器（拉取→spawn→提交）</td><td>Local</td></tr>
+  <tr><td><code>~/.config/systemd/user/deploy-loop-harness.timer</code></td><td>systemd 定时触发（每 6h）</td><td>Local</td></tr>
+  <tr><td><code>~/.config/systemd/user/deploy-loop-harness.service</code></td><td>systemd 服务定义（oneshot）</td><td>Local</td></tr>
+</table>
+
+<div class="footer">
+  Generated 2026-07-22 · Deploy Loop Engineering Architecture
+</div>
+
+</div>
+</body>
+</html>

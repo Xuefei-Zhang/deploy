@@ -1,0 +1,480 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Deploy Loop — 完整 Pipeline 架构图</title>
+<style>
+:root { --bg:#faf9f7; --card:#fff; --text:#1a1a1a; --muted:#6b7280; --border:#e5e7eb; --blue:#2563eb; --green:#16a34a; --orange:#ea580c; --red:#dc2626; --purple:#9333ea; }
+* { margin:0; padding:0; box-sizing:border-box; }
+body { font-family:-apple-system,"Segoe UI",Roboto,"Noto Sans SC",sans-serif; background:var(--bg); color:var(--text); line-height:1.7; padding:2rem 1rem; }
+.container { max-width:1100px; margin:0 auto; }
+h1 { font-size:2rem; font-weight:700; margin-bottom:.25rem; letter-spacing:-.02em; }
+.subtitle { color:var(--muted); font-size:1.05rem; margin-bottom:2rem; }
+.diagram-wrap { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:0; margin-bottom:2.5rem; overflow:hidden; position:relative; height:75vh; min-height:500px; user-select:none; }
+.diagram-viewport { width:100%; height:100%; cursor:grab; position:relative; overflow:hidden; }
+.diagram-viewport:active { cursor:grabbing; }
+.diagram-viewport svg { position:absolute; transform-origin:0 0; will-change:transform; }
+.diagram-controls { position:absolute; bottom:16px; right:16px; display:flex; gap:6px; z-index:10; }
+.diagram-controls button { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:6px 12px; font-size:14px; cursor:pointer; font-weight:600; box-shadow:0 2px 8px rgba(0,0,0,0.1); transition:background 0.15s; }
+.diagram-controls button:hover { background:#f3f4f6; }
+.diagram-zoom-label { position:absolute; bottom:16px; left:16px; background:var(--card); border:1px solid var(--border); border-radius:8px; padding:4px 10px; font-size:12px; color:var(--muted); font-weight:600; box-shadow:0 2px 8px rgba(0,0,0,0.1); z-index:10; }
+.diagram-hint { position:absolute; top:12px; left:50%; transform:translateX(-50%); background:rgba(255,255,255,0.92); border:1px solid var(--border); border-radius:8px; padding:6px 16px; font-size:12px; color:var(--muted); z-index:10; pointer-events:none; white-space:nowrap; }
+h2 { font-size:1.35rem; font-weight:600; margin:2rem 0 1rem; padding-bottom:.5rem; border-bottom:2px solid var(--border); }
+h3 { font-size:1.1rem; font-weight:600; margin:1.5rem 0 .75rem; }
+.tag { display:inline-block; padding:.15em .6em; border-radius:9999px; font-size:.8rem; font-weight:600; vertical-align:middle; }
+.tag-cloud { background:#dbeafe; color:#1d4ed8; }
+.tag-local { background:#d1fae5; color:#065f46; }
+.tag-check { background:#fef3c7; color:#92400e; }
+.tag-fail { background:#fee2e2; color:#991b1b; }
+.tag-ok { background:#d1fae5; color:#065f46; }
+.grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:1.25rem; margin:1rem 0; }
+.card { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:1.25rem; }
+.card h3 { margin-top:0; }
+.card p { color:var(--muted); font-size:.95rem; }
+table { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+th,td { text-align:left; padding:.6rem .8rem; border-bottom:1px solid var(--border); }
+th { font-weight:600; color:var(--muted); font-size:.85rem; text-transform:uppercase; letter-spacing:.04em; }
+code { background:#f3f4f6; padding:.15em .4em; border-radius:4px; font-size:.9em; font-family:"JetBrains Mono","Fira Code",monospace; }
+.checkpoint { background:var(--card); border:1px solid var(--border); border-left:4px solid var(--orange); border-radius:0 10px 10px 0; padding:1rem 1.25rem; margin:1rem 0; }
+.checkpoint h4 { margin:0 0 .5rem; font-size:1rem; }
+.checkpoint .pass { color:var(--green); }
+.checkpoint .fail { color:var(--red); }
+.flow { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; margin:.75rem 0; font-size:.95rem; }
+.flow .arrow { color:var(--blue); font-weight:bold; }
+.flow .step { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:.4rem .8rem; }
+.summary { background:linear-gradient(135deg,#eff6ff,#f0fdf4); border:1px solid #bfdbfe; border-radius:12px; padding:1.5rem; margin:1.5rem 0; }
+.summary h3 { color:var(--blue); margin-top:0; }
+.footer { margin-top:3rem; padding-top:1rem; border-top:1px solid var(--border); color:var(--muted); font-size:.85rem; text-align:center; }
+</style>
+</head>
+<body>
+<div class="container">
+
+<h1>Deploy Loop — 完整 Pipeline 架构图</h1>
+<p class="subtitle">每一环节的检查点、降级策略、失败处理 — 让你心里有谱</p>
+
+<!-- Interactive SVG Diagram -->
+<div class="diagram-wrap" id="diagramWrap">
+<div class="diagram-viewport" id="diagramViewport">
+<div id="diagramHint" class="diagram-hint">滚轮缩放 · 拖拽移动 · 双击重置</div>
+<?xml version="1.0" encoding="utf-8"?><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" data-d2-version="v0.7.1" preserveAspectRatio="xMinYMin meet" viewBox="0 0 6554 3029"><svg class="d2-3557815629 d2-svg" width="6554" height="3029" viewBox="-101 -98 6554 3029"><rect x="-101.000000" y="-98.000000" width="6554.000000" height="3029.000000" rx="0.000000" fill="#FFFFFF" class=" fill-N7" stroke-width="0" /><style type="text/css"><![CDATA[
+.d2-3557815629 .text {
+	font-family: "d2-3557815629-font-regular";
+}
+@font-face {
+	font-family: d2-3557815629-font-regular;
+	src: url("data:application/font-woff;base64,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");
+}
+.d2-3557815629 .text-bold {
+	font-family: "d2-3557815629-font-bold";
+}
+@font-face {
+	font-family: d2-3557815629-font-bold;
+	src: url("data:application/font-woff;base64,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");
+}
+.d2-3557815629 .text-italic {
+	font-family: "d2-3557815629-font-italic";
+}
+@font-face {
+	font-family: d2-3557815629-font-italic;
+	src: url("data:application/font-woff;base64,d09GRgABAAAAABY8AAoAAAAAIWgAARhRAAAAAAAAAAAAAAAAAAAAAAAAAABPUy8yAAAA9AAAAGAAAABgW1SVeGNtYXAAAAFUAAAA9wAAAWYsVSijZ2x5ZgAAAkwAAA6wAAAUiO+bzvJoZWFkAAAQ/AAAADYAAAA2G7Ur2mhoZWEAABE0AAAAJAAAACQLeAjoaG10eAAAEVgAAADtAAABEHwEB4hsb2NhAAASSAAAAIoAAACKvU64Rm1heHAAABLUAAAAIAAAACAAXAD2bmFtZQAAEvQAAAMmAAAIMgntVzNwb3N0AAAWHAAAACAAAAAg/8YAMgADAeEBkAAFAAACigJY//EASwKKAlgARAFeADIBIwAAAgsFAwMEAwkCBCAAAHcAAAADAAAAAAAAAABBREJPAAEAIP//Au7/BgAAA9gBESAAAZMAAAAAAeYClAAAACAAA3iclM7bStMBHMDxz39bq7W1alvn03/VauvcOm61VkREUBSBKN4ML8Ub8c7X8EFEvfSA+hyC6FuICD9BQfTS7/0HvkhkJSjJJaNoS+VUpFqeeua5F17q6Orp++aHX/74Z8iIgXGTptNafSYCqeYx8+rIfPfTb3/9N2xgzISpQxPbqqoKivLKsRt7MrET67EWq7ESy7EUi7ERCzEfc1uNzdmD09OW+OSzL9756K2eJyceX2t7472+DzKycs7IO+ucgvOKSi4ou+iSyyq6qmquuOqa62646Zbb7rjrnlTdfQ881PDIY00tHV/ZBwAA//8BAAD//1oBOB8AeJx8eHlwG9d9/3tvQSwP8AAWWBAQDi4W2AXABUjuAliAIC6CJwjelyyJhyRLMiXapg/aciSf+o1/ilqrsMetpx43cW23k9aTRCO7nRyuU1tpTMtV2nScjhsn6vgInVj12OawrpMxF523AElI0/afnR1g3vf4vM/n831vQRVwA4BuQ08CAtSARmAAJgAkiiEISZZZMyHxPEuSMk9RpPsRuPbI05rsvl97n/2d4NT0P/xXQ/+x+CJ6cmsZPjT34IPK/rNHjsxeu6b44b9eAwAAVHwLAPhzVAA1QA8ARUo8x/GsVguhRLE8S37QealWU6vRWCXlH+HN+/Ljht8swftWVkLHo7FjyjgqbK1cuQIABLHiJgqgZ4ATgCoXx4VDSSSJtJnkONbVgExGmpbEiGzWaqFr6JZI+77789Hx5ggV4ToXut2uXNybbWHdc7rsyZHhJ+/tl/2+Fj5x88mu+Fy4ZY/oDOBaAQsAiqi1UhgBSaRNRq2W5SUxEgmHOJZlz3zt649Nf/P2mZnp09ljhyOo8P/vu/flI+mpPzk4t4T7hWqMJlQAdSqGJENKJEsyJHsGHq9XPvB/3vCpBLkGVMj8vPuL7nJfcfQMcKl9/S9tyawsEVotFO65v33/w+PxcYtMyd7koV43m0+5Y5TnbP1PY+553eMnR568t2+nuc75SHPT36SVDx2endqWtmuTCIaSCJZiCPbMSBR6o8NnRlLKO0lUUK5B09YKjCprpTVgExUAUVrDnhk5gzdlOx58AhVAVTkeyZ4ZuQca61Fh62J3Od8rqAAs6v+UWZLVjJGIzJIES2AekAR7Zi5Ga/ouzZ0ZytdYdZrR14QErdE2VOdQQfnG2bPw0NYKvFM43vqE8gI88ISwJCjnAQJdxU00j54BTaClEjnaZGxAvJhEeL9KCELnbavBmdW+3JFQcObubHg26cqN4Oeg7qnTQ4XV3p5Tk0OPr/Zmuw6txg6uxg+tdi7es8OHgIqXsZIPLEFJ4jYhvn/gztzDU0uhzMKR4/mBI6iQmxk71qF8CfvHRmMS2InDowKoB/RuHJJiiesivXzgjtsm75pcvlPuOTx/89DAIir0Te6/Ta98AGnlYzg90RdpK3FMV9yECnoG+AEwuzheVkkSDnE8j4URiewwSKs1GWmzmVbr/ii74o3Zp+Wu8YAn74+HD8Tji07J0hf0hO0d7nxbKH5U19nZ2ir2RN0iHbQOyuKEGPIGHT5n+x6ujQ7Y+uXO/SEAwRwAKIwKgMTdsDJDssRfrr5aD9+q/9EqGs5mt14q1Tla3ERHUQF3re5QBO8/LglzmlIZ7bj5hFaTGxmqSfdG95nG8xO2R3RLR01tFriifD3g6hs+cAI+oZw4fx+OtwAAIaACYEp802pJKYIDUbTRVHqDLBGKyCqvFmrGaglCozG30y/010CNsdV4fljZOEwiqGlg9C+hgvJUaDkcXg7BJeWp0IlI5EQILm2twMfdozyf55XbcQ/FXwKAXCUOsxQhmWnajFPJEkGxZS8jSfdXy1NRUldN6F2NJyc+WZ3qIpuqCcqjfwhOwa7v0IK1uYN+UXlVufg9i2S1ypaXVV7wxU34JdwARswQ8676JVkiWNwFj7W/YwUvpfNCbl7iE3oNlTyYqtawew3cqFswiTZ3Nuzs0O2f7rvvgORlEop1wNOWDrb9G+fyD86JqUSJh87iJvwMrQETdnzMHJZkKYnEKKqcrFCOliRp+mM+oSeMqfPDPI3cUwE1fdidDTvafa5xNmiUdF4mgdZeXbS37pvBqdP+wTkpmfB7PuJcAAJPcRNehBvAdl13u8wsO/Y7ozcLwwfDQhcdoDh7+0wk1tkSoV3WYd3RuZ67pttclnazqWcl291n1YtGD9jGDvEVvexi93+D12kgmrjhQhm9Ec+N6PEtC69uRW+ED6m9/AhuACvwVOZTlcxod6YPIamjAnf44cxSYOhAu5xx6KqUH9e0ZP32mNlhH//TIiIMPjY8rzt+sHdlQgiOiTapITXmseglkxN66prrbR3OaQBBKwDwMfQ2MKs6S6FKZZN4sBCt06m6TFPjSMLqN+yp3aNnfNX6Q7rD0/Bbsarx3GR9nUzWiq2TSWUvxgwW3XADbgAnCFY6hyxrtez17NNqievQe7FjhnXber3JXIOFm2pLjLUOHujgknqCSh2l7oqx465WusPGZiRH2y85e9jsyqdv4YSZ6ezdN4mYj8TCUci0+v+Zc/n69rbH4yV/cAIA30Fr5fmwy0NSHRLhEG6TcJ4fbm/S+CaEZLg6me/SaAZsA8FetHYtwbZlok63chkKxub6IX9Q+VaxiGOC36OLiAMZAIAWdA/s5voErQFdyTtwPorlSdJ5fngR/W7v66sjcytWtKbYIXxL+fUnd54CEAjFTfB7tAYMGK1wqGRZJmN5q2/NaE8N3w+hntCSsJbWpfQWdGLrcbKGMEAU12h28qKP4Qb2apyz1KK53Kj2uk4rmz6YIjXcJNfZUdW215OIaDTJ4YRG028aEHoxBn30QGsvXB90d8heQcpE9Q5jJQ67b7s4ww3QXFnDjTDjjL6J4HUoqxluBHlHf/BduAEagb1SDyUTKR2XSiJ/e3ReyM2LowvC0Lw/MC5FRPzQ3bK/967pYOmZ7l7p6e7PrvR096lnxi+KEvwMbpS0TVZU3IBY1bVI6jqfqj2X0hKe6aAqcZHropDB+ReVPnUFvZR2BsoCd97yTQjLRsX9xsPs8uM03ABNFRiZSW4bmzqNPR+wmPY0Wd15ZwKuzwmJmp7qVFy5AmDxq+ImvB9uAP7GeXzjOMbTuDSMn++Ys7Sb05w/4YsGY8KgEMzZgpTEcB2RlmSofUIX8nJOb5C18k5r0tea8bgdXqM14HRwBleXEOjx4Jq7iptwL1re8deIjF1CUp2hwl+/nw5pYKy/Lu/O7Dmluz9G2FwN1jp9U5suFWi01kNDrOrRR5PKxwaDw1FbJZONOHa0uAk/hetYm+bd2V1mP1W22Bd3mDlg7xd683goead03bLeScGI8jZlwZSBexVrjpVKOMcBgO/BdVAPAFZheZxSEnykP+/WaDUavZv6o2FlC64rH7FDrHvQDS2KtbS2DwD0BlxX53/l2t03giXKM5lYYvNNEEJN456mh4b0CE99a9ODA79aaFB/tTfeA9eV9109LlePCzoq3qywlh1wuwdY5QsAi28DAP+lhANL8RXznzTvzn/hF/tH/NUNpKaxpXF6cu3wqFCtr9U0uah5iD5cpnmT0Wda/s/P76SDNC2Y78LniteLbfADuA6sAJAqZ1Qjvg6RBqStbWmwGAyejMUwmeeqqgmN3mP4w7zyviU+8DOSjNUkRBZ+pHzKDLNs3gX1W5+3DQslffqLm/Cn6BzQY7TMuzem/+GAvCb2e/yDi2Gxz+0bXOjgsyG7EFSfuujh5E1/frq/83By37On+hI9d5ztyc723nG2p3sWQFw7fAg9oN4nZHwSjMgSIZHW+j9YvKN2Wo7f/YguDa+KOtfW62nc8xcAwB+jc3gdKyeJsoD5HXGTDFlbvXh+vk0Kt2RcvDDbPrHXP3F6Ehp1wfFTh24KCl2Ms53z3dQTnl9cGejGMf+ruAnfROeA9wbtsfKOC5H8ttuaSuL7YeaIQzLnOnpmp47oRvfzomTP2vnJubHZoVw4nljSZQJeV2goJnV3+hIOf8RmllJj3YkDJo1+QEzc1IHxxSK5gh4AtfhuwLAyI0PcO+uR5EjpBAqHBljltzVwfmpsUjepFP+B0xpIjdFrvBCCTysryeTf2TOMLdRc4jbAfooewLeZ3T52GqAYkiW3h4b2lcy8XaQzUf+AkAo5hRZmDLbW/zak91sGFrK36VIBHxPyD0vJria9FQa6X6nWTU/mb0+ovJCKm/AaOgcagQCAbKzMojWar7tZYwPfTXoqLnJdrCRaRt1wKTLWGhi7NR3uNYZcXeJsqoGZYvqn5YXLvdNtOa+ccbXVmd+PHkwdev7e7o4WX2f21BTn3juSPI55AJYAQFXoAXUWJ5HMyAzZgMiT9tzt48rlBni+9vA9WfPJN7491i3OvfKTWwEABGCKm/AX6BxwglYQ22Z0JCKHdzy2tMMOhIultpsyGWmi1CHHq+PoanA22trD2xyhWdE3GOyTjV5b10G7pyvqF/qSDnfa68vyYvegzj0Y7ciF9RpbnJeH/S0ZMT3j1NT7oq7OyQA80pwT20LxsBhXfmCPej2Sz2Qbisrlc3ZTcRO+sY0xVfLhSKg8EqlttUe2j13b1Tegx0Ji8xgL46Kny90U6jWGWpLiTKqemWT6puX5uDyKUYffLuGrw1grznYGwzvhYfeOpJbS8qHUwRfu7S5xylzcBGfBMtZnycNLW9lHW3gb3ezR2WirYKctAtbRe8UDoACW8fzDipTZigXGurYYiWgHa7fa9r0QNHS5rbSFdzsGVwAAxaKaZw3+CvEgBNLwDqAFIRWH+eImfA79NbDgM7Oc1NwoeIIkK7I8Tvg7Y1zQa5Npn3080DfBxxOCZrvYN6VcZzjm8QVt5qCDH8x09Hd2ZoP/tNuC+r3hKqyFFkAAgA2a1b1bf3X7rMmC99BVaC79x5BsHbpQ914kUrrjFf8fvFD8W/wfKTOkuw6+WXtaFNV1meIYnEXvYr2by5Qza9UPM+avNTPyLbnA8eUaY8OF9PMTq2/+cM7yqPLv3wgeXeRw3LeLY+Dj8lo+YlBJKJcsCAaOn6gxNIo4xAXro5D5s7ajCxyVfm5i9fIP8NrvFRfhc+gnak1QggPwYlQZfpY4+tXTpX7awTF4Gfnx3sphNiyFJZNkYk1Xv/Pdru9eOPZG7NKl2Bt4b9rBJXgZ/gxxIAuOAy3Igj9W1xuLn6EkqgI1AFTxMhNmeBmaYJS/pKTh31/iobbJ/1rqNb/yZdXO+Qhcgevb34GcB4cPwXV1MEPQj4bARXQR10JVbOhJysGajXYWDZlpC9NMW1pw3TAIL8NjOA4VZkzt8GkYjMUAAP8NAAD//wEAAP//T1tRQAABAAAAARhR4e4jG18PPPUAAQPoAAAAANhdoMwAAAAA3WYvN/69/t0IHQPJAAIAAwACAAAAAAAAAAEAAAPY/u8AAAhA/r39vAgdA+gAwv/RAAAAAAAAAAAAAABEeJwUjiFLQ1EcR8/vv6jiQOHpykWubw98BsHicMWgFkEFsalVi8ni17D5IUwW49QiCKbFF+4waxiyiYz95YXD4bRjN6zyBpr6u7Xp2BFRY6Id0LFrIhOiPoj2TLRbutYmWknUH7OacmaXHNoPF/r2ypYpbImgR3LLKDQgV4vSFpDNEPgiqCLwy3ojEGyOYA0Ky3ykU4LufKJdutZkSz227ZU9PXhfPX9RYk2JlpKPlHysxLwSKLGpxJUSK0o0GZIx9EFt3XOuktgQUZ9eKbKj3Ps68SclNmrsmMX6C9iv+x8AAP//AQAA//+9VkbKAAAAAAAALgAuAFIAhACmAL4A9AEOARwBLAFaAYwBsAHYAhgCLAJUAo4CvAL0AywDWgOSA8wD9AQ8BGYEcgSMBK4E8AUaBUgFggWgBdwGCgY2BlQGjga6BuoHHAc0B14HmgfCB/YIOAhSCKgI7AkCCSAJLAlkCXIJgAmOCawJygnaCe4J+goSCiAKNgpEAAAAAQAAAEQAjAAMAGYABwABAAAAAAAAAAAAAAAAAAQAA3icnJTbThtXFIY/B9tterqoUERu0L5MpWRMoxAl4cqUoIyKcOpxepCqSoM9PojxzMgzmJIn6HXfom+Rqz5Gn6LqdbV/L4MdRUEgBPx79jr8a61/bWCT/9igVr8L/N2cG66x3fzZ8B2+aB4Z3mC/+ZnhOg8b/xhuMGi8NdzkQaNr+BPe1f80/ClP6r8ZvstW/dDw5zyubxr+csPxr+GveMK7Ba7BM/4wXGOLwvAdNvnV8Ab3sJi1OvfYMdzga7YNN9kGekyoSJmQMcIxZMKIM2YklEQkzJgwJGGAI6RNSqWvGbGQY/TBrzERFTNiRRxT4UiJSIkpGVvEt/LKea2MQ51mdtemYkzMiTxOiclw5IzIyUg4VZyKioIXtGhR0hffgoqSgJIJKQE5M0a06HDIET3GTChxHCqSZxaRM6TinFj5nVn4zvRJyCiN1RkZA/F04pfIO+QIR4dCtquRj9YiPMTxo7w9t1y23xLo160wW8+7ZBMzVz9TdSXVzbkmONatz9vmB+GKF7hb9WedyfU9Guh/pcgnnGn+A00qE5MM57ZoE0lBkbuPY1/nkEgd+YmQHq/o8Iaezm26dGlzTI+Ql/Lt0MXxHR2OOZBHKLy4O5RijvkFx/eEsvGxE+vPYmIJv1OYuktxnKmOKYV67pkHqjVRhTefsN+hfE0dpXz62iNv6TS/THsWMzJVFGI4VS+X2iitfwNTxFS1+Nle3fttmNvuLbf4glw77NW64OQnt2B03VSD9zRzrp+AmAE5J7LokzOlRcWFeL8m5owUx4G690pbUtG+9PF5LqSShKkYhGSKM6PQ39h0Exn3/prunb0lA/l7pqeXVd0mi1Ovrmb0Rt1b3kXW5WRlAi2bar6ipr64Zqb9RDu1yj+Sb6nXLecRoeIudvtDr8AOz9llj7Gy9HUzv7zzr4S32FMHTklkNZSmfQ2PCdgl4Cm77PKcp+/1csnGGR+3xmc1f5sD9umwd201C9sO+7xci/bxzH+J7Y7qcTy6PD279TQf3EC132jfrt7NribnpzG3aFfbcUzM1HNxW6s1ufsE/wMAAP//AQAA//9yoVFAAAAAAwAA//UAAP/OADIAAAAAAAAAAAAAAAAAAAAAAAAAAA==");
+}]]></style><style type="text/css"><![CDATA[.shape {
+  shape-rendering: geometricPrecision;
+  stroke-linejoin: round;
+}
+.connection {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.blend {
+  mix-blend-mode: multiply;
+  opacity: 0.5;
+}
+
+		.d2-3557815629 .fill-N1{fill:#0A0F25;}
+		.d2-3557815629 .fill-N2{fill:#676C7E;}
+		.d2-3557815629 .fill-N3{fill:#9499AB;}
+		.d2-3557815629 .fill-N4{fill:#CFD2DD;}
+		.d2-3557815629 .fill-N5{fill:#DEE1EB;}
+		.d2-3557815629 .fill-N6{fill:#EEF1F8;}
+		.d2-3557815629 .fill-N7{fill:#FFFFFF;}
+		.d2-3557815629 .fill-B1{fill:#0D32B2;}
+		.d2-3557815629 .fill-B2{fill:#0D32B2;}
+		.d2-3557815629 .fill-B3{fill:#E3E9FD;}
+		.d2-3557815629 .fill-B4{fill:#E3E9FD;}
+		.d2-3557815629 .fill-B5{fill:#EDF0FD;}
+		.d2-3557815629 .fill-B6{fill:#F7F8FE;}
+		.d2-3557815629 .fill-AA2{fill:#4A6FF3;}
+		.d2-3557815629 .fill-AA4{fill:#EDF0FD;}
+		.d2-3557815629 .fill-AA5{fill:#F7F8FE;}
+		.d2-3557815629 .fill-AB4{fill:#EDF0FD;}
+		.d2-3557815629 .fill-AB5{fill:#F7F8FE;}
+		.d2-3557815629 .stroke-N1{stroke:#0A0F25;}
+		.d2-3557815629 .stroke-N2{stroke:#676C7E;}
+		.d2-3557815629 .stroke-N3{stroke:#9499AB;}
+		.d2-3557815629 .stroke-N4{stroke:#CFD2DD;}
+		.d2-3557815629 .stroke-N5{stroke:#DEE1EB;}
+		.d2-3557815629 .stroke-N6{stroke:#EEF1F8;}
+		.d2-3557815629 .stroke-N7{stroke:#FFFFFF;}
+		.d2-3557815629 .stroke-B1{stroke:#0D32B2;}
+		.d2-3557815629 .stroke-B2{stroke:#0D32B2;}
+		.d2-3557815629 .stroke-B3{stroke:#E3E9FD;}
+		.d2-3557815629 .stroke-B4{stroke:#E3E9FD;}
+		.d2-3557815629 .stroke-B5{stroke:#EDF0FD;}
+		.d2-3557815629 .stroke-B6{stroke:#F7F8FE;}
+		.d2-3557815629 .stroke-AA2{stroke:#4A6FF3;}
+		.d2-3557815629 .stroke-AA4{stroke:#EDF0FD;}
+		.d2-3557815629 .stroke-AA5{stroke:#F7F8FE;}
+		.d2-3557815629 .stroke-AB4{stroke:#EDF0FD;}
+		.d2-3557815629 .stroke-AB5{stroke:#F7F8FE;}
+		.d2-3557815629 .background-color-N1{background-color:#0A0F25;}
+		.d2-3557815629 .background-color-N2{background-color:#676C7E;}
+		.d2-3557815629 .background-color-N3{background-color:#9499AB;}
+		.d2-3557815629 .background-color-N4{background-color:#CFD2DD;}
+		.d2-3557815629 .background-color-N5{background-color:#DEE1EB;}
+		.d2-3557815629 .background-color-N6{background-color:#EEF1F8;}
+		.d2-3557815629 .background-color-N7{background-color:#FFFFFF;}
+		.d2-3557815629 .background-color-B1{background-color:#0D32B2;}
+		.d2-3557815629 .background-color-B2{background-color:#0D32B2;}
+		.d2-3557815629 .background-color-B3{background-color:#E3E9FD;}
+		.d2-3557815629 .background-color-B4{background-color:#E3E9FD;}
+		.d2-3557815629 .background-color-B5{background-color:#EDF0FD;}
+		.d2-3557815629 .background-color-B6{background-color:#F7F8FE;}
+		.d2-3557815629 .background-color-AA2{background-color:#4A6FF3;}
+		.d2-3557815629 .background-color-AA4{background-color:#EDF0FD;}
+		.d2-3557815629 .background-color-AA5{background-color:#F7F8FE;}
+		.d2-3557815629 .background-color-AB4{background-color:#EDF0FD;}
+		.d2-3557815629 .background-color-AB5{background-color:#F7F8FE;}
+		.d2-3557815629 .color-N1{color:#0A0F25;}
+		.d2-3557815629 .color-N2{color:#676C7E;}
+		.d2-3557815629 .color-N3{color:#9499AB;}
+		.d2-3557815629 .color-N4{color:#CFD2DD;}
+		.d2-3557815629 .color-N5{color:#DEE1EB;}
+		.d2-3557815629 .color-N6{color:#EEF1F8;}
+		.d2-3557815629 .color-N7{color:#FFFFFF;}
+		.d2-3557815629 .color-B1{color:#0D32B2;}
+		.d2-3557815629 .color-B2{color:#0D32B2;}
+		.d2-3557815629 .color-B3{color:#E3E9FD;}
+		.d2-3557815629 .color-B4{color:#E3E9FD;}
+		.d2-3557815629 .color-B5{color:#EDF0FD;}
+		.d2-3557815629 .color-B6{color:#F7F8FE;}
+		.d2-3557815629 .color-AA2{color:#4A6FF3;}
+		.d2-3557815629 .color-AA4{color:#EDF0FD;}
+		.d2-3557815629 .color-AA5{color:#F7F8FE;}
+		.d2-3557815629 .color-AB4{color:#EDF0FD;}
+		.d2-3557815629 .color-AB5{color:#F7F8FE;}.appendix text.text{fill:#0A0F25}.md{--color-fg-default:#0A0F25;--color-fg-muted:#676C7E;--color-fg-subtle:#9499AB;--color-canvas-default:#FFFFFF;--color-canvas-subtle:#EEF1F8;--color-border-default:#0D32B2;--color-border-muted:#0D32B2;--color-neutral-muted:#EEF1F8;--color-accent-fg:#0D32B2;--color-accent-emphasis:#0D32B2;--color-attention-subtle:#676C7E;--color-danger-fg:red;}.sketch-overlay-B1{fill:url(#streaks-darker-d2-3557815629);mix-blend-mode:lighten}.sketch-overlay-B2{fill:url(#streaks-darker-d2-3557815629);mix-blend-mode:lighten}.sketch-overlay-B3{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-B4{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-B5{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-B6{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-AA2{fill:url(#streaks-dark-d2-3557815629);mix-blend-mode:overlay}.sketch-overlay-AA4{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-AA5{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-AB4{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-AB5{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-N1{fill:url(#streaks-darker-d2-3557815629);mix-blend-mode:lighten}.sketch-overlay-N2{fill:url(#streaks-dark-d2-3557815629);mix-blend-mode:overlay}.sketch-overlay-N3{fill:url(#streaks-normal-d2-3557815629);mix-blend-mode:color-burn}.sketch-overlay-N4{fill:url(#streaks-normal-d2-3557815629);mix-blend-mode:color-burn}.sketch-overlay-N5{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-N6{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.sketch-overlay-N7{fill:url(#streaks-bright-d2-3557815629);mix-blend-mode:darken}.light-code{display: block}.dark-code{display: none}]]></style><g class="cGlwZWxpbmU="><g class="shape" ><rect x="0.000000" y="43.000000" width="6352.000000" height="2787.000000" stroke="#0D32B2" fill="#E3E9FD" class=" stroke-B1 fill-B4" style="stroke-width:2;" /></g><text x="3176.000000" y="30.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:28px">Deploy Loop Engineering — 完整 Pipeline</text></g><g class="cGlwZWxpbmUuaW5mcmE="><g class="shape" ><rect x="30.000000" y="1713.000000" width="559.000000" height="1087.000000" stroke="#0D32B2" fill="#EDF0FD" class=" stroke-B1 fill-B5" style="stroke-width:2;" /></g><text x="309.500000" y="1701.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">底层基础设施</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aA=="><g class="shape" ><rect x="1454.000000" y="84.000000" width="1770.000000" height="2716.000000" stroke="#0D32B2" fill="#EDF0FD" class=" stroke-B1 fill-B5" style="stroke-width:2;" /></g><text x="2339.000000" y="72.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">云端路径 (GitHub Actions)</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aA=="><g class="shape" ><rect x="3717.000000" y="1053.000000" width="1184.000000" height="1747.000000" stroke="#0D32B2" fill="#EDF0FD" class=" stroke-B1 fill-B5" style="stroke-width:2;" /></g><text x="4309.000000" y="1041.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">本地路径 (systemd Timer)</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8="><g class="shape" ><path d="M 3387 656 C 3387 632 4165 632 4252 632 C 4338 632 5116 632 5116 656 V 874 C 5116 898 4338 898 4252 898 C 4165 898 3387 898 3387 874 V 656 Z" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-AA5" style="stroke-width:2;" /><path d="M 3387 656 C 3387 680 4165 680 4252 680 C 4338 680 5116 680 5116 656" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-AA5" style="stroke-width:2;" /></g><text x="4251.500000" y="620.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">Git Repo (共享状态总线)</text></g><g class="cGlwZWxpbmUubm90aWZpY2F0aW9ucw=="><g class="shape" ><rect x="637.000000" y="2337.000000" width="787.000000" height="126.000000" stroke="#0D32B2" fill="#EDF0FD" class=" stroke-B1 fill-B5" style="stroke-width:2;" /></g><text x="1030.500000" y="2325.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">通知通道 (异步)</text></g><g class="cGlwZWxpbmUubGVnZW5k"><g class="shape" ><rect x="4931.000000" y="2674.000000" width="1391.000000" height="126.000000" stroke="#0D32B2" fill="#EDF0FD" class=" stroke-B1 fill-B5" style="stroke-width:2;" /></g><text x="5626.500000" y="2662.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:24px">检查点说明</text></g><g class="cGlwZWxpbmUuaW5mcmEuZ3B1"><g class="shape" ><rect x="224.000000" y="1743.000000" width="188.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="318.000000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">GPU (RTX PRO 6000)</text></g><g class="cGlwZWxpbmUuaW5mcmEudmxsbQ=="><g class="shape" ><rect x="236.000000" y="2030.000000" width="164.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="318.000000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">vLLM (port 9070)</text></g><g class="cGlwZWxpbmUuaW5mcmEucHJveHk="><g class="shape" ><rect x="201.000000" y="2367.000000" width="235.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="318.500000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">LiteLLM Proxy (port 15721)</text></g><g class="cGlwZWxpbmUuaW5mcmEucnVubmVy"><g class="shape" ><rect x="60.000000" y="2704.000000" width="237.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="178.500000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">GitHub Self-Hosted Runner</text></g><g class="cGlwZWxpbmUuaW5mcmEudGltZXI="><g class="shape" ><rect x="357.000000" y="2704.000000" width="202.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="458.000000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">systemd Timer (每6h)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC50cmlnZ2Vy"><g class="shape" ><rect x="2177.000000" y="120.000000" width="580.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2467.000000" y="109.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">① GitHub Event</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC53b3JrZmxvdw=="><g class="shape" ><rect x="2230.000000" y="386.000000" width="493.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2476.500000" y="375.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">② Workflow 启动</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19ydW5uZXI="><g class="shape" ><rect x="1972.000000" y="702.000000" width="818.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2381.000000" y="691.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">ⓛ 检查点: Runner 在线?</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19tb2RlbA=="><g class="shape" ><rect x="2000.000000" y="1089.000000" width="1164.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2582.000000" y="1078.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">ⓛ 检查点: 模型就绪?</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5yZXN0b3Jl"><g class="shape" ><rect x="1484.000000" y="1376.000000" width="1362.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2165.000000" y="1365.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">模型恢复 (如果失败)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5hZ2VudA=="><g class="shape" ><rect x="2413.000000" y="1713.000000" width="686.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2756.000000" y="1702.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">③ Agent Triage</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19hZ2VudA=="><g class="shape" ><rect x="2359.000000" y="2000.000000" width="688.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="2703.000000" y="1989.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">ⓛ 检查点: Agent 执行成功?</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jb21taXQ="><g class="shape" ><rect x="2859.000000" y="2337.000000" width="335.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="3026.500000" y="2326.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">④ Commit + Push</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5naXRfcmVwbw=="><g class="shape" ><rect x="2974.000000" y="2704.000000" width="105.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="3026.500000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">git_repo</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF90aW1lcg=="><g class="shape" ><rect x="4039.000000" y="1089.000000" width="342.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4210.000000" y="1078.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">⑤ Timer 触发</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5oYXJuZXNz"><g class="shape" ><rect x="3747.000000" y="1376.000000" width="845.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4169.500000" y="1365.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">⑥ loop-harness.py</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5jaGVja19oYXJuZXNz"><g class="shape" ><rect x="3767.000000" y="1713.000000" width="906.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4220.000000" y="1702.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">ⓛ 检查点: Pull + 模型?</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9hZ2VudA=="><g class="shape" ><rect x="3968.000000" y="2000.000000" width="903.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4419.500000" y="1989.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">⑦ Local Agent Triage</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9jb21taXQ="><g class="shape" ><rect x="4287.000000" y="2337.000000" width="238.000000" height="126.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4406.000000" y="2326.000000" fill="#0A0F25" class="text fill-N1" style="text-anchor:middle;font-size:20px">⑧ Commit + Push</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5naXRfcmVwbw=="><g class="shape" ><rect x="4354.000000" y="2704.000000" width="105.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4406.500000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">git_repo</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8udGFza19saXN0"><g class="shape" ><rect x="3427.000000" y="732.000000" width="240.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="3547.000000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">task_list.md (云端→本地)</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8uc3RhdGU="><g class="shape" ><rect x="3727.000000" y="732.000000" width="274.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="3864.000000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">.loop/STATE.md (持久化记忆)</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8ucnVubG9n"><g class="shape" ><rect x="4061.000000" y="732.000000" width="298.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4210.000000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">.loop/loop-run-log.md (运行历史)</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8uc2tpbGw="><g class="shape" ><rect x="4419.000000" y="732.000000" width="260.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4549.000000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">.loop/skills/triage.mds (规则)</text></g><g class="cGlwZWxpbmUuZ2l0X3JlcG8uYnVkZ2V0"><g class="shape" ><rect x="4739.000000" y="732.000000" width="337.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="4907.500000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">.loop/loop-budget.md (本地模型模式)</text></g><g class="cGlwZWxpbmUubm90aWZpY2F0aW9ucy5naXRodWI="><g class="shape" ><rect x="667.000000" y="2367.000000" width="261.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="797.500000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">GitHub Issue Comment (已有)</text></g><g class="cGlwZWxpbmUubm90aWZpY2F0aW9ucy50ZWxlZ3JhbQ=="><g class="shape" ><rect x="988.000000" y="2367.000000" width="187.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="1081.500000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">Telegram (待配置)</text></g><g class="cGlwZWxpbmUubm90aWZpY2F0aW9ucy5lbWFpbA=="><g class="shape" ><rect x="1235.000000" y="2367.000000" width="159.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="1314.500000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">邮箱 (待配置)</text></g><g class="cGlwZWxpbmUubGVnZW5kLnAx"><g class="shape" ><rect x="4961.000000" y="2704.000000" width="467.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="5194.500000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">ⓛ = 检查点 — 通过则继续，失败则降级或 escalation</text></g><g class="cGlwZWxpbmUubGVnZW5kLnAy"><g class="shape" ><rect x="5488.000000" y="2704.000000" width="386.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="5681.000000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">Escalation = 记录 + 通知 + 继续（不 block）</text></g><g class="cGlwZWxpbmUubGVnZW5kLnAz"><g class="shape" ><rect x="5934.000000" y="2704.000000" width="358.000000" height="66.000000" stroke="#0D32B2" fill="#F7F8FE" class=" stroke-B1 fill-B6" style="stroke-width:2;" /></g><text x="6113.000000" y="2742.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">降级 = Grok → OMP → 都失败则 escalation</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC50cmlnZ2VyLmNyb24="><g class="shape" ><rect x="2207.000000" y="150.000000" width="179.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2296.500000" y="188.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">工作日 08:00 UTC</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC50cmlnZ2VyLmV2ZW50cw=="><g class="shape" ><rect x="2446.000000" y="150.000000" width="281.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2586.500000" y="188.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">Issue 创建/重开/打标签/评论</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC53b3JrZmxvdy5maWxl"><g class="shape" ><rect x="2260.000000" y="416.000000" width="160.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2340.000000" y="454.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">daily-triage.yml</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC53b3JrZmxvdy5ydW5zX29u"><g class="shape" ><rect x="2480.000000" y="416.000000" width="213.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2586.500000" y="454.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">self-hosted deploy-loop</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19ydW5uZXIuY2hlY2s="><g class="shape" ><rect x="2002.000000" y="732.000000" width="351.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2177.500000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">systemctl --user is-active gh-runner-deploy</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19ydW5uZXIuZmFpbA=="><g class="shape" ><rect x="2413.000000" y="732.000000" width="347.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2586.500000" y="770.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">workflow 排队等待 (Runner 自动重启)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19tb2RlbC5jaGVjazE="><g class="shape" ><rect x="2030.000000" y="1119.000000" width="302.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2181.000000" y="1157.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">curl localhost:9070/v1/models → 200</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19tb2RlbC5jaGVjazI="><g class="shape" ><rect x="2446.000000" y="1119.000000" width="282.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2587.000000" y="1157.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">curl localhost:15721/health → 200</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19tb2RlbC5mYWls"><g class="shape" ><rect x="2839.000000" y="1119.000000" width="295.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2986.500000" y="1157.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">执行 offload + restore (120s 超时)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5yZXN0b3JlLnN0ZXAx"><g class="shape" ><rect x="1514.000000" y="1406.000000" width="251.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="1639.500000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">vllm_fp8 stop (offload 清理)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5yZXN0b3JlLnN0ZXAy"><g class="shape" ><rect x="1825.000000" y="1406.000000" width="240.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="1945.000000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">vllm_fp8 start (重新部署)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5yZXN0b3JlLnN0ZXAz"><g class="shape" ><rect x="2125.000000" y="1406.000000" width="313.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2281.500000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">等待 healthy (每5s检查, 最多120s)</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5yZXN0b3JlLmZhaWw="><g class="shape" ><rect x="2502.000000" y="1406.000000" width="314.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2659.000000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">escalation → 通知用户 → 跳过本轮</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5hZ2VudC5wcmltYXJ5"><g class="shape" ><rect x="2443.000000" y="1743.000000" width="223.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2554.500000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">grok -p --always-approve</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5hZ2VudC5mYWxsYmFjaw=="><g class="shape" ><rect x="2726.000000" y="1743.000000" width="205.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2828.500000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">omp -p --auto-approve</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5hZ2VudC50aW1lb3V0"><g class="shape" ><rect x="2991.000000" y="1743.000000" width="78.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="3030.000000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">300s</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19hZ2VudC5jaGVjaw=="><g class="shape" ><rect x="2389.000000" y="2030.000000" width="206.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2492.000000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">exit code 0 within 300s</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jaGVja19hZ2VudC5mYWls"><g class="shape" ><rect x="2655.000000" y="2030.000000" width="348.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="2829.000000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">Grok → OMP 降级 → 都失败则 escalation</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC5jb21taXQuZmlsZXM="><g class="shape" ><rect x="2889.000000" y="2367.000000" width="275.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="3026.500000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">task_list.md, STATE.md, run-log</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF90aW1lci5zY2hlZHVsZQ=="><g class="shape" ><rect x="4069.000000" y="1119.000000" width="282.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4210.000000" y="1157.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">工作日 02/14/20 (避开云端08)</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5oYXJuZXNzLnN0ZXAx"><g class="shape" ><rect x="3777.000000" y="1406.000000" width="281.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="3917.500000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">git pull (获取云端 task_list.md)</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5oYXJuZXNzLnN0ZXAy"><g class="shape" ><rect x="4118.000000" y="1406.000000" width="185.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4210.500000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">解析待处理任务</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5oYXJuZXNzLnN0ZXAz"><g class="shape" ><rect x="4363.000000" y="1406.000000" width="199.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4462.500000" y="1444.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">逐任务 spawn Agent</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5jaGVja19oYXJuZXNzLmNoZWNrMQ=="><g class="shape" ><rect x="3797.000000" y="1743.000000" width="138.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="3866.000000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">git pull 成功</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5jaGVja19oYXJuZXNzLmNoZWNrMg=="><g class="shape" ><rect x="4110.000000" y="1743.000000" width="200.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4210.000000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">模型就绪 (同云端)</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5jaGVja19oYXJuZXNzLmZhaWw="><g class="shape" ><rect x="4420.000000" y="1743.000000" width="223.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4531.500000" y="1781.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">跳过本轮 → 记录日志</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9hZ2VudC5pbnB1dA=="><g class="shape" ><rect x="3998.000000" y="2030.000000" width="228.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4112.000000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">task_list.md + Issue 详情</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9hZ2VudC53b3Jr"><g class="shape" ><rect x="4286.000000" y="2030.000000" width="240.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4406.000000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">深度分析 + 优先级判断</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9hZ2VudC5vdXRwdXQ="><g class="shape" ><rect x="4586.000000" y="2030.000000" width="255.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4713.500000" y="2068.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">STATE.md 更新 + Issue 评论</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC5sb2NhbF9jb21taXQuZmlsZXM="><g class="shape" ><rect x="4317.000000" y="2367.000000" width="178.000000" height="66.000000" stroke="#0D32B2" fill="#FFFFFF" class=" stroke-B1 fill-N7" style="stroke-width:2;" /></g><text x="4406.000000" y="2405.500000" fill="#0A0F25" class="text-bold fill-N1" style="text-anchor:middle;font-size:16px">STATE.md, run-log</text></g><g class="cGlwZWxpbmUuaW5mcmEuKGdwdSAtJmd0OyB2bGxtKVswXQ=="><marker id="mk-d2-3557815629-3488378134" markerWidth="10.000000" markerHeight="12.000000" refX="7.000000" refY="6.000000" viewBox="0.000000 0.000000 10.000000 12.000000" orient="auto" markerUnits="userSpaceOnUse"> <polygon points="0.000000,0.000000 10.000000,6.000000 0.000000,12.000000" fill="#0D32B2" class="connection fill-B1" stroke-width="2" /> </marker><path d="M 318.250000 1811.000000 C 318.250000 1849.000000 318.250000 1871.099976 318.250000 1889.250000 C 318.250000 1907.400024 318.250000 1990.000000 318.250000 2026.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="318.500000" y="1925.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">推理引擎</text></g><g class="cGlwZWxpbmUuaW5mcmEuKHZsbG0gLSZndDsgcHJveHkpWzBd"><path d="M 318.250000 2098.000000 C 318.250000 2136.000000 318.250000 2158.100098 318.250000 2176.250000 C 318.250000 2194.399902 318.250000 2218.600098 318.250000 2236.750000 C 318.250000 2254.899902 318.250000 2327.000000 318.250000 2363.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="318.500000" y="2237.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">后端服务</text></g><g class="cGlwZWxpbmUuaW5mcmEuKHByb3h5IC0mZ3Q7IHJ1bm5lcilbMF0="><path d="M 260.781414 2434.022968 C 195.300003 2473.000000 178.500000 2493.000000 178.500000 2508.000000 C 178.500000 2523.000000 178.500000 2545.100098 178.500000 2563.250000 C 178.500000 2581.399902 178.500000 2664.000000 178.500000 2700.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="178.500000" y="2552.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">Agent 使用</text></g><g class="cGlwZWxpbmUuaW5mcmEuKHByb3h5IC0mZ3Q7IHRpbWVyKVswXQ=="><path d="M 375.718586 2434.022968 C 441.200012 2473.000000 458.000000 2493.000000 458.000000 2508.000000 C 458.000000 2523.000000 458.000000 2545.100098 458.000000 2563.250000 C 458.000000 2581.399902 458.000000 2664.000000 458.000000 2700.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="458.500000" y="2552.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">Agent 使用</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4odHJpZ2dlciAtJmd0OyB3b3JrZmxvdylbMF0="><path d="M 2586.750000 248.000000 C 2586.750000 302.000000 2586.750000 330.000000 2586.750000 382.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4od29ya2Zsb3cgLSZndDsgY2hlY2tfcnVubmVyKVswXQ=="><path d="M 2586.750000 514.000000 C 2586.750000 568.000000 2586.750000 646.000000 2586.750000 698.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oY2hlY2tfcnVubmVyIC0mZ3Q7IGNoZWNrX21vZGVsKVswXQ=="><path d="M 2586.750000 830.000000 C 2586.750000 884.000000 2586.750000 910.099976 2586.750000 928.250000 C 2586.750000 946.400024 2586.750000 1026.800049 2586.750000 1054.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oY2hlY2tfbW9kZWwgLSZndDsgcmVzdG9yZSlbMF0="><path d="M 2281.750000 1216.500000 C 2281.750000 1279.300049 2281.750000 1311.699951 2281.750000 1372.500000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="2281.500000" y="1301.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">失败</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oY2hlY2tfbW9kZWwgLSZndDsgYWdlbnQpWzBd"><path d="M 2895.750000 1216.500000 C 2895.750000 1279.300049 2895.750000 1307.599976 2895.750000 1325.750000 C 2895.750000 1343.900024 2895.750000 1372.599976 2895.750000 1397.500000 C 2895.750000 1422.400024 2895.750000 1455.599976 2895.750000 1480.500000 C 2895.750000 1505.400024 2882.300049 1534.099976 2862.125000 1552.250000 C 2841.949951 1570.400024 2828.500000 1657.000000 2828.500000 1709.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="2895.500000" y="1480.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">通过</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4ocmVzdG9yZSAtJmd0OyBhZ2VudClbMF0="><path d="M 2558.965589 1501.869403 C 2901.800049 1566.300049 2988.000000 1657.000000 2988.000000 1709.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="2818.500000" y="1556.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">恢复成功</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oYWdlbnQgLSZndDsgY2hlY2tfYWdlbnQpWzBd"><path d="M 2828.500000 1840.500000 C 2828.500000 1903.300049 2828.500000 1929.500000 2828.500000 1965.500000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oY2hlY2tfYWdlbnQgLSZndDsgY29tbWl0KVswXQ=="><path d="M 3026.000000 2127.500000 C 3026.000000 2190.300049 3026.000000 2274.800049 3026.000000 2302.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="3026.500000" y="2221.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">通过</text></g><g class="cGlwZWxpbmUuY2xvdWRfcGF0aC4oY29tbWl0IC0mZ3Q7IGdpdF9yZXBvKVswXQ=="><path d="M 3026.000000 2465.000000 C 3026.000000 2519.000000 3026.000000 2545.100098 3026.000000 2563.250000 C 3026.000000 2581.399902 3026.000000 2664.000000 3026.000000 2700.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="3026.500000" y="2589.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">git push</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC4obG9jYWxfdGltZXIgLSZndDsgaGFybmVzcylbMF0="><path d="M 4210.250000 1216.500000 C 4210.250000 1279.300049 4210.250000 1305.500000 4210.250000 1341.500000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC4oaGFybmVzcyAtJmd0OyBjaGVja19oYXJuZXNzKVswXQ=="><path d="M 4210.250000 1503.500000 C 4210.250000 1566.300049 4210.250000 1650.800049 4210.250000 1678.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC4oY2hlY2tfaGFybmVzcyAtJmd0OyBsb2NhbF9hZ2VudClbMF0="><path d="M 4406.250000 1840.500000 C 4406.250000 1903.300049 4406.250000 1929.500000 4406.250000 1965.500000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="4406.500000" y="1910.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">通过</text></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC4obG9jYWxfYWdlbnQgLSZndDsgbG9jYWxfY29tbWl0KVswXQ=="><path d="M 4406.250000 2127.500000 C 4406.250000 2190.300049 4406.250000 2274.800049 4406.250000 2302.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /></g><g class="cGlwZWxpbmUubG9jYWxfcGF0aC4obG9jYWxfY29tbWl0IC0mZ3Q7IGdpdF9yZXBvKVswXQ=="><path d="M 4406.250000 2465.000000 C 4406.250000 2519.000000 4406.250000 2545.100098 4406.250000 2563.250000 C 4406.250000 2581.399902 4406.250000 2664.000000 4406.250000 2700.000000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="4406.500000" y="2589.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">git push</text></g><g class="cGlwZWxpbmUuKGdpdF9yZXBvIC0mZ3Q7IGxvY2FsX3BhdGgpWzBd"><path d="M 4210.008272 899.999983 C 4210.200195 946.400024 4210.250000 970.299988 4210.250000 1013.500000" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="4210.500000" y="963.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">本地 pull 云端结果</text></g><g class="cGlwZWxpbmUuKGNsb3VkX3BhdGgucmVzdG9yZSAtJmd0OyBub3RpZmljYXRpb25zKVswXQ=="><path d="M 1898.000000 1503.500000 C 1898.000000 1566.300049 1898.000000 1594.599976 1898.000000 1612.750000 C 1898.000000 1630.900024 1898.000000 1653.000000 1898.000000 1668.000000 C 1898.000000 1683.000000 1898.000000 1709.599976 1898.000000 1734.500000 C 1898.000000 1759.400024 1898.000000 1792.599976 1898.000000 1817.500000 C 1898.000000 1842.400024 1898.000000 1871.099976 1898.000000 1889.250000 C 1898.000000 1907.400024 1898.000000 1931.599976 1898.000000 1949.750000 C 1898.000000 1967.900024 1898.000000 1996.599976 1898.000000 2021.500000 C 1898.000000 2046.400024 1898.000000 2079.600098 1898.000000 2104.500000 C 1898.000000 2129.399902 1898.000000 2158.100098 1898.000000 2176.250000 C 1898.000000 2194.399902 1898.000000 2218.600098 1898.000000 2236.750000 C 1898.000000 2254.899902 1803.199951 2326.399902 1427.980480 2363.605310" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="1898.000000" y="2134.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">escalation</text></g><g class="cGlwZWxpbmUuKGNsb3VkX3BhdGguY2hlY2tfYWdlbnQgLSZndDsgbm90aWZpY2F0aW9ucylbMF0="><path d="M 2744.500000 2127.500000 C 2744.500000 2190.300049 2744.500000 2218.600098 2744.500000 2236.750000 C 2744.500000 2254.899902 2480.300049 2330.000000 1427.495166 2381.803417" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="2154.000000" y="2352.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">escalation</text></g><g class="cGlwZWxpbmUuKGxvY2FsX3BhdGguY2hlY2tfaGFybmVzcyAtJmd0OyBub3RpZmljYXRpb25zKVswXQ=="><path d="M 3904.250000 1840.500000 C 3904.250000 1903.300049 3904.250000 1931.599976 3904.250000 1949.750000 C 3904.250000 1967.900024 3904.250000 1996.599976 3904.250000 2021.500000 C 3904.250000 2046.400024 3904.250000 2079.600098 3904.250000 2104.500000 C 3904.250000 2129.399902 3904.250000 2158.100098 3904.250000 2176.250000 C 3904.250000 2194.399902 3904.250000 2218.600098 3904.250000 2236.750000 C 3904.250000 2254.899902 3408.250000 2331.600098 1428.248268 2389.882309" stroke="#0D32B2" fill="none" class="connection stroke-B1" style="stroke-width:2;" marker-end="url(#mk-d2-3557815629-3488378134)" mask="url(#d2-3557815629)" /><text x="2875.000000" y="2353.000000" fill="#676C7E" class="text-italic fill-N2" style="text-anchor:middle;font-size:16px">escalation</text></g><mask id="d2-3557815629" maskUnits="userSpaceOnUse" x="-101" y="-98" width="6554" height="3029">
+<rect x="-101" y="-98" width="6554" height="3029" fill="white"></rect>
+<rect x="278.000000" y="1909.000000" width="81" height="21" fill="black"></rect>
+<rect x="278.000000" y="2221.000000" width="81" height="21" fill="black"></rect>
+<rect x="136.000000" y="2536.000000" width="85" height="21" fill="black"></rect>
+<rect x="416.000000" y="2536.000000" width="85" height="21" fill="black"></rect>
+<rect x="2260.000000" y="1285.000000" width="43" height="21" fill="black"></rect>
+<rect x="2874.000000" y="1464.000000" width="43" height="21" fill="black"></rect>
+<rect x="2778.000000" y="1540.000000" width="81" height="21" fill="black"></rect>
+<rect x="3005.000000" y="2205.000000" width="43" height="21" fill="black"></rect>
+<rect x="2998.000000" y="2573.000000" width="57" height="21" fill="black"></rect>
+<rect x="4385.000000" y="1894.000000" width="43" height="21" fill="black"></rect>
+<rect x="4378.000000" y="2573.000000" width="57" height="21" fill="black"></rect>
+<rect x="4135.000000" y="947.000000" width="151" height="21" fill="black"></rect>
+<rect x="1862.000000" y="2118.000000" width="72" height="21" fill="black"></rect>
+<rect x="2118.000000" y="2336.000000" width="72" height="21" fill="black"></rect>
+<rect x="2839.000000" y="2337.000000" width="72" height="21" fill="black"></rect>
+</mask></svg></svg>
+</div><!-- /diagramViewport -->
+<div class="diagram-controls">
+<button onclick="diagramZoom(0.8)" title="缩小">−</button>
+<button onclick="diagramZoom(1.25)" title="放大">+</button>
+<button onclick="diagramReset()" title="重置">重置</button>
+</div>
+<div class="diagram-zoom-label" id="diagramZoomLabel">100%</div>
+</div><!-- /diagramWrap -->
+
+<!-- Summary -->
+<div class="summary">
+<h3>这套系统到底在干什么？</h3>
+<p>一句话：<strong>自动发现 deploy 项目的问题，分类，记录，通知你。</strong></p>
+<p>具体来说，它每天/每几小时自动跑一轮：</p>
+<ol style="margin:.5rem 0 .5rem 1.5rem;">
+<li><strong>收集信号</strong> — 读 GitHub Issue/PR、本机端口状态、GPU 状态</li>
+<li><strong>分类</strong> — Fix（可自动修）/ Quarantine（不确定）/ Escalate（超能力）/ Noise（忽略）</li>
+<li><strong>记录</strong> — 写 STATE.md、task_list.md、run-log</li>
+<li><strong>通知</strong> — 评论 Issue、发 Telegram/邮箱（escalation 时）</li>
+</ol>
+<p><strong>它不做什么：</strong>不修改部署配置（L1 阶段）、不 block 等你确认、不修改 Frozen 区域。</p>
+</div>
+
+<!-- Two Paths -->
+<h2>两条路径</h2>
+<div class="grid">
+<div class="card">
+<h3><span class="tag tag-cloud">云端</span> GitHub Actions → Self-Hosted Runner</h3>
+<p>工作日 08:00 UTC + Issue 事件触发。在本机 self-hosted runner 上跑 Agent，做初步 triage。</p>
+<table>
+<tr><th>做什么</th><td>信号收集 + 初步分类 + 生成 task_list.md</td></tr>
+<tr><th>Agent</th><td>Grok primary / OMP fallback</td></tr>
+<tr><th>输出</th><td>task_list.md + STATE.md + Issue 评论</td></tr>
+<tr><th>超时</th><td>5 分钟</td></tr>
+</table>
+</div>
+<div class="card">
+<h3><span class="tag tag-local">本地</span> systemd Timer → Harness</h3>
+<p>工作日 02/14/20 触发（避开云端 08:00）。拉取云端结果，做深度 triage。</p>
+<table>
+<tr><th>做什么</th><td>读 task_list.md + 深度分析 + 更新状态</td></tr>
+<tr><th>Agent</th><td>Grok primary / OMP fallback</td></tr>
+<tr><th>输出</th><td>STATE.md 更新 + Issue 评论 + run-log</td></tr>
+<tr><th>超时</th><td>30 分钟（单次运行）</td></tr>
+</table>
+</div>
+</div>
+
+<!-- Infrastructure -->
+<h2>底层基础设施（两条路径共享）</h2>
+<table>
+<tr><th>组件</th><th>端口</th><th>作用</th><th>检查方式</th></tr>
+<tr><td>GPU</td><td>—</td><td>RTX PRO 6000，推理计算</td><td><code>nvidia-smi</code></td></tr>
+<tr><td>vLLM</td><td>9070</td><td>推理引擎，加载模型</td><td><code>curl /v1/models</code></td></tr>
+<tr><td>LiteLLM Proxy</td><td>15721</td><td>代理层，路由请求到 vLLM</td><td><code>curl /health</code></td></tr>
+<tr><td>Self-Hosted Runner</td><td>—</td><td>GitHub Actions 在本机的接收器</td><td><code>systemctl is-active</code></td></tr>
+</table>
+
+<!-- Checkpoints -->
+<h2>检查点详解（每个 &#9888;&#65039;）</h2>
+
+<div class="checkpoint">
+<h4><span class="tag tag-check">&#9888;&#65039;</span> 检查点 1: Runner 在线?</h4>
+<p><strong>检查:</strong> <code>systemctl --user is-active gh-runner-deploy</code></p>
+<p><span class="pass">通过</span> → 继续下一步</p>
+<p><span class="fail">失败</span> → Workflow 排队等待，Runner systemd 自动重启（Restart=on-failure, RestartSec=30）</p>
+</div>
+
+<div class="checkpoint">
+<h4><span class="tag tag-check">&#9888;&#65039;</span> 检查点 2: 模型就绪? (两阶段恢复)</h4>
+<p><strong>检查:</strong></p>
+<pre><code>curl localhost:9070/v1/models  → 200?  (vLLM)
+curl localhost:15721/health     → 200?  (LiteLLM Proxy)</code></pre>
+<p><span class="pass">通过</span> → 继续 Agent 工作</p>
+<p><span class="fail">失败</span> → 自动恢复流程（两阶段）：</p>
+<ol style="margin:.5rem 0 .5rem 1.5rem;">
+<li><strong>Phase 1 — vLLM 恢复：</strong>
+<ol style="margin:.25rem 0 .25rem 1.5rem;">
+<li><code>vllm_fp8 stop</code> — offload 清理</li>
+<li><code>vllm_fp8 start</code> — 重新部署 vllm-prod（内部会调用 <code>register_litellm</code> 重启 proxy）</li>
+<li>等待 vLLM healthy（每 5s 检查 port 9070，最多 120s）</li>
+</ol>
+</li>
+<li><strong>Phase 2 — Proxy 独立验证：</strong>
+<ol style="margin:.25rem 0 .25rem 1.5rem;">
+<li>检查 port 15721 是否 healthy（<code>register_litellm</code> 标记为 non-fatal，proxy 可能未恢复）</li>
+<li>如果 Proxy 未恢复 → <code>bash proxy-switch/start-litellm.sh --force --no-config</code> 强制重启</li>
+<li>等待 Proxy healthy（每 5s 检查，最多 60s）</li>
+</ol>
+</li>
+<li>全部恢复成功 → 继续 / 任一失败 → escalation → 通知用户 → 跳过本轮</li>
+</ol>
+</div>
+
+<div class="checkpoint">
+<h4><span class="tag tag-check">&#9888;&#65039;</span> 检查点 3: Agent 执行成功?</h4>
+<p><strong>检查:</strong> Agent 进程 exit code 0，在 300s 内完成</p>
+<p><span class="pass">通过</span> → 继续 commit + push</p>
+<p><span class="fail">失败</span> → 降级策略：</p>
+<ol style="margin:.5rem 0 .5rem 1.5rem;">
+<li>Grok 失败 → 降级到 OMP（<code>omp -p --auto-approve</code>）</li>
+<li>OMP 也需要模型就绪，如果模型挂了则直接跳过</li>
+<li>都失败 → escalation → 通知用户 → 跳过本轮（不 block）</li>
+</ol>
+</div>
+
+<div class="checkpoint">
+<h4><span class="tag tag-check">&#9888;&#65039;</span> 检查点 4: Pull + 模型 (本地)</h4>
+<p><strong>检查:</strong></p>
+<pre><code>git pull origin main  → 成功?  (获取云端 task_list.md)
+模型就绪检查          → 同检查点 2</code></pre>
+<p><span class="pass">通过</span> → 继续本地 triage</p>
+<p><span class="fail">失败</span> → 跳过本轮 → 记录到 run-log</p>
+</div>
+
+<!-- What Each Path Produces -->
+<h2>每条路径产出什么</h2>
+<div class="grid">
+<div class="card">
+<h3>云端路径产出</h3>
+<table>
+<tr><td><code>task_list.md</code></td><td>任务队列（给本地用）</td></tr>
+<tr><td><code>.loop/STATE.md</code></td><td>状态更新（高优/观察/噪声）</td></tr>
+<tr><td>Issue Comment</td><td>新 Issue 自动回复 + 分类标签</td></tr>
+<tr><td><code>loop-run-log.md</code></td><td>运行记录（append-only）</td></tr>
+</table>
+</div>
+<div class="card">
+<h3>本地路径产出</h3>
+<table>
+<tr><td><code>.loop/STATE.md</code></td><td>深度 triage 结果更新</td></tr>
+<tr><td>Issue Comment</td><td>深度分析评论</td></tr>
+<tr><td><code>loop-run-log.md</code></td><td>运行记录</td></tr>
+<tr><td>未来 L2+</td><td>自动修复（implementer + reviewer）</td></tr>
+</table>
+</div>
+</div>
+
+<!-- Escalation -->
+<h2>Escalation 机制（异步通知，不 block）</h2>
+<p>Agent 遇到处理不了的情况时，三步走：</p>
+<div class="flow">
+<span class="step">1. 记录到 STATE.md</span>
+<span class="arrow">→</span>
+<span class="step">2. 发通知（Telegram/邮箱/GitHub Comment）</span>
+<span class="arrow">→</span>
+<span class="step">3. 继续下一个任务（不等回复）</span>
+</div>
+<table>
+<tr><th>触发条件</th><th>行为</th></tr>
+<tr><td>模型恢复失败（120s 超时）</td><td>记录 + 通知 + 跳过本轮</td></tr>
+<tr><td>Agent 全部失败（Grok + OMP）</td><td>记录 + 通知 + 跳过本轮</td></tr>
+<tr><td>同一个 Issue 连续 3 次 fix 失败</td><td>记录 + 通知 + 不再重试</td></tr>
+<tr><td>GPU OOM / 磁盘满</td><td>记录 + 通知 + 跳过本轮</td></tr>
+<tr><td>git push 失败</td><td>记录 + 通知 + 下次重试</td></tr>
+</table>
+
+<!-- File Map -->
+<h2>关键文件位置</h2>
+<table>
+<tr><th>文件</th><th>谁写</th><th>谁读</th><th>作用</th></tr>
+<tr><td><code>.github/workflows/daily-triage.yml</code></td><td>人</td><td>GitHub</td><td>云端 workflow 定义</td></tr>
+<tr><td><code>scripts/loop-agent-run.sh</code></td><td>人</td><td>Runner</td><td>Agent 启动 wrapper（含模型检查）</td></tr>
+<tr><td><code>scripts/model-ready-check.sh</code></td><td>人</td><td>Wrapper/Harness</td><td>模型就绪检查 + 自动恢复</td></tr>
+<tr><td><code>.loop/skills/triage.mds</code></td><td>人</td><td>Agent</td><td>Triage 规则（分类标准）</td></tr>
+<tr><td><code>task_list.md</code></td><td>云端 Agent</td><td>本地 Harness</td><td>任务队列</td></tr>
+<tr><td><code>.loop/STATE.md</code></td><td>Agent</td><td>Agent</td><td>持久化记忆</td></tr>
+<tr><td><code>.loop/loop-run-log.md</code></td><td>Agent</td><td>人</td><td>运行历史</td></tr>
+<tr><td><code>.loop/loop-budget.md</code></td><td>人</td><td>—</td><td>预算配置（本地模型模式）</td></tr>
+<tr><td><code>scripts/loop-harness.py</code></td><td>人</td><td>systemd</td><td>本地执行器</td></tr>
+</table>
+
+<!-- What You Get -->
+<h2>你最终得到什么</h2>
+<div class="card">
+<h3>每天醒来你会看到：</h3>
+<ol style="margin:.5rem 0 0 1.5rem;">
+<li><strong>GitHub Issue 上有自动评论</strong> — 每个 Issue 被分类了（Fix/Quarantine/Escalate/Noise）</li>
+<li><strong>STATE.md 是最新的</strong> — 高优项、观察项、噪声项一目了然</li>
+<li><strong>如果有问题</strong> — Telegram/邮箱收到通知，你知道发生了什么</li>
+<li><strong>如果没有问题</strong> — 什么都不用管，系统正常运行</li>
+</ol>
+<p style="margin-top:1rem;"><strong>你不需要：</strong>打开 TUI、敲命令、手动检查端口、手动看 Issue。</p>
+</div>
+
+<div class="footer">
+Generated 2026-07-22 · Deploy Loop Engineering Pipeline Architecture
+</div>
+
+</div>
+<script>
+(function(){
+  var viewport = document.getElementById('diagramViewport');
+  var svg = viewport.querySelector('svg');
+  var label = document.getElementById('diagramZoomLabel');
+  var hint = document.getElementById('diagramHint');
+  var scale = 1, panX = 0, panY = 0;
+  var dragging = false, startX, startY;
+  var MIN_ZOOM = 0.1, MAX_ZOOM = 8;
+
+  function apply(){
+    svg.style.transform = 'translate('+panX+'px,'+panY+'px) scale('+scale+')';
+    label.textContent = Math.round(scale*100)+'%';
+  }
+
+  function fitToView(){
+    var vw = viewport.clientWidth, vh = viewport.clientHeight;
+    var sw = svg.viewBox.baseVal.width || svg.getAttribute('width');
+    var sh = svg.viewBox.baseVal.height || svg.getAttribute('height');
+    if(!sw || !sh){ sw = 6554; sh = 3029; }
+    if(!sw){ var r = svg.getBoundingClientRect(); sw=r.width; sh=r.height; }
+    scale = Math.min(vw/sw, vh/sh) * 0.95;
+    panX = (vw - sw*scale)/2;
+    panY = (vh - sh*scale)/2;
+    apply();
+  }
+
+  window.diagramZoom = function(factor){
+    var vw = viewport.clientWidth, vh = viewport.clientHeight;
+    var cx = vw/2, cy = vh/2;
+    var newScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, scale*factor));
+    panX = cx - (cx-panX)*(newScale/scale);
+    panY = cy - (cy-panY)*(newScale/scale);
+    scale = newScale;
+    apply();
+  };
+
+  window.diagramReset = function(){ fitToView(); };
+
+  viewport.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? 1.12 : 1/1.12;
+    var rect = viewport.getBoundingClientRect();
+    var mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    var newScale = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, scale*factor));
+    panX = mx - (mx-panX)*(newScale/scale);
+    panY = my - (my-panY)*(newScale/scale);
+    scale = newScale;
+    apply();
+  }, {passive:false});
+
+  viewport.addEventListener('mousedown', function(e){
+    if(e.button!==0) return;
+    dragging = true; startX = e.clientX-panX; startY = e.clientY-panY;
+  });
+  window.addEventListener('mousemove', function(e){
+    if(!dragging) return;
+    panX = e.clientX - startX; panY = e.clientY - startY;
+    apply();
+  });
+  window.addEventListener('mouseup', function(){ dragging = false; });
+
+  viewport.addEventListener('dblclick', function(e){
+    e.preventDefault(); fitToView();
+  });
+
+  // Touch support
+  var lastTouchDist = 0;
+  viewport.addEventListener('touchstart', function(e){
+    if(e.touches.length===1){
+      dragging=true; startX=e.touches[0].clientX-panX; startY=e.touches[0].clientY-panY;
+    } else if(e.touches.length===2){
+      dragging=false;
+      var dx=e.touches[0].clientX-e.touches[1].clientX;
+      var dy=e.touches[0].clientY-e.touches[1].clientY;
+      lastTouchDist=Math.sqrt(dx*dx+dy*dy);
+    }
+  });
+  viewport.addEventListener('touchmove', function(e){
+    e.preventDefault();
+    if(e.touches.length===1 && dragging){
+      panX=e.touches[0].clientX-startX; panY=e.touches[0].clientY-startY; apply();
+    } else if(e.touches.length===2){
+      var dx=e.touches[0].clientX-e.touches[1].clientX;
+      var dy=e.touches[0].clientY-e.touches[1].clientY;
+      var dist=Math.sqrt(dx*dx+dy*dy);
+      if(lastTouchDist>0){
+        var factor=dist/lastTouchDist;
+        var rect=viewport.getBoundingClientRect();
+        var cx=(e.touches[0].clientX+e.touches[1].clientX)/2-rect.left;
+        var cy=(e.touches[0].clientY+e.touches[1].clientY)/2-rect.top;
+        var ns=Math.max(MIN_ZOOM,Math.min(MAX_ZOOM,scale*factor));
+        panX=cx-(cx-panX)*(ns/scale); panY=cy-(cy-panY)*(ns/scale); scale=ns; apply();
+      }
+      lastTouchDist=dist;
+    }
+  },{passive:false});
+  viewport.addEventListener('touchend', function(){ dragging=false; lastTouchDist=0; });
+
+  // Init
+  window.addEventListener('load', fitToView);
+  window.addEventListener('resize', fitToView);
+  setTimeout(function(){ fitToView(); hint.style.opacity='0'; hint.style.transition='opacity 2s'; setTimeout(function(){ hint.style.display='none'; },2000); },500);
+})();
+</script>
+</body>
+</html>

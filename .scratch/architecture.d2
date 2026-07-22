@@ -1,0 +1,119 @@
+Deploy Loop Engineering {
+  curve: cubic
+
+  "Cloud Layer" {
+    style.shape: box
+    style.stroke.color: #3b82f6
+    style.fill: #eff6ff
+
+    "GitHub Actions\n(daily-triage.yml)" {
+      style.shape: box
+      style.stroke.color: #3b82f6
+      style.fill: #dbeafe
+    }
+
+    "gather-tasks.sh" {
+      style.shape: box
+      style.stroke.color: #8b5cf6
+      style.fill: #ede9fe
+    }
+
+    "comment-new-issues.sh" {
+      style.shape: box
+      style.stroke.color: #8b5cf6
+      style.fill: #ede9fe
+    }
+
+    "GitHub Issues & PRs" {
+      style.shape: box
+      style.stroke.color: #f59e0b
+      style.fill: #fef3c7
+    }
+  }
+
+  "Shared State" {
+    style.shape: box
+    style.stroke.color: #10b981
+    style.fill: #d1fae5
+
+    "task_list.md" {
+      style.shape: box
+      style.stroke.color: #10b981
+      style.fill: #a7f3d0
+    }
+
+    ".loop/STATE.md" {
+      style.shape: box
+      style.stroke.color: #10b981
+      style.fill: #a7f3d0
+    }
+
+    "loop-run-log.md" {
+      style.shape: box
+      style.stroke.color: #10b981
+      style.fill: #a7f3d0
+    }
+  }
+
+  "Local Layer" {
+    style.shape: box
+    style.stroke.color: #ef4444
+    style.fill: #fef2f2
+
+    "systemd timer\n(deploy-loop-harness.timer)" {
+      style.shape: box
+      style.stroke.color: #ef4444
+      style.fill: #fee2e2
+    }
+
+    "loop-harness.py" {
+      style.shape: box
+      style.stroke.color: #f97316
+      style.fill: #ffedd5
+    }
+
+    "Claude Code Agent\n(claude -p)" {
+      style.shape: box
+      style.stroke.color: #6366f1
+      style.fill: #e0e7ff
+    }
+  }
+
+  "Actions" {
+    style.shape: box
+    style.stroke.color: #ec4899
+    style.fill: #fce7f3
+
+    "Triage & Classify" {
+      style.shape: box
+      style.stroke.color: #ec4899
+      style.fill: #fbcfe8
+    }
+
+    "Comment on Issues" {
+      style.shape: box
+      style.stroke.color: #ec4899
+      style.fill: #fbcfe8
+    }
+
+    "Update STATE.md" {
+      style.shape: box
+      style.stroke.color: #ec4899
+      style.fill: #fbcfe8
+    }
+  }
+
+  "GitHub Issues & PRs" -> "GitHub Actions\n(daily-triage.yml)": "cron / event"
+  "GitHub Actions\n(daily-triage.yml)" -> "gather-tasks.sh": "invoke"
+  "GitHub Actions\n(daily-triage.yml)" -> "comment-new-issues.sh": "invoke"
+  "gather-tasks.sh" -> "task_list.md": "generate"
+  "task_list.md" -> "loop-harness.py": "git pull"
+  "loop-harness.py" -> "Claude Code Agent\n(claude -p)": "spawn"
+  "Claude Code Agent\n(claude -p)" -> "Triage & Classify": "execute"
+  "Claude Code Agent\n(claude -p)" -> "Comment on Issues": "gh issue comment"
+  "Claude Code Agent\n(claude -p)" -> "Update STATE.md": "write"
+  "systemd timer\n(deploy-loop-harness.timer)" -> "loop-harness.py": "trigger every 6h"
+  "Update STATE.md" -> ".loop/STATE.md": "commit"
+  "loop-harness.py" -> "loop-run-log.md": "append"
+
+}
