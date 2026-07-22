@@ -36,7 +36,7 @@ log "OS=$OS ARCH=$GH_ARCH"
 # ── Step 3: Download runner ──
 log "Downloading runner..."
 RUNNER_URL=$(/usr/bin/gh api repos/$REPO/actions/runners/downloads \
-    --jq ".[] | select(.os==\"$OS\" and .arch==\"$GH_ARCH\") | .archive_download_url")
+    --jq ".[] | select(.os==\"$OS\" and .architecture==\"$GH_ARCH\") | .download_url")
 
 if [[ -z "$RUNNER_URL" ]]; then
     log "No download URL found for $OS/$GH_ARCH"
