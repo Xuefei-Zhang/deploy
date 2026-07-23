@@ -123,10 +123,15 @@ log "Spawning Agent..."
 
 AGENT_OK=false
 
+# Agent binaries — use real paths, not shell aliases (aliases don't expand in scripts)
+GROK_BIN="${GROK_BIN:-/home/xuefeiz2/3rd/grok-build/target/debug/xai-grok-pager}"
+OMP_BIN="${OMP_BIN:-/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp}"
+OMP_MODEL="${OMP_MODEL:-Qwen3.6-27B-FP8}"
+
 # Try Grok first
-if command -v grok &>/dev/null; then
+if [[ -x "$GROK_BIN" ]]; then
     log "Using Grok (primary)..."
-    if timeout "$AGENT_TIMEOUT" grok -p --always-approve "$PROMPT" 2>&1; then
+    if timeout "$AGENT_TIMEOUT" "$GROK_BIN" -p --always-approve "$PROMPT" 2>&1; then
         AGENT_OK=true
     else
         EXIT_CODE=$?
@@ -136,15 +141,23 @@ if command -v grok &>/dev/null; then
             log "Grok failed with exit code $EXIT_CODE"
         fi
     fi
+else
+    log "Grok binary not found at $GROK_BIN"
 fi
 
 # Fallback to OMP if Grok failed or unavailable
 if ! $AGENT_OK; then
-    if command -v omp &>/dev/null; then
+    if [[ -x "$OMP_BIN" ]]; then
         log "Grok unavailable, falling back to OMP..."
         # OMP needs local model — check again
         if bash scripts/model-ready-check.sh --check-only; then
-            if timeout "$AGENT_TIMEOUT" omp -p --auto-approve --no-session "$PROMPT" 2>&1; then
+            if timeout "$AGENT_TIMEOUT" \
+                NO_PROXY="100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8,localhost" \
+                ANTHROPIC_BASE_URL="http://127.0.0.1:15721" \
+                ANTHROPIC_AUTH_TOKEN="sk-litellm-proxy" \
+                PI_CONFIG_DIR=~/.pi \
+                PI_CODING_AGENT_DIR=~/.pi/agent \
+                "$OMP_BIN" --model "$OMP_MODEL" -p --auto-approve --no-session "$PROMPT" 2>&1; then
                 AGENT_OK=true
             else
                 log "OMP also failed"
@@ -153,7 +166,7 @@ if ! $AGENT_OK; then
             log "OMP also needs model — model not ready, skipping"
         fi
     else
-        log "No fallback Agent available (OMP not found)"
+        log "No fallback Agent available (OMP not found at $OMP_BIN)"
     fi
 fi
 
