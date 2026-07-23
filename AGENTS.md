@@ -365,13 +365,129 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 ---
 
-## Git
+## Loop Engineering — Automation Pipeline
 
-Single mono-repo. All deployment directories under one git history.
+This project uses a **Loop Engineering** system: an automated pipeline where GitHub Actions schedules triage runs, a self-hosted runner on this machine executes them, and local Agents (Grok/OMP) classify Issues, implement fixes, and update state.
 
-```bash
-cd ~/deploy && git add -A && git commit -m "description"
-git push origin main
+### Architecture — Two Layers
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Cloud: GitHub Actions (.github/workflows/daily-triage.yml)      │
+│  Schedule: cron 08:00 UTC weekdays + issue/PR event triggers    │
+│  Runs on: self-hosted runner (this machine, label: "deploy")    │
+│                                                                  │
+│  1. scripts/loop-agent-run.sh (wrapper)                         │
+│     → model readiness check (port 9070 + 15721)                 │
+│     → build prompt from triage.mds + STATE.md + GitHub signals  │
+│     → spawn Agent (Grok primary, OMP fallback)                  │
+│     → Agent triages Issues/PRs into Fix/Quarantine/Escalate     │
+│     → Agent comments on Issues, updates STATE.md                │
+│     → git commit + push results                                 │
+└────────────────────┬────────────────────────────────────────────┘
+                     │ git push results
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Local: Harness (scripts/loop-harness.py)                       │
+│  Schedule: systemd timer (every 6h on weekdays)                 │
+│  1. git pull → get latest state                                 │
+│  2. Model readiness check                                       │
+│  3. Read task_list.md + STATE.md                                │
+│  4. Spawn Agents with concurrency control (max 3)              │
+│  5. Agents triage, comment, implement fixes                     │
+│  6. git commit + push results                                   │
+└─────────────────────────────────────────────────────────────────┘
 ```
 
-Previous per-directory git history backed up in `.git-backup/` directories.
+### Agent Binary Paths — CRITICAL
+
+Grok and OMP are **shell aliases**, not PATH binaries. In non-interactive bash (scripts, runner), aliases are NOT expanded. Always use the real binary paths:
+
+```bash
+GROK_BIN="/home/xuefeiz2/3rd/grok-build/target/debug/xai-grok-pager"
+OMP_BIN="/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp"
+```
+
+Both `loop-agent-run.sh` and `loop-harness.py` use `GROK_BIN`/`OMP_BIN` environment variables with these defaults. **Never use `command -v grok` in scripts.**
+
+### Classification Buckets
+
+Every Issue/PR signal goes into exactly one bucket:
+
+| Bucket | Meaning | Follow-up |
+|--------|---------|-----------|
+| **Fix** | Can be resolved automatically | Agent implements the fix |
+| **Quarantine** | Uncertain — isolate and observe | Re-review next run |
+| **Escalate** | Beyond Agent capability | Record in `.loop/escalations.md` |
+| **Noise** | Not actionable | Ignore |
+
+### Loop Level: L2 (Triage + Fix)
+
+- Agent **may implement fixes** for items classified as "Fix"
+- Each fix is committed separately with a descriptive message
+- Frozen areas are never touched (see below)
+- Same issue fails 3 consecutive fix attempts → escalate, stop retrying
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `.github/workflows/daily-triage.yml` | Cloud scheduler — self-hosted runner |
+| `scripts/loop-agent-run.sh` | Runner entry — model check + prompt build + Agent spawn + commit |
+| `scripts/loop-harness.py` | Local executor — concurrency + task processing |
+| `scripts/model-ready-check.sh` | Model readiness check + two-phase auto-restore |
+| `scripts/install-runner.sh` | Install self-hosted runner as systemd --user service |
+| `.loop/STATE.md` | Persistent state (current tasks, priorities, context) |
+| `.loop/LOOP.md` | Loop configuration (architecture, levels, upgrade path) |
+| `.loop/loop-run-log.md` | Run history (append-only) |
+| `.loop/escalations.md` | Escalation log (append-only) |
+| `.loop/skills/triage.mds` | Triage skill definition (rules, constraints) |
+
+### Runner Setup
+
+The self-hosted runner lives at `~/.github-runner/deploy/` and runs as a systemd --user service (`gh-runner-deploy`). It requires `loginctl enable-linger` for boot auto-start.
+
+```bash
+# Install/register the runner
+bash scripts/install-runner.sh           # auto via gh API
+bash scripts/install-runner.sh --status  # check status
+
+# Manual trigger for testing
+# Go to: https://github.com/Xuefei-Zhang/deploy/actions/workflows/daily-triage.yml
+# Click "Run workflow" → workflow_dispatch
+```
+
+### Local Harness
+
+```bash
+# Run harness manually
+python3 scripts/loop-harness.py          # run all pending tasks
+python3 scripts/loop-harness.py --dry    # show what would run
+python3 scripts/loop-harness.py --agent grok   # use Grok (default)
+python3 scripts/loop-harness.py --agent omp    # use OMP
+
+# systemd timer
+systemctl --user status deploy-loop-harness.timer
+```
+
+### Model Readiness Gate
+
+Before spawning any Agent, both the runner wrapper and local harness run `model-ready-check.sh`:
+
+1. Check port 9070 (vLLM) and port 15721 (LiteLLM proxy) via `health_check.py`
+2. If either is down → two-phase auto-restore:
+   - Phase 1: `vllm_fp8 stop && vllm_fp8 start` (also triggers proxy registration)
+   - Phase 2: Verify proxy independently, force-restart LiteLLM if needed
+3. If restore fails → record escalation, skip the run, auto-retry next cycle
+
+### Loop-Specific Constraints
+
+- **Max concurrent Agents**: 3 (GPU/KV cache constraint)
+- **Agent timeout**: 300 seconds per spawn
+- **Frozen areas**: Never touch `nvfp4-prod/`, `qwen35-9b-deepseek-prod/`, `vllm-next/`, `vllm-nightly/`
+- **Kill switch**: `loop-pause-all` label on any Issue stops processing
+- **Escalation**: Async — never blocks waiting for user response
+
+---
+
+## Git

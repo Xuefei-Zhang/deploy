@@ -354,6 +354,109 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 ---
 
+## Loop Engineering — Automation Pipeline
+
+This project uses a **Loop Engineering** system: an automated pipeline where GitHub Actions schedules triage runs, a self-hosted runner on this machine executes them, and local Agents (Grok/OMP) classify Issues, implement fixes, and update state.
+
+### Architecture — Two Layers
+
+```
+┌─────────────────────────────────────────────────────────────────┐
+│  Cloud: GitHub Actions (.github/workflows/daily-triage.yml)      │
+│  Schedule: cron 08:00 UTC weekdays + issue/PR event triggers    │
+│  Runs on: self-hosted runner (this machine, label: "deploy")    │
+│                                                                  │
+│  1. scripts/loop-agent-run.sh (wrapper)                         │
+│     → model readiness check (port 9070 + 15721)                 │
+│     → build prompt from triage.mds + STATE.md + GitHub signals  │
+│     → spawn Agent (Grok primary, OMP fallback)                  │
+│     → Agent triages Issues/PRs into Fix/Quarantine/Escalate     │
+│     → Agent comments on Issues, updates STATE.md                │
+│     → git commit + push results                                 │
+└────────────────────┬────────────────────────────────────────────┘
+                     │ git push results
+                     ▼
+┌─────────────────────────────────────────────────────────────────┐
+│  Local: Harness (scripts/loop-harness.py)                       │
+│  Schedule: systemd timer (every 6h on weekdays)                 │
+│  1. git pull → get latest state                                 │
+│  2. Model readiness check                                       │
+│  3. Read task_list.md + STATE.md                                │
+│  4. Spawn Agents with concurrency control (max 3)              │
+│  5. Agents triage, comment, implement fixes                     │
+│  6. git commit + push results                                   │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+### Agent Binary Paths — CRITICAL
+
+Grok and OMP are **shell aliases**, not PATH binaries. In non-interactive bash (scripts, runner), aliases are NOT expanded. Always use the real binary paths:
+
+```bash
+GROK_BIN="/home/xuefeiz2/3rd/grok-build/target/debug/xai-grok-pager"
+OMP_BIN="/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp"
+```
+
+Both `loop-agent-run.sh` and `loop-harness.py` use `GROK_BIN`/`OMP_BIN` environment variables with these defaults. **Never use `command -v grok` in scripts.**
+
+### Classification Buckets
+
+| Bucket | Meaning | Follow-up |
+|--------|---------|-----------|
+| **Fix** | Auto-resolvable | Agent implements the fix |
+| **Quarantine** | Uncertain | Re-review next run |
+| **Escalate** | Beyond Agent | `.loop/escalations.md` |
+| **Noise** | Not actionable | Ignore |
+
+### Key Files
+
+| File | Purpose |
+|------|---------|
+| `.github/workflows/daily-triage.yml` | Cloud scheduler — self-hosted runner |
+| `scripts/loop-agent-run.sh` | Runner entry — model check + prompt + Agent spawn + commit |
+| `scripts/loop-harness.py` | Local executor — concurrency + task processing |
+| `scripts/model-ready-check.sh` | Model readiness check + two-phase auto-restore |
+| `scripts/install-runner.sh` | Install self-hosted runner as systemd --user service |
+| `.loop/STATE.md` | Persistent state (tasks, priorities, context) |
+| `.loop/LOOP.md` | Loop configuration (architecture, levels, upgrade path) |
+| `.loop/loop-run-log.md` | Run history (append-only) |
+| `.loop/escalations.md` | Escalation log (append-only) |
+| `.loop/skills/triage.mds` | Triage skill definition (rules, constraints) |
+
+### Runner Setup
+
+The self-hosted runner lives at `~/.github-runner/deploy/` and runs as a systemd --user service (`gh-runner-deploy`).
+
+```bash
+bash scripts/install-runner.sh           # auto register via gh API
+bash scripts/install-runner.sh --status  # check status
+```
+
+### Local Harness
+
+```bash
+python3 scripts/loop-harness.py          # run all pending tasks
+python3 scripts/loop-harness.py --dry    # show what would run
+```
+
+### Model Readiness Gate
+
+Before spawning any Agent, both the runner wrapper and local harness run `model-ready-check.sh`:
+
+1. Check port 9070 (vLLM) and port 15721 (LiteLLM proxy)
+2. If either is down → two-phase auto-restore (stop/start vLLM → verify proxy → force-restart LiteLLM)
+3. If restore fails → record escalation, skip the run, auto-retry next cycle
+
+### Loop-Specific Constraints
+
+- **Max concurrent Agents**: 3 (GPU/KV cache constraint)
+- **Agent timeout**: 300 seconds per spawn
+- **Frozen areas**: Never touch `nvfp4-prod/`, `qwen35-9b-deepseek-prod/`, `vllm-next/`, `vllm-nightly/`
+- **Kill switch**: `loop-pause-all` label on any Issue stops processing
+- **Escalation**: Async — never blocks waiting for user response
+
+---
+
 ## Git
 
 Single mono-repo. All deployment directories under one git history.
