@@ -363,6 +363,24 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 **Why anthropic/ prefix**: The `openai/` prefix forces LiteLLM to convert OpenAI→Anthropic format, which emits duplicate `message_start` SSE events that break the Anthropic SDK (used by Claude Code), causing silent stream termination in tool_use scenarios. The `anthropic/` prefix uses vLLM's native Anthropic Messages API (vLLM 0.21.0+), bypassing the conversion layer entirely.
 
+### Regression: Streaming Break — Duplicate message_start (Issue #11, 2026-07-24)
+
+**Symptom**: Claude Code streaming breaks in ~50% of tool_use scenarios. SSE stream contains duplicate `message_start` events, causing Anthropic SDK to silently terminate.
+
+**Root Cause**: LiteLLM's OpenAI→Anthropic SSE conversion layer (triggered by `openai/` prefix) emits two identical `message_start` events. The first is from LiteLLM's conversion wrapper, the second from the actual vLLM response.
+
+**Fix** (deployed 2026-07-24):
+1. Template uses `anthropic/` prefix + `api_base` without `/v1` suffix
+2. `extract_system` hook (`proxy-switch/core/extract_system.py`) extracts system messages from the messages array into the `system` parameter (vLLM's strict Anthropic endpoint rejects system roles in the array)
+3. `PYTHONPATH` set in systemd service (`cc-switch-proxy.service`) and `litellm-register.sh`
+4. CI test: `proxy-switch/tests/test_streaming_sse.py` (required pass in proxy-ci.yml)
+
+**Rules**:
+- **NEVER revert to `openai/` prefix** — it produces duplicate SSE events
+- **`anthropic/` prefix and `api_base` must be changed together** (see above)
+- **OpenAI API clients are unaffected** — they call `/v1/chat/completions` which LiteLLM handles normally; only the internal routing to vLLM changed
+- **SSE streaming test is CI-required** — any proxy config change must pass `test_streaming_sse.py`
+
 ---
 
 ## Loop Engineering — Automation Pipeline

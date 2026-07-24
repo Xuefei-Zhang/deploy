@@ -51,6 +51,8 @@ kill_proxy_on_port() {
     fi
 }
 start_litellm() {
+    # Set PYTHONPATH so custom hooks (e.g., extract_system) are importable
+    export PYTHONPATH="${PROXY_DIR}:${PYTHONPATH:-}"
     litellm \
         --config "$CONFIG" \
         --port "$LITELLM_PORT" \

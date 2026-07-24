@@ -21,3 +21,9 @@
 **Priority**: Medium | **Status**: Needs Discussion
 **Reason**: Significant UI feature with 2 parts (default view consolidation, deploy progress overlay). Requires design decision: full overlay vs simpler spinner approach.
 **Next step**: UI mockup/design discussion before implementation.
+
+## 2026-07-24T13:00:01Z
+- **类型**: vLLM 自动恢复失败
+- **详情**: 连续 3 次重启失败
+- **处理**: 需要人工介入
+- **GPU 内存**: 31772MB

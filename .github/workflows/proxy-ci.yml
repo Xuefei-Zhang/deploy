@@ -18,11 +18,13 @@ on:
     paths:
       - 'proxy-switch/**'
       - '.github/workflows/proxy-ci.yml'
+      - 'e2e_streaming/**'
   pull_request:
     branches: [main, master]
     paths:
       - 'proxy-switch/**'
       - '.github/workflows/proxy-ci.yml'
+      - 'e2e_streaming/**'
   schedule:
     - cron: '0 6 * * *'
   workflow_dispatch:
@@ -156,4 +158,66 @@ jobs:
               title: `❌ Proxy Smoke Test Failed`,
               body: `Proxy smoke test failed.\n\nRun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`,
               labels: ['proxy-ci', 'failure']
+            });
+
+  # ─── Job 4: SSE Streaming Integrity (CI 必过, self-hosted) ─────────
+  streaming-sse:
+    name: SSE Streaming Integrity
+    runs-on: [self-hosted, gpu, linux]
+    needs: [validate]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install dependencies
+        run: |
+          pip install pytest httpx
+
+      - name: Ensure proxy and backend are running
+        run: |
+          set -e
+          # Check vLLM
+          if ! curl -sf http://localhost:9070/v1/models > /dev/null 2>&1; then
+            echo "::error::vLLM on port 9070 is not running. Cannot run streaming tests."
+            exit 1
+          fi
+          echo "✅ vLLM is running on port 9070"
+
+          # Check LiteLLM proxy
+          if ! curl -sf -H "Authorization: Bearer sk-litellm-proxy" http://localhost:15721/health > /dev/null 2>&1; then
+            echo "::error::LiteLLM proxy on port 15721 is not running. Cannot run streaming tests."
+            exit 1
+          fi
+          echo "✅ LiteLLM proxy is running on port 15721"
+
+      - name: Run SSE streaming integrity tests
+        run: |
+          cd proxy-switch
+          PYTHONPATH="${{ github.workspace }}/proxy-switch:$PYTHONPATH" \
+          python3 -m pytest tests/test_streaming_sse.py -v --tb=short
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: streaming-sse-results
+          path: proxy-switch/test-reports/
+          retention-days: 7
+
+      - name: Notify on failure
+        if: failure()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title: `❌ SSE Streaming Integrity Failed`,
+              body: `Streaming SSE integrity test failed — duplicate message_start or broken routing.\n\nRun: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}`,
+              labels: ['proxy-ci', 'streaming', 'failure']
             });
