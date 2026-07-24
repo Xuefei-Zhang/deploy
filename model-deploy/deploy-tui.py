@@ -8,6 +8,7 @@ press Enter to deploy. Auto-stops the currently running model.
 import curses
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -823,6 +824,7 @@ def main(stdscr):
 
     profile_names = list(profiles.keys())
     selected = 0
+    node_selected = 0  # Interactive node index
     last_refresh = 0
     status = refresh_status(profiles, defaults)
     gpu = gpu_summary()
@@ -843,13 +845,18 @@ def main(stdscr):
 
         # ── Render topology as default view ──
         topology = gather_topology()
+        nodes = build_interactive_nodes(topology, gpu)
+        node_selected = min(node_selected, len(nodes) - 1)
 
         # Add GPU + active info to topology header
         render_topology(stdscr, topology, gpu=gpu, status=status, profiles=profiles,
                         defaults=defaults, profile_names=profile_names)
 
+        # Node navigation bar (above footer)
+        render_node_bar(stdscr, nodes, node_selected, h - 2, w)
+
         # Footer
-        footer = "[P] profiles    [Enter] deploy    [s] status    [r] refresh    [Esc] quit"
+        footer = "[P] deploy    [s] status    [r] refresh    [Esc] quit"
         try:
             stdscr.addstr(h - 1, 0, (footer + " " * 20)[:w - 1], curses.A_DIM)
         except curses.error:
@@ -861,7 +868,28 @@ def main(stdscr):
         key = stdscr.getch()
         if key == 27:  # Escape
             break
-        elif key == ord('\n') or key == ord(' '):  # Enter or Space — open profile selector
+        elif key in (curses.KEY_LEFT, curses.KEY_UP, ord('h'), ord('a')):
+            # Navigate nodes left
+            if node_selected > 0:
+                node_selected -= 1
+        elif key in (curses.KEY_RIGHT, curses.KEY_DOWN, ord('l'), ord('d')):
+            # Navigate nodes right
+            if node_selected < len(nodes) - 1:
+                node_selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            # Enter on a node — open action menu
+            node = nodes[node_selected]
+            action = render_node_action_menu(stdscr, node)
+            if action:
+                execute_node_action(node, action, stdscr)
+                # Refresh status after action
+                status = refresh_status(profiles, defaults)
+                gpu = gpu_summary()
+                last_refresh = 0
+            stdscr.clear()
+            stdscr.keypad(True)
+            stdscr.timeout(300)
+        elif key == ord('P'):  # Profile list overlay (deploy)
             chosen = render_profile_selector(stdscr, profile_names, profiles, defaults,
                                             status, selected, stdscr)
             if chosen is not None:
@@ -876,16 +904,17 @@ def main(stdscr):
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
-        elif key == ord('P'):  # Profile list overlay
-            chosen = render_profile_selector(stdscr, profile_names, profiles, defaults,
-                                            status, selected, stdscr)
-            if chosen is not None:
-                selected = chosen
+        elif key == ord('R'):  # Reset all
+            success, msg = reset_all_overlay(stdscr)
+            status = refresh_status(profiles, defaults)
+            gpu = gpu_summary()
+            last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
         elif key == ord('r'):  # Force refresh
             status = refresh_status(profiles, defaults)
+            gpu = gpu_summary()
             last_refresh = time.time()
             stdscr.clear()
         elif key == ord('s'):  # Status
@@ -896,7 +925,439 @@ def main(stdscr):
             stdscr.keypad(True)
             stdscr.timeout(300)
             status = refresh_status(profiles, defaults)
+            gpu = gpu_summary()
             last_refresh = time.time()
+
+
+# ==============================================================================
+# Interactive Topology — Node Navigation + Action Menu
+# ==============================================================================
+
+def build_interactive_nodes(topology, gpu):
+    """Build list of interactive nodes from topology data for navigation."""
+    nodes = []
+
+    # GPU node
+    gpu_ok = gpu and "unknown" not in (gpu or "")
+    gpu_detail = gpu or "GPU: unknown"
+    nodes.append({
+        "name": "GPU",
+        "type": "gpu",
+        "ok": gpu_ok,
+        "detail": gpu_detail,
+        "actions": ["info", "reset"],
+    })
+
+    # vLLM node
+    vv = topology["vllm"]
+    nodes.append({
+        "name": "vLLM",
+        "type": "vllm",
+        "ok": vv.get("ok"),
+        "detail": vv.get("detail", "") or vv.get("error", ""),
+        "port": VLLM_PORT,
+        "actions": ["reset", "offload", "close"],
+    })
+
+    # LiteLLM node
+    ll = topology["litellm"]
+    nodes.append({
+        "name": "LiteLLM",
+        "type": "litellm",
+        "ok": ll.get("ok"),
+        "detail": ll.get("detail", "") or ll.get("error", ""),
+        "port": LITELLM_PORT,
+        "actions": ["reset", "close"],
+    })
+
+    # Agent nodes
+    for agent in topology["agents"]:
+        nodes.append({
+            "name": agent["name"],
+            "type": "agent",
+            "ok": agent.get("running"),
+            "detail": f"PID {agent.get('pid', 'N/A')}" if agent.get("running") else "idle",
+            "actions": ["info"],
+        })
+
+    return nodes
+
+
+def render_node_bar(stdscr, nodes, selected, y, w):
+    """Render the interactive node navigation bar."""
+    # Build node labels with status indicator
+    parts = []
+    for i, node in enumerate(nodes):
+        sym = "●" if node["ok"] else "○"
+        label = f"{sym} {node['name']}"
+        if i == selected:
+            parts.append(f"[{label}]")
+        else:
+            parts.append(f" {label} ")
+
+    bar = "  ".join(parts)
+    hint = " ←→/hl navigate  Enter: action  [R] reset-all  [P] deploy  [Esc] quit"
+    line = bar + hint
+    try:
+        stdscr.addstr(y, 0, (line + " " * 20)[:w - 1], curses.color_pair(3) | curses.A_BOLD)
+    except curses.error:
+        pass
+
+
+def render_node_action_menu(stdscr, node):
+    """Render a popup menu of actions for a topology node. Returns action string or None."""
+    h, w = stdscr.getmaxyx()
+    actions = node["actions"]
+    overlay_h = len(actions) + 5
+    overlay_w = min(w - 4, 50)
+    start_y = max(0, (h - overlay_h) // 2)
+    start_x = max(0, (w - overlay_w) // 2)
+
+    selected = 0
+    while True:
+        stdscr.clear()
+
+        # Title
+        title = f" {node['name']} — Actions "
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title_padded = title.center(overlay_w - 2)
+            stdscr.addstr(start_y + 1, start_x, "│" + title_padded + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+        except curses.error:
+            pass
+
+        # Status line
+        status_sym = "● OK" if node["ok"] else "○ DOWN"
+        status_color = curses.color_pair(1) if node["ok"] else curses.color_pair(2)
+        try:
+            stdscr.addstr(start_y + 3, start_x + 2,
+                          f"Status: {status_sym}  {node.get('detail', '')}",
+                          status_color)
+        except curses.error:
+            pass
+
+        # Action list
+        action_labels = {
+            "reset": ("Reset", "Restart service and verify health"),
+            "offload": ("Offload", "Unload model from GPU, free VRAM"),
+            "close": ("Close", "Stop process without restarting"),
+            "info": ("Info", "Show detailed status"),
+        }
+
+        for i, action in enumerate(actions):
+            label, desc = action_labels.get(action, (action, ""))
+            line = f"  [{action[0].upper()}] {label}"
+            if desc:
+                line += f"  — {desc}"
+            if i == selected:
+                attr = curses.A_REVERSE | curses.A_BOLD
+            else:
+                attr = curses.A_NORMAL
+            try:
+                stdscr.addstr(start_y + 5 + i, start_x + 1,
+                              line[:overlay_w - 2], attr)
+            except curses.error:
+                pass
+
+        # Footer
+        footer = " ↑↓ navigate  Enter: execute  Esc: cancel"
+        try:
+            stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
+                          footer, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < len(actions) - 1:
+            selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            return actions[selected]
+        elif key == 27:
+            return None
+        # Quick keys: first letter of action
+        elif key in [ord(a[0]) for a in actions]:
+            idx = [a[0] for a in actions].index(chr(key))
+            return actions[idx]
+
+
+def execute_node_action(node, action, stdscr):
+    """Execute a node action with a progress overlay. Returns (success, message)."""
+    h, w = stdscr.getmaxyx()
+    REPO = "/home/xuefeiz2/deploy"
+
+    def show_overlay(step, detail, status="running"):
+        stdscr.clear()
+        overlay_h = 8
+        overlay_w = min(w - 2, 58)
+        start_y = max(0, (h - overlay_h) // 2)
+        start_x = max(0, (w - overlay_w) // 2)
+
+        sym = {"ok": "✓", "fail": "✗", "running": "▶", "skip": "○"}
+        color = {"ok": 1, "fail": 2, "running": 5, "skip": 11}
+
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title = f" {node['name']} — {action} "
+            stdscr.addstr(start_y + 1, start_x, "│" + title.center(overlay_w - 2) + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+            stdscr.addstr(start_y + 4, start_x + 2,
+                          f"[{sym.get(status, '?')}] {step}",
+                          curses.color_pair(color.get(status, 0)) | curses.A_BOLD)
+            if detail:
+                stdscr.addstr(start_y + 5, start_x + 4,
+                              detail[:overlay_w - 6], curses.A_DIM)
+        except curses.error:
+            pass
+        stdscr.refresh()
+
+    try:
+        if action == "reset":
+            if node["type"] == "vllm":
+                show_overlay("Stopping vLLM...", "")
+                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                time.sleep(3)
+
+                show_overlay("Starting vLLM...", "")
+                r = subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)
+                if r.returncode != 0:
+                    show_overlay("Start failed", r.stderr[:50], "fail")
+                    time.sleep(2)
+                    return False, r.stderr[:100]
+
+                show_overlay("Verifying health...", "")
+                time.sleep(5)
+                ok = check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")[0]
+                if ok:
+                    show_overlay("Reset complete", "vLLM is healthy", "ok")
+                else:
+                    show_overlay("Reset partial", "Started but health check failed", "fail")
+                    time.sleep(2)
+                    return False, "Health check failed after restart"
+                time.sleep(1)
+                return True, "vLLM reset successfully"
+
+            elif node["type"] == "litellm":
+                show_overlay("Killing existing proxy...", "")
+                subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"],
+                               capture_output=True, timeout=10)
+                time.sleep(3)
+
+                show_overlay("Starting LiteLLM...", "")
+                r = subprocess.run(
+                    ["bash", f"{REPO}/proxy-switch/start-litellm.sh", "--force", "--no-config"],
+                    capture_output=True, text=True, timeout=120)
+                if r.returncode != 0:
+                    show_overlay("Start failed", r.stderr[:50], "fail")
+                    time.sleep(2)
+                    return False, r.stderr[:100]
+
+                show_overlay("Verifying health...", "")
+                time.sleep(3)
+                ok = check_http_health(
+                    f"http://localhost:{LITELLM_PORT}/health",
+                    headers=LITELLM_HEADERS)[0]
+                if ok:
+                    show_overlay("Reset complete", "LiteLLM is healthy", "ok")
+                else:
+                    show_overlay("Reset partial", "Started but health check failed", "fail")
+                    time.sleep(2)
+                    return False, "Health check failed after restart"
+                time.sleep(1)
+                return True, "LiteLLM reset successfully"
+
+            elif node["type"] == "gpu":
+                show_overlay("Resetting GPU...", "")
+                r = subprocess.run(["nvidia-smi", "reset"],
+                                   capture_output=True, text=True, timeout=30)
+                if r.returncode == 0:
+                    show_overlay("GPU reset complete", "", "ok")
+                else:
+                    show_overlay("GPU reset failed", r.stderr[:50], "fail")
+                    time.sleep(2)
+                    return False, r.stderr[:100]
+                time.sleep(1)
+                return True, "GPU reset successfully"
+
+        elif action == "offload":
+            show_overlay("Offloading model...", "")
+            subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+            time.sleep(5)
+
+            # Verify GPU memory released
+            r = subprocess.run(
+                ["nvidia-smi", "--query-gpu=memory.used",
+                 "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, timeout=10)
+            mem = r.stdout.strip()[:10]
+
+            # Clear port
+            subprocess.run(["fuser", "-k", f"{VLLM_PORT}/tcp"],
+                           capture_output=True, timeout=10)
+            subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"],
+                           capture_output=True, timeout=10)
+
+            # Update desired state
+            with open("/tmp/.deploy-desired-state", "w") as f:
+                f.write("offloaded")
+
+            show_overlay("Offload complete", f"GPU memory: {mem}MB", "ok")
+            time.sleep(1)
+            return True, f"Model offloaded, GPU memory: {mem}MB"
+
+        elif action == "close":
+            if node["type"] == "vllm":
+                show_overlay("Stopping vLLM...", "")
+                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                # Update desired state
+                with open("/tmp/.deploy-desired-state", "w") as f:
+                    f.write("stopped")
+                show_overlay("vLLM stopped", "", "ok")
+                time.sleep(1)
+                return True, "vLLM stopped"
+
+            elif node["type"] == "litellm":
+                show_overlay("Stopping LiteLLM...", "")
+                subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"],
+                               capture_output=True, timeout=10)
+                show_overlay("LiteLLM stopped", "", "ok")
+                time.sleep(1)
+                return True, "LiteLLM stopped"
+
+        elif action == "info":
+            if node["type"] == "gpu":
+                show_overlay("GPU Info", "", "running")
+                r = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=name,memory.used,memory.total,"
+                     "utilization.gpu,temperature.gpu",
+                     "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=10)
+                info = r.stdout.strip().replace(",", ", ")
+                show_overlay("GPU Info", info[:50], "ok")
+                time.sleep(3)
+                return True, info
+
+            elif node["type"] == "agent":
+                show_overlay(f"Agent: {node['name']}", node.get("detail", ""), "ok")
+                time.sleep(3)
+                return True, node.get("detail", "")
+
+            else:
+                show_overlay(f"Info: {node['name']}", node.get("detail", ""), "ok")
+                time.sleep(2)
+                return True, node.get("detail", "")
+
+    except subprocess.TimeoutExpired:
+        show_overlay("Timeout", "Action timed out", "fail")
+        time.sleep(2)
+        return False, "Timeout"
+    except Exception as e:
+        show_overlay("Error", str(e)[:50], "fail")
+        time.sleep(2)
+        return False, str(e)
+
+    return True, "Complete"
+
+
+def reset_all_overlay(stdscr):
+    """Reset full stack (vLLM → proxy → verify) with progress overlay. Returns (success, message)."""
+    REPO = "/home/xuefeiz2/deploy"
+
+    h, w = stdscr.getmaxyx()
+    steps = [
+        ("Stopping all services", lambda: subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)),
+        ("Clearing ports", lambda: (
+            subprocess.run(["fuser", "-k", f"{VLLM_PORT}/tcp"], capture_output=True, timeout=10),
+            subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"], capture_output=True, timeout=10)
+        )),
+        ("Starting vLLM", lambda: subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)),
+        ("Verifying vLLM health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
+        ("Verifying proxy health", lambda: check_http_health(
+            f"http://localhost:{LITELLM_PORT}/health", headers=LITELLM_HEADERS)),
+    ]
+
+    for i, (label, func) in enumerate(steps):
+        def show_step(j, status="running", detail=""):
+            stdscr.clear()
+            overlay_h = 10
+            overlay_w = min(w - 2, 58)
+            start_y = max(0, (h - overlay_h) // 2)
+            start_x = max(0, (w - overlay_w) // 2)
+
+            try:
+                stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                              curses.color_pair(9) | curses.A_BOLD)
+                stdscr.addstr(start_y + 1, start_x,
+                              "│" + " Reset All — Restart Full Stack ".center(overlay_w - 2) + "│",
+                              curses.color_pair(6) | curses.A_BOLD)
+                stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                              curses.color_pair(9))
+
+                for k in range(len(steps)):
+                    if k < i:
+                        sym, color = "✓", 1
+                    elif k == i:
+                        sym, color = "▶" if status == "running" else ("✗" if status == "fail" else "✓"), \
+                                     5 if status == "running" else (2 if status == "fail" else 1)
+                    else:
+                        sym, color = "○", 11
+                    line = f"  [{sym}] {steps[k][0]}"
+                    try:
+                        stdscr.addstr(start_y + 4 + k, start_x + 1,
+                                      line[:overlay_w - 3],
+                                      curses.color_pair(color) | curses.A_BOLD)
+                    except curses.error:
+                        pass
+            except curses.error:
+                pass
+            stdscr.refresh()
+
+        show_step(i, "running")
+
+        try:
+            result = func()
+            # For health checks, result is (ok, data, err)
+            if isinstance(result, tuple) and len(result) == 3:
+                ok = result[0]
+            elif hasattr(result, 'returncode'):
+                ok = result.returncode == 0
+            else:
+                ok = True
+
+            if not ok:
+                show_step(i, "fail")
+                time.sleep(1)
+                return False, f"Failed at step: {label}"
+        except subprocess.TimeoutExpired:
+            show_step(i, "fail")
+            time.sleep(1)
+            return False, f"Timeout at step: {label}"
+        except Exception as e:
+            show_step(i, "fail")
+            time.sleep(1)
+            return False, f"Error at step: {label}: {str(e)[:50]}"
+
+        # For vLLM start, wait for it to load
+        if label == "Starting vLLM":
+            time.sleep(5)
+
+    # Update desired state
+    with open("/tmp/.deploy-desired-state", "w") as f:
+        f.write("running")
+
+    show_step(len(steps) - 1, "ok")
+    time.sleep(1)
+    return True, "Full stack reset complete"
 
 
 if __name__ == "__main__":
@@ -1058,7 +1519,3 @@ if __name__ == "__main__":
 # - Agent detection uses pgrep patterns; binary path check for installed status
 # - Topology renders within curses window (no endwin needed)
 # ==============================================================================
-
-
-if __name__ == "__main__":
-    curses.wrapper(main)

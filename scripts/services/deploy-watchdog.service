@@ -1,0 +1,21 @@
+[Unit]
+Description=Deploy Topology Watchdog — Auto-recovery for vLLM and LiteLLM
+After=vllm-fp8.service
+Wants=vllm-fp8.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /home/xuefeiz2/deploy/scripts/watchdog.sh
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+Environment=HOME=/home/xuefeiz2
+
+# Security hardening
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=default.target
