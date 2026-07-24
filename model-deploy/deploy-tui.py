@@ -193,8 +193,80 @@ def gather_topology():
     return topology
 
 
-def render_topology(stdscr, topology):
-    """Render topology view in curses. Press S to trigger."""
+def render_profile_selector(stdscr, profile_names, profiles, defaults, status, selected, stdscr_ref):
+    """Render a profile selection overlay. Returns (chosen_index, action) or None if cancelled."""
+    h, w = stdscr.getmaxyx()
+    overlay_h = min(len(profile_names) + 6, h - 2)
+    overlay_w = min(w - 4, 70)
+    start_y = max(0, (h - overlay_h) // 2)
+    start_x = max(0, (w - overlay_w) // 2)
+
+    local_selected = selected
+
+    while True:
+        stdscr.clear()
+
+        # Title
+        title = " Select Profile to Deploy ".center(overlay_w - 2)
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            stdscr.addstr(start_y + 1, start_x, "│" + title + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+        except curses.error:
+            pass
+
+        # Profile list
+        for i, name in enumerate(profile_names):
+            cfg = profiles[name]
+            st = status.get(name, {})
+            engine = cfg.get("engine", "?")
+            port = st.get("port", 9070)
+            model_short = Path(cfg.get("model", "")).name
+
+            if st.get("running"):
+                marker = " [+]"
+                color = curses.color_pair(1)
+            else:
+                marker = " [-]"
+                color = curses.color_pair(2)
+
+            if i == local_selected:
+                color |= curses.A_REVERSE | curses.A_BOLD
+
+            line = f" {marker} {name:<18} {engine:<14} :{port:<7} {model_short}"
+            y = start_y + 4 + i
+            if y < h - 1:
+                try:
+                    stdscr.addstr(y, start_x, line[:overlay_w - 1], color)
+                except curses.error:
+                    pass
+
+        # Footer
+        footer = "[↑↓] navigate  [Enter] deploy  [Esc] cancel"
+        try:
+            stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
+                          footer, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_UP and local_selected > 0:
+            local_selected -= 1
+        elif key == curses.KEY_DOWN and local_selected < len(profile_names) - 1:
+            local_selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            return local_selected
+        elif key == 27:
+            return None
+
+
+def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None):
+    """Render topology view in curses. Accepts optional GPU/status info for header."""
     h, w = stdscr.getmaxyx()
     stdscr.clear()
 
@@ -220,6 +292,17 @@ def render_topology(stdscr, topology):
     lines.append("  ╔══════════════════════════════════════════════════════════════════╗")
     lines.append("  ║              Proxy Chain Topology — Real-time Status           ║")
     lines.append("  ╚══════════════════════════════════════════════════════════════════╝")
+
+    # GPU + active profile info
+    info_parts = []
+    if gpu:
+        info_parts.append(gpu)
+    if status and profiles:
+        active = [n for n, s in status.items() if s.get("running")]
+        if active:
+            info_parts.append(f"Active: {', '.join(active)}")
+    if info_parts:
+        lines.append(f"  {' | '.join(info_parts)}")
     lines.append("")
 
     # ── Agent Layer ──
@@ -314,8 +397,6 @@ def render_topology(stdscr, topology):
     # ── Chain Summary ──
     chain_sym = "✓ HEALTHY" if topology["chain_ok"] else "✗ DEGRADED"
     lines.append(f"  Overall Chain: {chain_sym}")
-    lines.append("")
-    lines.append("  Press [S] to refresh topology | [Esc] return to main")
     lines.append("")
 
     # Render with colors
@@ -494,65 +575,227 @@ def refresh_status(profiles, defaults):
     return status
 
 
-def deploy_selected(selected_name, profiles, defaults, stdscr):
-    """Stop current model if any, then start selected. Runs outside curses."""
-    curses.endwin()
+def deploy_with_progress(selected_name, profiles, defaults, stdscr):
+    """Deploy a profile with an in-TUI progress overlay.
 
+    Runs deploy steps as subprocesses with captured output,
+    showing a progress overlay in curses instead of flooding the terminal.
+    """
+    h, w = stdscr.getmaxyx()
     profile = profiles[selected_name]
     target_port = profile.get("port", defaults.get("port", 9070))
+    engine = profile.get("engine", "?")
 
-    # Check if already running
-    selected_pid = process_running(profile.get("pgrep_pattern", ""))
-    if selected_pid:
-        print(f"{selected_name} is already running (PID {selected_pid}).")
-        print(f"  Port :{target_port}  Engine: {profile.get('engine', '?')}")
-        input("\nPress Enter to return to TUI...")
-        return 0
+    # Define deploy steps — each is (label, callable)
+    steps = []
+    step_results = []  # (label, status: 'ok'|'fail'|'skip'|'running', detail)
 
-    # Stop any currently running profile
-    stopped_any = False
-    for name, cfg in profiles.items():
-        if name == selected_name:
-            continue
-        pid = process_running(cfg.get("pgrep_pattern", ""))
+    # Step 0: Check if already running
+    def check_running():
+        pid = process_running(profile.get("pgrep_pattern", ""))
         if pid:
-            print(f"Stopping {name} (PID {pid})...")
-            stop_profile(name, cfg)
-            time.sleep(2)
-            stopped_any = True
+            raise Exception(f"Already running (PID {pid})")
 
-    # Check for orphan on target port
-    if port_in_use(target_port):
+    steps.append(("Check status", check_running))
+
+    # Step 1: Stop other profiles
+    def stop_others():
+        stopped = []
+        for name, cfg in profiles.items():
+            if name == selected_name:
+                continue
+            pid = process_running(cfg.get("pgrep_pattern", ""))
+            if pid:
+                r = subprocess.run(
+                    [os.path.expanduser(cfg.get("start_script", "")), "stop"],
+                    capture_output=True, text=True, timeout=60)
+                if r.returncode != 0:
+                    # Force kill fallback
+                    pgrep = cfg.get("pgrep_pattern", "")
+                    pid2 = process_running(pgrep)
+                    if pid2:
+                        os.kill(int(pid2), 9)
+                stopped.append(name)
+                time.sleep(2)
+        if stopped:
+            step_results[-1] = (step_results[-1][0], "ok", f"Stopped: {', '.join(stopped)}")
+        else:
+            step_results[-1] = (step_results[-1][0], "skip", "No other profiles running")
+
+    steps.append(("Stop other profiles", stop_others))
+
+    # Step 2: Clear orphan on target port
+    def clear_port():
+        if not port_in_use(target_port):
+            step_results[-1] = (step_results[-1][0], "skip", f"Port {target_port} already free")
+            return
+        import re
+        r = subprocess.run(["ss", "-tlnp", f"sport = :{target_port}"],
+                           capture_output=True, text=True, timeout=5)
+        for line in r.stdout.splitlines():
+            if "pid=" in line:
+                m = re.search(r'pid=(\d+)', line)
+                if m:
+                    os.kill(int(m.group(1)), 15)
+                    time.sleep(2)
+                    step_results[-1] = (step_results[-1][0], "ok", f"Killed orphan PID {m.group(1)}")
+                    return
+        step_results[-1] = (step_results[-1][0], "skip", "Port clear")
+
+    steps.append(("Clear port", clear_port))
+
+    # Step 3: Start the profile
+    def start_profile_step():
+        script = os.path.expanduser(profile.get("start_script", ""))
+        if script and os.path.isfile(script):
+            result = subprocess.run(
+                [script, "start"], capture_output=True, text=True, timeout=300)
+            if result.returncode != 0:
+                raise Exception(f"Exit code {result.returncode}: {result.stderr[:200]}")
+        else:
+            sd_svc = profile.get("systemd_service", selected_name)
+            result = subprocess.run(
+                f"systemctl --user start {sd_svc}", shell=True,
+                capture_output=True, text=True, timeout=300)
+            if result.returncode != 0:
+                raise Exception(f"systemd start failed: {result.stderr[:200]}")
+
+    steps.append(("Start " + selected_name, start_profile_step))
+
+    # ── Render progress overlay ──
+    def render_overlay():
+        stdscr.clear()
+        overlay_h = 14
+        overlay_w = min(w - 2, 62)
+        start_y = max(0, (h - overlay_h) // 2)
+        start_x = max(0, (w - overlay_w) // 2)
+
+        # Title bar
+        title = f" Deploying: {selected_name} "
         try:
-            r = subprocess.run(["ss", "-tlnp", f"sport = :{target_port}"],
-                               capture_output=True, text=True, timeout=5)
-            for line in r.stdout.splitlines():
-                if "pid=" in line:
-                    import re
-                    m = re.search(r'pid=(\d+)', line)
-                    if m:
-                        orphan_pid = m.group(1)
-                        print(f"Port {target_port} occupied by PID {orphan_pid}, killing...")
-                        os.kill(int(orphan_pid), 15)
-                        time.sleep(2)
-        except Exception:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title_padded = title.center(overlay_w - 2)
+            stdscr.addstr(start_y + 1, start_x, "│" + title_padded + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+        except curses.error:
             pass
 
-    if not stopped_any:
-        print(f"No running model detected. Starting fresh.")
+        # Steps
+        step_y = start_y + 3
+        for i, (label, status, detail) in enumerate(step_results):
+            if i >= len(steps):
+                break
+            if status == "ok":
+                sym = "✓"
+                attr = curses.color_pair(1) | curses.A_BOLD
+            elif status == "fail":
+                sym = "✗"
+                attr = curses.color_pair(2) | curses.A_BOLD
+            elif status == "running":
+                sym = "▶"
+                attr = curses.color_pair(5) | curses.A_BOLD
+            elif status == "skip":
+                sym = "○"
+                attr = curses.color_pair(11) | curses.A_DIM
+            else:
+                sym = "○"
+                attr = curses.A_NORMAL
 
-    print(f"\nStarting {selected_name}...")
-    print("=" * 50)
-    result = start_profile(selected_name, profile)
+            step_line = f"  [{sym}] {label}"
+            if detail:
+                step_line += f"  {detail}"
+            try:
+                stdscr.addstr(step_y + i, start_x + 1,
+                              step_line[:overlay_w - 3], attr)
+            except curses.error:
+                pass
 
-    print("=" * 50)
-    if result == 0:
-        print(f"\n{selected_name} started successfully!")
-    else:
-        print(f"\n{selected_name} start returned code {result}. Check logs.")
+        # Progress bar
+        completed = sum(1 for _, s, _ in step_results if s in ("ok", "skip"))
+        total = len(step_results)
+        pct = int(completed / total * 100) if total else 0
+        bar_w = overlay_w - 8
+        filled = int(bar_w * pct / 100)
+        bar = "█" * filled + "░" * (bar_w - filled)
+        bar_line = f"  [{bar}] {pct}%"
+        try:
+            stdscr.addstr(step_y + total + 1, start_x + 1,
+                          bar_line[:overlay_w - 3], curses.color_pair(3))
+        except curses.error:
+            pass
 
-    input("\nPress Enter to return to TUI...")
-    return result
+        # Engine info
+        try:
+            stdscr.addstr(step_y + total + 3, start_x + 1,
+                          f"  Engine: {engine}  Port: {target_port}", curses.A_DIM)
+        except curses.error:
+            pass
+
+        # Cancel hint
+        try:
+            stdscr.addstr(h - 1, 0, "  Press [Esc] to cancel  " * 3, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+    # ── Execute steps ──
+    cancelled = False
+    for i, (label, func) in enumerate(steps):
+        step_results.append((label, "running", ""))
+        render_overlay()
+
+        try:
+            func()
+            step_results[i] = (label, "ok", "")
+        except Exception as e:
+            detail = str(e)[:50]
+            step_results[i] = (label, "fail", detail)
+            render_overlay()
+            # Show error and wait
+            stdscr.clear()
+            err_y = h // 2 - 2
+            err_w = min(w - 4, 60)
+            try:
+                stdscr.addstr(err_y, 2, "✗ Deploy Failed",
+                              curses.color_pair(2) | curses.A_BOLD)
+                stdscr.addstr(err_y + 1, 4, f"Step: {label}", curses.A_BOLD)
+                stdscr.addstr(err_y + 2, 4, f"Error: {detail}", curses.color_pair(2))
+                stdscr.addstr(err_y + 4, 2, "Press [Esc] to return", curses.A_DIM)
+            except curses.error:
+                pass
+            stdscr.refresh()
+            while True:
+                key = stdscr.getch()
+                if key == 27:
+                    break
+            return 1
+
+        render_overlay()
+
+    # ── Success ──
+    stdscr.clear()
+    ok_y = h // 2 - 2
+    try:
+        stdscr.addstr(ok_y, max(0, (w - 30) // 2),
+                      "✓ Deploy Complete",
+                      curses.color_pair(1) | curses.A_BOLD)
+        stdscr.addstr(ok_y + 1, max(0, (w - 40) // 2),
+                      f"{selected_name} is now running on port {target_port}",
+                      curses.color_pair(1))
+        stdscr.addstr(ok_y + 3, max(0, (w - 30) // 2),
+                      "Press [Esc] to return", curses.A_DIM)
+    except curses.error:
+        pass
+    stdscr.refresh()
+
+    while True:
+        key = stdscr.getch()
+        if key == 27:
+            break
+
+    return 0
 
 
 def main(stdscr):
@@ -581,6 +824,8 @@ def main(stdscr):
     profile_names = list(profiles.keys())
     selected = 0
     last_refresh = 0
+    status = refresh_status(profiles, defaults)
+    gpu = gpu_summary()
 
     while True:
         now = time.time()
@@ -596,72 +841,15 @@ def main(stdscr):
             stdscr.refresh()
             continue
 
-        # --- Header ---
-        title = " Model Deploy TUI "
-        title_len = len(title)
-        title_x = max(0, (w - title_len) // 2)
-        try:
-            stdscr.addstr(0, title_x, title, curses.A_BOLD | curses.A_REVERSE)
-        except curses.error:
-            pass
+        # ── Render topology as default view ──
+        topology = gather_topology()
 
-        # GPU line
-        try:
-            stdscr.addstr(1, 1, gpu, curses.color_pair(5))
-        except curses.error:
-            pass
-
-        # Current running
-        running_now = [name for name, s in status.items() if s["running"]]
-        if running_now:
-            running_str = "Active: " + ", ".join(running_now)
-            try:
-                stdscr.addstr(1, max(2, w - len(running_str) - 2),
-                              running_str, curses.color_pair(1) | curses.A_BOLD)
-            except curses.error:
-                pass
-
-        # Separator
-        try:
-            stdscr.addstr(3, 0, " " + "-" * (w - 2))
-        except curses.error:
-            pass
-
-        # Column headers
-        header = f"  {'STATUS':<6} {'PROFILE':<18} {'ENGINE':<14} {'PORT':<8} MODEL"
-        try:
-            stdscr.addstr(4, 0, header[:w - 1], curses.A_BOLD)
-        except curses.error:
-            pass
-
-        # Profile list
-        for i, name in enumerate(profile_names):
-            cfg = profiles[name]
-            st = status.get(name, {})
-            engine = cfg.get("engine", "?")
-            port = st.get("port", 9070)
-            model_short = Path(cfg.get("model", "")).name
-
-            if st.get("running"):
-                marker = " [+]"
-                color = curses.color_pair(1)  # green
-            else:
-                marker = " [-]"
-                color = curses.color_pair(2)  # red
-
-            if i == selected:
-                color |= curses.A_REVERSE | curses.A_BOLD
-
-            line = f"{marker} {name:<18} {engine:<14} :{port:<7} {model_short}"
-            y = 5 + i
-            if y < h - 1:
-                try:
-                    stdscr.addstr(y, 0, line[:w - 1], color)
-                except curses.error:
-                    pass
+        # Add GPU + active info to topology header
+        render_topology(stdscr, topology, gpu=gpu, status=status, profiles=profiles,
+                        defaults=defaults, profile_names=profile_names)
 
         # Footer
-        footer = f"[Enter] deploy    [Esc] quit    [s] status    [S] topology    [r] refresh"
+        footer = "[P] profiles    [Enter] deploy    [s] status    [r] refresh    [Esc] quit"
         try:
             stdscr.addstr(h - 1, 0, (footer + " " * 20)[:w - 1], curses.A_DIM)
         except curses.error:
@@ -671,49 +859,53 @@ def main(stdscr):
 
         # Input
         key = stdscr.getch()
-        if key == curses.KEY_UP and selected > 0:
-            selected -= 1
-        elif key == curses.KEY_DOWN and selected < len(profile_names) - 1:
-            selected += 1
-        elif key == 27:  # Escape
+        if key == 27:  # Escape
             break
-        elif key == ord('\n') or key == ord(' '):  # Enter or Space
-            deploy_selected(profile_names[selected], profiles, defaults, stdscr)
-            # Reload after deploy
-            defaults, profiles = load_profiles()
-            profile_names = list(profiles.keys())
-            # Try to keep selection valid
-            selected = min(selected, len(profile_names) - 1)
-            status = refresh_status(profiles, defaults)
-            gpu_summary()
-            last_refresh = 0  # Force refresh next loop
+        elif key == ord('\n') or key == ord(' '):  # Enter or Space — open profile selector
+            chosen = render_profile_selector(stdscr, profile_names, profiles, defaults,
+                                            status, selected, stdscr)
+            if chosen is not None:
+                selected = chosen
+                deploy_with_progress(profile_names[selected], profiles, defaults, stdscr)
+                # Reload after deploy
+                defaults, profiles = load_profiles()
+                profile_names = list(profiles.keys())
+                selected = min(selected, len(profile_names) - 1)
+                status = refresh_status(profiles, defaults)
+                last_refresh = 0
+            stdscr.clear()
+            stdscr.keypad(True)
+            stdscr.timeout(300)
+        elif key == ord('P'):  # Profile list overlay
+            chosen = render_profile_selector(stdscr, profile_names, profiles, defaults,
+                                            status, selected, stdscr)
+            if chosen is not None:
+                selected = chosen
+            stdscr.clear()
+            stdscr.keypad(True)
+            stdscr.timeout(300)
         elif key == ord('r'):  # Force refresh
             status = refresh_status(profiles, defaults)
             last_refresh = time.time()
+            stdscr.clear()
         elif key == ord('s'):  # Status
             curses.endwin()
             subprocess.call(["python3", str(CONFIG_PATH.parent / "deploy"), "status"])
             input("Press Enter to return...")
-            # Reset curses
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
             status = refresh_status(profiles, defaults)
             last_refresh = time.time()
-        elif key == ord('S'):  # Topology view
-            topology = gather_topology()
-            render_topology(stdscr, topology)
-            # Wait for user to press a key
-            while True:
-                key = stdscr.getch()
-                if key == 27 or key == ord('S') or key == ord('q'):
-                    break
-            # Reset curses
-            stdscr.clear()
-            stdscr.keypad(True)
-            stdscr.timeout(300)
-            status = refresh_status(profiles, defaults)
-            last_refresh = time.time()
+
+
+if __name__ == "__main__":
+    # Reduce ESC delay so Escape key responds quickly
+    os.environ["ESCDELAY"] = "25"
+    try:
+        curses.wrapper(main)
+    except KeyboardInterrupt:
+        pass  # Ctrl+C to quit
 
 
 # ==============================================================================
