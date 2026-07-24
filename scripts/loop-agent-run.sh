@@ -23,7 +23,7 @@ REPO_ROOT="$(cd "$(dirname "$0")"/.. && pwd)"
 cd "$REPO_ROOT"
 
 DRY_RUN=false
-AGENT_TIMEOUT=300
+AGENT_TIMEOUT=800
 SKILL_FILE="${LOOP_PROMPT_FILE:-.loop/skills/triage.mds}"
 STATE_FILE=".loop/STATE.md"
 RUN_LOG=".loop/loop-run-log.md"
