@@ -103,9 +103,10 @@ ${PRS}
 6. Write any escalations to \`.loop/escalations.md\` (append-only)
 
 ## Constraints
-- L1 mode: REPORT ONLY. Do not implement code changes.
-- Do not touch Frozen areas (nvfp4-prod, qwen35-9b-deepseek-prod, vllm-next, vllm-nightly)
-- Be concise and actionable
+- L2 mode: Implement fixes for items classified as "Fix".
+- For each fix: make the change, test it, commit separately.
+- Do NOT touch Frozen areas (nvfp4-prod, qwen35-9b-deepseek-prod, vllm-next, vllm-nightly)
+- Be concise and actionable. Use the repo's existing conventions.
 - Repo root: ${REPO_ROOT}"
 
 if $DRY_RUN; then
@@ -131,7 +132,7 @@ OMP_MODEL="${OMP_MODEL:-Qwen3.6-27B-FP8}"
 # Try Grok first
 if [[ -x "$GROK_BIN" ]]; then
     log "Using Grok (primary)..."
-    if timeout "$AGENT_TIMEOUT" "$GROK_BIN" -p --always-approve "$PROMPT" 2>&1; then
+    if timeout "$AGENT_TIMEOUT" "$GROK_BIN" -p "$PROMPT" --always-approve 2>&1; then
         AGENT_OK=true
     else
         EXIT_CODE=$?
@@ -151,7 +152,7 @@ if ! $AGENT_OK; then
         log "Grok unavailable, falling back to OMP..."
         # OMP needs local model — check again
         if bash scripts/model-ready-check.sh --check-only; then
-            if timeout "$AGENT_TIMEOUT" \
+            if timeout "$AGENT_TIMEOUT" env \
                 NO_PROXY="100.64.0.0/10,10.0.0.0/8,172.16.0.0/12,127.0.0.0/8,localhost" \
                 ANTHROPIC_BASE_URL="http://127.0.0.1:15721" \
                 ANTHROPIC_AUTH_TOKEN="sk-litellm-proxy" \
