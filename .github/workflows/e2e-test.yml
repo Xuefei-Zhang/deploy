@@ -29,6 +29,8 @@ on:
       - 'qwopus-prod/**'
       - 'common/**'
       - '.github/workflows/e2e-test.yml'
+  schedule:
+    - cron: '0 4 * * 5'  # Friday UTC 04:00 (Beijing 12:00)
   workflow_dispatch:
     inputs:
       skip_hardware:

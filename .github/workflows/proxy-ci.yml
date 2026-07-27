@@ -24,6 +24,8 @@ on:
       - 'proxy-switch/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
+  schedule:
+    - cron: '0 4 * * 5'  # Friday UTC 04:00 (Beijing 12:00)
   workflow_dispatch:
 
 permissions:

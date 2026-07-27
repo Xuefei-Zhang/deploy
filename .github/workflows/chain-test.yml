@@ -14,6 +14,8 @@ on:
       - 'e2e_streaming/**'
       - '.github/workflows/chain-test.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '0 4 * * 5'  # Friday UTC 04:00 (Beijing 12:00)
 
 jobs:
   chain-test:

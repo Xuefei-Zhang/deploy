@@ -6,7 +6,7 @@ name: Deploy Daily Triage
 
 on:
   schedule:
-    - cron: '0 10 * * *'  # Daily UTC 10:00 (Beijing 18:00)
+    - cron: '0 2 * * *'  # Daily UTC 02:00 (Beijing 10:00)
   workflow_dispatch:
   issues:
     types: [opened, reopened, labeled]
