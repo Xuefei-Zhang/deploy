@@ -383,6 +383,89 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 ---
 
+## CI/CD Infrastructure — Self-Hosted Runner & GitHub Auth
+
+The self-hosted runner and GitHub CLI auth are critical for CI/CD. Both have caused silent failures.
+
+### Network Topology
+
+```
+GitHub Actions → WARP SOCKS5 (40000) → socks5-http-proxy (10801) → Internet
+```
+
+All outbound HTTPS traffic (git push, gh CLI, runner → GitHub) goes through WARP → socks5-http-proxy on port 10801.
+
+### Runner Location — CRITICAL
+
+```
+/home/xuefeiz2/actions-runner/          ← ACTIVE runner (OLD installation)
+~/.github-runner/deploy/                ← UNUSED (gh-runner-deploy.service is disabled)
+```
+
+**Always use `/home/xuefeiz2/actions-runner/`.** The systemd service is `actions-runner-deploy.service` (NOT `gh-runner-deploy`).
+
+### Runner Labels
+
+Managed via **GitHub Web UI** → Settings → Actions → Runners. Fine-grained PATs do NOT support the runner management API.
+
+Required labels: `self-hosted`, `Linux`, `X64`, `gpu`, `deploy`
+
+| Workflow | Needs |
+|----------|-------|
+| `daily-triage.yml` | `[self-hosted, deploy]` |
+| `chain-test.yml` | `[self-hosted, gpu, linux]` |
+| `e2e-test.yml` | `[self-hosted, gpu, linux]` |
+| `proxy-ci.yml` | `[self-hosted, gpu, linux]` |
+
+### GitHub CLI Authentication — CRITICAL
+
+**Always use Fine-grained PAT, never `gh auth login`.**
+
+| Auth Method | Expiry | Status |
+|-------------|--------|--------|
+| `gh auth login` (OAuth `gho_`) | ~8 hours, no refresh | **DO NOT USE** |
+| Fine-grained PAT (`github_pat_`) | Never (unless manually set) | **USE THIS** |
+
+Required PAT permissions: Contents (R+W), Actions (R+W), Issues (R+W), Pull requests (R+W). Repository access must be "All repositories".
+
+Configure: `gh auth login --with-token <<< "github_pat_11..."`
+
+### Git Configuration
+
+`~/.gitconfig` has `sslVerify = false` (WARP can cause SSL issues), `git://` rewritten to `https://`, and localhost proxy bypassed. Push/pull uses `gh auth git-credential` helper.
+
+### Regression History
+
+#### GH Auth Silent Expiry (2026-07-27)
+
+**Symptom**: `gh` CLI commands suddenly fail with authentication errors after ~8 hours. No warning, no notification.
+
+**Root Cause**: `gh auth login` stores an OAuth `gho_` token without refresh_token. The token expires in ~8 hours silently.
+
+**Fix**: Switched to Fine-grained PAT via `gh auth login --with-token`. PAT does not expire unless manually revoked or given an expiration date.
+
+**Rule**: NEVER use `gh auth login` interactively. Always use `gh auth login --with-token` with a Fine-grained PAT.
+
+#### Runner Not Receiving Jobs — Missing Label (2026-07-27)
+
+**Symptom**: Runner process is alive, connected to GitHub, but workflows remain `queued` indefinitely.
+
+**Root Cause**: Runner had labels `self-hosted`, `Linux`, `X64`, `gpu` but workflows require `deploy` label. Label was never added because runner registration was done via Web UI and labels weren't configured.
+
+**Fix**: Added `deploy` label via GitHub Web UI → Settings → Actions → Runners. Runner auto-reconnected after receiving `ForceTokenRefreshMessage`.
+
+**Rule**: After runner registration or label changes, verify with a test workflow dispatch before assuming it works.
+
+#### Two Runner Services Confusion (2026-07-27)
+
+**Symptom**: Two runner systemd services exist, only one is active. New service fails because it's not configured.
+
+**Root Cause**: Runner was installed twice — old at `/home/xuefeiz2/actions-runner/` (active), new at `~/.github-runner/deploy/` (unconfigured). AGENTS.md documented the new path, which was wrong.
+
+**Fix**: Disabled `gh-runner-deploy.service`, confirmed `actions-runner-deploy.service` is the correct service. Updated documentation.
+
+---
+
 ## Loop Engineering — Automation Pipeline
 
 This project uses a **Loop Engineering** system: an automated pipeline where GitHub Actions schedules triage runs, a self-hosted runner on this machine executes them, and local Agents (Grok/OMP) classify Issues, implement fixes, and update state.
@@ -463,17 +546,24 @@ Every Issue/PR signal goes into exactly one bucket:
 
 ### Runner Setup
 
-The self-hosted runner lives at `~/.github-runner/deploy/` and runs as a systemd --user service (`gh-runner-deploy`). It requires `loginctl enable-linger` for boot auto-start.
+The self-hosted runner lives at `/home/xuefeiz2/actions-runner/` and runs as a systemd --user service (`actions-runner-deploy`). It requires `loginctl enable-linger` for boot auto-start.
 
 ```bash
-# Install/register the runner
-bash scripts/install-runner.sh           # auto via gh API
-bash scripts/install-runner.sh --status  # check status
+# Check runner status
+systemctl --user status actions-runner-deploy
+
+# Check runner logs
+journalctl --user -u actions-runner-deploy -n 20 --no-pager
+
+# Check diag logs
+tail -30 /home/xuefeiz2/actions-runner/_diag/Runner_*.log
 
 # Manual trigger for testing
 # Go to: https://github.com/Xuefei-Zhang/deploy/actions/workflows/daily-triage.yml
 # Click "Run workflow" → workflow_dispatch
 ```
+
+**Note**: Runner labels are managed via GitHub Web UI, not CLI. Fine-grained PATs do not support the runner management API.
 
 ### Local Harness
 
