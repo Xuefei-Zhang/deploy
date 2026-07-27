@@ -5,13 +5,13 @@ on:
     branches: [main]
     paths:
       - 'proxy-switch/**'
-      - 'e2e-streaming/**'
+      - 'e2e_streaming/**'
       - '.github/workflows/chain-test.yml'
   pull_request:
     branches: [main]
     paths:
       - 'proxy-switch/**'
-      - 'e2e-streaming/**'
+      - 'e2e_streaming/**'
       - '.github/workflows/chain-test.yml'
   workflow_dispatch:
   schedule:
