@@ -119,14 +119,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Set up Python venv
+        run: |
+          python3 -m venv .venv-ci
+          echo "${{ github.workspace }}/.venv-ci/bin" >> $GITHUB_PATH
 
       - name: Install dependencies
-        run: |
-          pip install pytest pyyaml openai httpx
+        run: pip install pytest pyyaml openai httpx
       - name: Ensure proxy is running
         run: |
           if ! curl -sf -H "Authorization: Bearer sk-litellm-proxy" http://localhost:15721/v1/models > /dev/null 2>&1; then
@@ -173,14 +172,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
+      - name: Set up Python venv
+        run: |
+          python3 -m venv .venv-ci
+          echo "${{ github.workspace }}/.venv-ci/bin" >> $GITHUB_PATH
 
       - name: Install dependencies
-        run: |
-          pip install pytest httpx
+        run: pip install pytest httpx
 
       - name: Ensure proxy and backend are running
         run: |
