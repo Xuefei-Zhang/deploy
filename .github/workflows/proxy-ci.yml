@@ -7,7 +7,6 @@
 # Triggers:
 #   - push to main/master
 #   - pull request
-#   - schedule: daily at 6:00 UTC (14:00 Beijing time)
 #   - manual dispatch
 
 name: Proxy Switch CI
@@ -25,8 +24,6 @@ on:
       - 'proxy-switch/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
-  schedule:
-    - cron: '0 6 * * *'
   workflow_dispatch:
 
 permissions:
