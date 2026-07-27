@@ -2,7 +2,7 @@
 # ──────────────────────────────────────────────────────────────
 # E2E Full Serial Deployment Pipeline
 #
-# Cycles through 6 model profiles, deploying each to port 9070,
+# Cycles through model profiles, deploying each to port 9070,
 # running the full proxy test suite, and generating per-model reports.
 #
 # Fail-fast: stops on first failure.
@@ -15,9 +15,9 @@ REPORT_DIR="/tmp/e2e-reports"
 LOG_FILE="/tmp/e2e-orchestrator.log"
 
 # Profiles to test (lightest to heaviest)
+# Note: qwen35b-prod removed — OOM on this machine (35B model > 48GB GPU)
 PROFILES=(
     "qwopus-prod"
-    "qwen35b-prod"
 )
 
 # Timeout per profile (10 minutes = 600 seconds)
