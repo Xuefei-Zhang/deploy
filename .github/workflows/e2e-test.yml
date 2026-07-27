@@ -31,8 +31,8 @@ on:
       - 'common/**'
       - '.github/workflows/e2e-test.yml'
   schedule:
-    # 每天 UTC 7:00 自动跑 (北京时间 15:00)，错开 proxy-ci 和 chain-test
-    - cron: '0 7 * * *'
+    # 每周三 UTC 7:00 自动跑 (北京时间 15:00)，错开 proxy-ci 和 chain-test
+    - cron: '0 7 * * 3'
   workflow_dispatch:
     inputs:
       skip_hardware:
