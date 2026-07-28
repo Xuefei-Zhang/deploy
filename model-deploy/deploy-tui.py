@@ -52,6 +52,23 @@ def check_http_health(url, timeout=3, headers=None):
         return False, None, str(e)[:80]
 
 
+def wait_for_health(url, headers=None, max_wait=8, interval=1):
+    """Poll a health endpoint until it returns 200 or timeout.
+
+    Returns (ok, data, error) where ok=True means the endpoint responded
+    within the max_wait period.
+    """
+    deadline = time.time() + max_wait
+    while time.time() < deadline:
+        ok, data, err = check_http_health(url, timeout=interval, headers=headers)
+        if ok:
+            return True, data, None
+        remaining = deadline - time.time()
+        if remaining > 0:
+            time.sleep(min(interval, remaining))
+    return False, None, f"Not healthy after {max_wait}s"
+
+
 def check_agent_status(name, pgrep_pattern, binary_path=None):
     """Check agent status: installed + running. Returns dict with details."""
     result = {"name": name, "installed": False, "running": False, "pid": None, "detail": ""}
@@ -1221,25 +1238,29 @@ def execute_node_action(node, action, stdscr):
                 return True, "vLLM reset successfully"
 
             elif node["type"] == "litellm":
-                show_overlay("Killing existing proxy...", "")
-                subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"],
-                               capture_output=True, timeout=10)
-                time.sleep(3)
+                show_overlay("Regenerating config...", "")
+                subprocess.run(
+                    ["python3", f"{REPO}/proxy-switch/core/generate-litellm-config.py",
+                     "--port", "9070",
+                     "--template", f"{REPO}/proxy-switch/litellm-proxy-config.template.yaml",
+                     "--output", f"{REPO}/proxy-switch/litellm-proxy-config.yaml",
+                     "--timeout", "10"],
+                    capture_output=True, timeout=15)
 
-                show_overlay("Starting LiteLLM...", "")
+                show_overlay("Restarting LiteLLM via systemctl...", "")
                 r = subprocess.run(
-                    ["bash", f"{REPO}/proxy-switch/start-litellm.sh", "--force", "--no-config"],
-                    capture_output=True, text=True, timeout=120)
+                    ["systemctl", "--user", "restart", "cc-switch-proxy.service"],
+                    capture_output=True, text=True, timeout=30)
                 if r.returncode != 0:
                     show_overlay("Start failed", r.stderr[:50], "fail")
                     time.sleep(2)
                     return False, r.stderr[:100]
 
                 show_overlay("Verifying health...", "")
-                time.sleep(3)
-                ok = check_http_health(
+                ok, _, _ = wait_for_health(
                     f"http://localhost:{LITELLM_PORT}/health",
-                    headers=LITELLM_HEADERS)[0]
+                    headers=LITELLM_HEADERS,
+                    max_wait=8, interval=1)
                 if ok:
                     show_overlay("Reset complete", "LiteLLM is healthy", "ok")
                 else:
@@ -1355,8 +1376,10 @@ def reset_all_overlay(stdscr):
         )),
         ("Starting vLLM", lambda: subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)),
         ("Verifying vLLM health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
-        ("Verifying proxy health", lambda: check_http_health(
-            f"http://localhost:{LITELLM_PORT}/health", headers=LITELLM_HEADERS)),
+        ("Verifying proxy health", lambda: wait_for_health(
+            f"http://localhost:{LITELLM_PORT}/health",
+            headers=LITELLM_HEADERS,
+            max_wait=8, interval=1)),
     ]
 
     for i, (label, func) in enumerate(steps):
