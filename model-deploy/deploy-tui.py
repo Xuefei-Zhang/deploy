@@ -31,6 +31,7 @@ AGENTS = [
     ("OMP", "omp --model", "/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp"),
     ("OpenCode", "opencode", "/home/xuefeiz2/.bun/bin/opencode"),
     ("Grok", "xai-grok-pager", None),
+    ("Jcode", "jcode", "/home/xuefeiz2/.local/bin/jcode"),
 ]
 
 
@@ -319,7 +320,7 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "")
     y += 1
 
-    max_agents = min(4, len(topology["agents"]))
+    max_agents = len(topology["agents"])
     box_w = min(w - 6, 80)
     slot_w = max(22, (box_w - 2) // max_agents)
 
@@ -343,7 +344,7 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     # ── Link: Agents → Proxy ──
-    pr(y, "           │         │         │         │", curses.color_pair(9))
+    pr(y, "           │         │         │         │         │", curses.color_pair(9))
     y += 1
     pr(y, "           ├─────────┴─────────┴─────────┤", curses.color_pair(9))
     y += 1
