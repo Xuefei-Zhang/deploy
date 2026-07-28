@@ -40,6 +40,12 @@ Thumbs.db
 # Git backup (replaced sub-repo git dirs)
 .git-backup*/
 
+# Proxy local dev artifacts (not committed)
+proxy-switch/.env
+proxy-switch/*.bak
+proxy-switch/litellm-proxy-config-*.yaml
+proxy-switch/sse-dedup-proxy.py
+
 # OMC plugin data
 .omc/
 */.pi/
