@@ -249,9 +249,9 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     except curses.error:
         pass
 
-    # Unified safe_add: absolute screen coordinates (row, col)
+    # Unified printer: absolute screen coordinates (row, col)
     def pr(y, text, attr=curses.A_NORMAL):
-        """Print a line at absolute screen row y, left-padded with 2 spaces."""
+        """Print a line at absolute screen row y."""
         if y < 0 or y >= h - 1:
             return
         try:
@@ -261,29 +261,22 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
 
     y = 0
 
-    # ── GPU Box (top) ──
-    box_w = min(w - 6, 80)
+    # ── Title bar (row 0) ──
+    title_text = "  Proxy Chain Topology — Real-time Status"
+    if status and profiles:
+        active = [n for n, s in status.items() if s.get("running")]
+        if active:
+            title_text = f"  Active: {', '.join(active)}  |  Proxy Chain Topology"
+    pr(y, title_text, curses.color_pair(6) | curses.A_BOLD)
+    y += 1
+
+    # ── GPU Box (rows 1-5) ──
+    box_w = min(w - 4, 80)
     if gpu_data:
-        # render_gpu_box uses absolute coordinates, no +1 offset
         render_gpu_box(stdscr, gpu_data, y, 2, box_w)
-        # Active profile info on the title line, right of the GPU box
-        if status and profiles:
-            active = [n for n, s in status.items() if s.get("running")]
-            if active:
-                info_text = f"  Active: {', '.join(active)}"
-                # Place at same row as GPU box title, after the box
-                try:
-                    info_x = 2 + box_w + 2
-                    if info_x < w - 1:
-                        stdscr.addstr(y, info_x, info_text[:w - info_x - 1],
-                                      curses.color_pair(6) | curses.A_BOLD)
-                except curses.error:
-                    pass
-        y += 5  # GPU box is 5 rows tall
+        y += 5
     else:
         # Fallback: text-only header
-        pr(y, "")
-        y += 1
         pr(y, "  ╔══════════════════════════════════════════════════════════════════╗",
            curses.color_pair(9) | curses.A_BOLD)
         y += 1
@@ -296,11 +289,6 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
         if gpu:
             pr(y, f"  {gpu}")
             y += 1
-        if status and profiles:
-            active = [n for n, s in status.items() if s.get("running")]
-            if active:
-                pr(y, f"  Active: {', '.join(active)}")
-                y += 1
     pr(y, "")
     y += 1
 
