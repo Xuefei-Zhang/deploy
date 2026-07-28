@@ -7,3 +7,47 @@ Append-only. One entry per run.
 | Run | 2026-07-22 16:32:40 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-07-24 06:47:00 UTC | 6/6 | 0 | 3 | N/A (local) | triage complete, no actionable fixes |
 | Run | 2026-07-24 13:02:09 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-27 02:58:06 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-27 06:02:38 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-27 12:01:36 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+
+---
+
+## Run: 2026-07-27T16:00:00Z — Daily Triage
+
+**Agent**: Grok (local)
+**Duration**: ~5 min
+**GitHub Auth**: PAT read OK, write BLOCKED (Issues comment/close — 403)
+
+### Deployment Check
+- Port 9070 (vLLM): ✅ Running — Qwen3.6-27B-FP8
+- Port 15721 (LiteLLM proxy): ✅ Running — 3 healthy endpoints, 0 unhealthy
+- End-to-end routing: ✅ Working (tested chat completion)
+- Streaming tests: ✅ 9/9 passed (test_streaming_sse.py)
+- Smoke tests: ✅ 11/11 passed (test_smoke.py)
+
+### Classification
+| Bucket | Count | Details |
+|--------|-------|---------|
+| Fix (done) | 2 | #11 (streaming fix deployed), #12 (resolved by #11) |
+| Quarantine | 2 | #13 (code review), #17 (CI integration design) |
+| Escalate | 2 | #18 (watchdog feature), #19 (TUI consolidation) |
+| Noise | 9 | #27-#35 (CI failures — services down during scheduled runs) |
+
+### Actions Taken
+- ✅ Verified all services healthy
+- ✅ Ran streaming tests (9/9 pass) and smoke tests (11/11 pass)
+- ✅ Updated .loop/STATE.md
+- ❌ Could NOT comment on/close issues — PAT lacks Issues write scope
+- ❌ Could NOT close noise issues #27-#35
+
+### Blockers
+- **PAT permissions**: Fine-grained PAT `github_pat_11AF36NTI...` has read access but cannot comment on or close issues. GitHub returns 403 "Resource not accessible by personal access token" for all issue write operations (GraphQL addComment, closeIssue, REST issue comments).
+- **Fix required**: Update PAT permissions in GitHub Web UI → Settings → Developer settings → Personal access tokens → Fine-grained tokens. Ensure "Issues" permission includes full Read + Write scope, and repository access covers "All repositories" or specifically "Xuefei-Zhang/deploy".
+
+### Notes
+- CI failure issues (#27-#35) are transient — services were down during scheduled CI runs (Friday 04:00 UTC). Tests pass when services are up.
+- Current branch: `fix/issue-11-streaming-break` (3 commits, no PR yet)
+| Run | 2026-07-28 02:16:11 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-28 06:05:11 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-28 12:00:45 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
