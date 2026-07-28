@@ -11,6 +11,7 @@ RestartSec=10
 StandardOutput=journal
 StandardError=journal
 Environment=HOME=/home/xuefeiz2
+Environment=PATH=/home/xuefeiz2/.venv/bin:/home/xuefeiz2/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
 
 # Security hardening
 NoNewPrivileges=true

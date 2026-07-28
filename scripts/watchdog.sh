@@ -112,13 +112,16 @@ restart_vllm() {
 
 restart_proxy() {
     log "Attempting LiteLLM proxy restart..."
-    # Kill any existing proxy on port 15721
-    fuser -k "$PROXY_PORT"/tcp 2>/dev/null || true
-    sleep 3
+    # Regenerate config from current backend model
+    python3 "$REPO_ROOT/proxy-switch/core/generate-litellm-config.py" \
+        --port "$BACKEND_PORT" \
+        --template "$REPO_ROOT/proxy-switch/litellm-proxy-config.template.yaml" \
+        --output "$REPO_ROOT/proxy-switch/litellm-proxy-config.yaml" \
+        --timeout 10 2>&1
 
-    # Start fresh
-    bash "$REPO_ROOT/proxy-switch/start-litellm.sh" --force --no-config 2>/dev/null || {
-        log "ERROR: LiteLLM start failed"
+    # Use systemctl to restart — lets systemd be the single process manager
+    systemctl --user restart cc-switch-proxy.service 2>/dev/null || {
+        log "ERROR: LiteLLM start failed (systemctl restart)"
         return 1
     }
 
