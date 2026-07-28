@@ -234,7 +234,7 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
             return None
 
 
-def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None):
+def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None, gpu_data=None):
     """Render topology view in curses. Accepts optional GPU/status info for header."""
     h, w = stdscr.getmaxyx()
     stdscr.clear()
@@ -256,29 +256,53 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     def dim_color():
         return curses.color_pair(11) | curses.A_DIM
 
-    lines = []
-    lines.append("")
-    lines.append("  ╔══════════════════════════════════════════════════════════════════╗")
-    lines.append("  ║              Proxy Chain Topology — Real-time Status           ║")
-    lines.append("  ╚══════════════════════════════════════════════════════════════════╝")
+    def safe_add(y, x, text, attr=curses.A_NORMAL):
+        try:
+            stdscr.addstr(y + 1, 0, (text + " " * 40)[:w - 1], attr)
+        except curses.error:
+            pass
 
-    # GPU + active profile info
-    info_parts = []
-    if gpu:
-        info_parts.append(gpu)
-    if status and profiles:
-        active = [n for n, s in status.items() if s.get("running")]
-        if active:
-            info_parts.append(f"Active: {', '.join(active)}")
-    if info_parts:
-        lines.append(f"  {' | '.join(info_parts)}")
-    lines.append("")
+    y = 0
+
+    # GPU box (top-left) + active profile info (top-right)
+    box_w = min(w - 6, 80)
+    if gpu_data:
+        render_gpu_box(stdscr, gpu_data, y + 1, 2, box_w)
+        # Active profile info to the right of GPU box
+        if status and profiles:
+            active = [n for n, s in status.items() if s.get("running")]
+            if active:
+                info_text = f"  Active: {', '.join(active)}"
+                safe_add(y + 1, 2 + box_w + 2, info_text, curses.color_pair(6) | curses.A_BOLD)
+        y += 5
+    else:
+        # Fallback: text-only header
+        lines = []
+        lines.append("")
+        lines.append("  ╔══════════════════════════════════════════════════════════════════╗")
+        lines.append("  ║              Proxy Chain Topology — Real-time Status           ║")
+        lines.append("  ╚══════════════════════════════════════════════════════════════════╝")
+        if gpu:
+            lines.append(f"  {gpu}")
+        if status and profiles:
+            active = [n for n, s in status.items() if s.get("running")]
+            if active:
+                lines.append(f"  Active: {', '.join(active)}")
+        for line in lines:
+            safe_add(y, 0, line)
+            y += 1
+    safe_add(y, 0, "")
+    y += 1
 
     # ── Agent Layer ──
-    lines.append("  ┌──────────────────────────────────────────────────────────────┐")
-    lines.append("  │                    A G E N T S    L A Y E R                 │")
-    lines.append("  └──────────────────────────────────────────────────────────────┘")
-    lines.append("")
+    safe_add(y, 0, "  ┌──────────────────────────────────────────────────────────────┐", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  │                    A G E N T S    L A Y E R                 │", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "")
+    y += 1
 
     max_agents = min(4, len(topology["agents"]))
     box_w = min(w - 6, 80)  # Max width for agent boxes (allow wider terminals)
@@ -300,95 +324,89 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
         agent_line += agent_str[:slot_w].ljust(slot_w)
         conn_line += "  │   "[:max(5, slot_w)]
 
-    lines.append(agent_line)
-    lines.append(conn_line)
+    safe_add(y, 0, agent_line)
+    y += 1
+    safe_add(y, 0, conn_line)
+    y += 1
 
     # ── Link: Agents → Proxy ──
-    litellm_ok = topology["litellm"]["ok"]
-    link_color = curses.color_pair(7) if litellm_ok else curses.color_pair(8)
-
     # Connection arrows
-    lines.append("           │         │         │         │")
-    lines.append("           ├─────────┴─────────┴─────────┤")
+    safe_add(y, 0, "           │         │         │         │", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "           ├─────────┴─────────┴─────────┤", curses.color_pair(9))
+    y += 1
 
     # ── Proxy Layer ──
-    lines.append("  ┌──────────────────────────────────────────────────────────────┐")
-    lines.append("  │                P R O X Y    L A Y E R (:15721)              │")
-    lines.append("  └──────────────────────────────────────────────────────────────┘")
+    safe_add(y, 0, "  ┌──────────────────────────────────────────────────────────────┐", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  │                P R O X Y    L A Y E R (:15721)              │", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
+    y += 1
 
     # LiteLLM status
     ll = topology["litellm"]
     ll_status = "● OK" if ll["ok"] else "● FAIL"
     ll_models = ", ".join(ll["models"][:3]) if ll["models"] else "(none)"
-    lines.append(f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}")
+    ll_attr = curses.color_pair(7) | curses.A_BOLD if ll["ok"] else curses.color_pair(8) | curses.A_BOLD
+    safe_add(y, 0, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
+    y += 1
     if ll.get("error"):
-        lines.append(f"           Error: {ll['error']}")
+        safe_add(y, 0, f"           Error: {ll['error']}", curses.color_pair(8))
+        y += 1
     # Routing is verified at deploy time; no live probe needed.
-    lines.append(f"           Routing: ✓ (verified at deploy)")
+    safe_add(y, 0, f"           Routing: ✓ (verified at deploy)", curses.color_pair(7))
+    y += 1
 
     # cc-switch status (deprecated)
     cs = topology["cc_switch"]
     if cs.get("error") and "Deprecated" in cs["error"]:
-        lines.append("    [○ DEP] cc-switch Proxy — Deprecated (merged into LiteLLM)")
+        safe_add(y, 0, "    [○ DEP] cc-switch Proxy — Deprecated (merged into LiteLLM)", curses.color_pair(11))
     else:
         cs_status = "● OK" if cs["ok"] else "○ OFF"
         cs_detail = cs.get("detail", "") or cs.get("error", "")
-        lines.append(f"    [{cs_status}] cc-switch Proxy — {cs_detail}")
-
-    lines.append("")
+        safe_add(y, 0, f"    [{cs_status}] cc-switch Proxy — {cs_detail}")
+    y += 1
+    safe_add(y, 0, "")
+    y += 1
 
     # Link: Proxy → vLLM
-    vllm_ok = topology["vllm"]["ok"]
-    lines.append("                    │")
-    lines.append("                    ├─────────┤")
+    safe_add(y, 0, "                    │", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "                    ├─────────┤", curses.color_pair(9))
+    y += 1
 
     # ── Backend Layer ──
-    lines.append("  ┌──────────────────────────────────────────────────────────────┐")
-    lines.append("  │               I N F E R E N C E    B A C K E N D           │")
-    lines.append("  └──────────────────────────────────────────────────────────────┘")
+    safe_add(y, 0, "  ┌──────────────────────────────────────────────────────────────┐", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  │               I N F E R E N C E    B A C K E N D           │", curses.color_pair(9))
+    y += 1
+    safe_add(y, 0, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
+    y += 1
 
     vv = topology["vllm"]
     v_status = "● OK" if vv["ok"] else "● FAIL"
     v_models = ", ".join(vv["models"]) if vv["models"] else "(none)"
     v_detail = vv.get("detail", "") or vv.get("error", "")
-    lines.append(f"    [{v_status}] vLLM Backend (:9070) — {v_detail}")
-    lines.append(f"           Models: {v_models}")
+    v_attr = curses.color_pair(7) | curses.A_BOLD if vv["ok"] else curses.color_pair(8) | curses.A_BOLD
+    safe_add(y, 0, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
+    y += 1
+    safe_add(y, 0, f"           Models: {v_models}")
+    y += 1
     if vv.get("error"):
-        lines.append(f"           Error: {vv['error']}")
+        safe_add(y, 0, f"           Error: {vv['error']}", curses.color_pair(8))
+        y += 1
 
-    lines.append("")
+    safe_add(y, 0, "")
+    y += 1
 
     # ── Chain Summary ──
     chain_sym = "✓ HEALTHY" if topology["chain_ok"] else "✗ DEGRADED"
-    lines.append(f"  Overall Chain: {chain_sym}")
-    lines.append("")
-
-    # Render with colors
-    y = 0
-    for line in lines:
-        if y >= h - 1:
-            break
-
-        # Determine color for this line
-        attr = curses.A_NORMAL
-        if "● OK" in line or "HEALTHY" in line:
-            attr = curses.color_pair(7) | curses.A_BOLD
-        elif "● FAIL" in line or "DEGRADED" in line:
-            attr = curses.color_pair(8) | curses.A_BOLD
-        elif "┌" in line or "┐" in line or "└" in line or "┘" in line or "─" in line or "│" in line:
-            attr = curses.color_pair(9)
-        elif "╔" in line or "║" in line or "╚" in line:
-            attr = curses.color_pair(9) | curses.A_BOLD
-        elif "idle]" in line:
-            attr = curses.color_pair(10)
-        # Don't check for ○ alone - agent line has mixed status
-        # Each agent status is rendered individually below
-
-        try:
-            stdscr.addstr(y + 1, 0, (line + " " * 40)[:w - 1], attr)
-        except curses.error:
-            pass
-        y += 1
+    chain_attr = curses.color_pair(7) | curses.A_BOLD if topology["chain_ok"] else curses.color_pair(8) | curses.A_BOLD
+    safe_add(y, 0, f"  Overall Chain: {chain_sym}", chain_attr)
+    y += 1
+    safe_add(y, 0, "")
+    y += 1
 
     stdscr.refresh()
 
@@ -471,6 +489,100 @@ def gpu_summary():
     except Exception:
         pass
     return "GPU: unknown"
+
+
+def gpu_stats():
+    """Get detailed GPU stats for graphical rendering. Returns dict or None."""
+    try:
+        r = subprocess.run(
+            ["nvidia-smi",
+             "--query-gpu=utilization.gpu,utilization.memory,temperature.gpu,"
+             "memory.used,memory.total,power.draw,power.limit,clocks.gr,clocks.mem",
+             "--format=csv,nounits,noheader", "-i", "0"],
+            capture_output=True, text=True, timeout=10)
+        parts = [p.strip() for p in r.stdout.strip().split(",")]
+        if len(parts) == 9:
+            return {
+                "gpu_util": int(parts[0]),
+                "mem_util": int(parts[1]),
+                "temp": int(parts[2]),
+                "mem_used": int(parts[3]),
+                "mem_total": int(parts[4]),
+                "power_draw": float(parts[5]),
+                "power_limit": float(parts[6]),
+                "clk_gr": int(parts[7]),
+                "clk_mem": int(parts[8]),
+            }
+    except Exception:
+        pass
+    return None
+
+
+def make_bar(value, maximum, width, fill_char="█", empty_char="░"):
+    """Make a simple horizontal bar of given width."""
+    if maximum <= 0:
+        return fill_char * width
+    filled = int(value / maximum * width)
+    empty = width - filled
+    return fill_char * filled + empty_char * empty
+
+
+def render_gpu_box(stdscr, stats, start_y, start_x, box_w):
+    """Render a btop-style GPU stats box.
+
+    Layout (inside the box):
+        ┌─ NVIDIA RTX PRO 6000 (Blackwell) ─────────────────┐
+        │ GPU  [██████████████████████████████████████░░] 96% │
+        │ MEM  [████████████████████████████████░░░░░░] 73%  │
+        │ Temp  65°C  Power  387/450W  GR 2775  MEM 13365    │
+        └────────────────────────────────────────────────────┘
+    """
+    try:
+        curses.init_pair(12, curses.COLOR_GREEN, -1)     # GPU bar
+        curses.init_pair(13, curses.COLOR_BLUE, -1)       # MEM bar
+        curses.init_pair(14, curses.COLOR_WHITE, -1)      # label
+        curses.init_pair(15, curses.COLOR_YELLOW, -1)     # temp
+        curses.init_pair(16, curses.COLOR_MAGENTA, -1)    # power
+    except curses.error:
+        pass
+
+    bar_w = max(20, box_w - 10)
+    temp_color = curses.color_pair(15)
+    if stats.get("temp", 0) > 85:
+        temp_color = curses.color_pair(8) | curses.A_BOLD  # red for hot
+
+    def safe_add(y, x, text, attr=curses.A_NORMAL):
+        try:
+            stdscr.addstr(y, x, text[:box_w - 1], attr)
+        except curses.error:
+            pass
+
+    # Title
+    safe_add(start_y, start_x,
+             "┌─ NVIDIA RTX PRO 6000 (Blackwell) " + "─" * max(1, box_w - 35) + "┐",
+             curses.color_pair(9) | curses.A_BOLD)
+
+    # GPU utilization bar
+    gpu_bar = make_bar(stats["gpu_util"], 100, bar_w, "█", "░")
+    gpu_line = f"│ GPU  [{gpu_bar}] {stats['gpu_util']:>3}%"
+    safe_add(start_y + 1, start_x, gpu_line, curses.color_pair(12) | curses.A_BOLD)
+
+    # Memory utilization bar
+    mem_pct = int(stats["mem_used"] / stats["mem_total"] * 100) if stats["mem_total"] > 0 else 0
+    mem_bar = make_bar(mem_pct, 100, bar_w, "█", "░")
+    mem_line = f"│ MEM  [{mem_bar}] {mem_pct:>3}%  ({stats['mem_used']//1024}G/{stats['mem_total']//1024}G)"
+    safe_add(start_y + 2, start_x, mem_line, curses.color_pair(13) | curses.A_BOLD)
+
+    # Details line
+    detail = (f"│ Temp  {stats['temp']}°C  "
+              f"Power  {int(stats['power_draw'])}/{int(stats['power_limit'])}W  "
+              f"GR {stats['clk_gr']}  MEM {stats['clk_mem']}")
+    safe_add(start_y + 3, start_x, detail, temp_color)
+
+    # Bottom border
+    safe_add(start_y + 4, start_x,
+             "└" + "─" * max(1, box_w - 2) + "┘",
+             curses.color_pair(9))
 
 
 def stop_profile(name, cfg):
@@ -791,6 +903,7 @@ def main(stdscr):
     last_refresh = 0
     status = refresh_status(profiles, defaults)
     gpu = gpu_summary()
+    gpu_data = gpu_stats()
 
     while True:
         now = time.time()
@@ -798,6 +911,7 @@ def main(stdscr):
         if now - last_refresh > 2:
             status = refresh_status(profiles, defaults)
             gpu = gpu_summary()
+            gpu_data = gpu_stats()
             last_refresh = now
 
         h, w = stdscr.getmaxyx()
@@ -813,7 +927,7 @@ def main(stdscr):
 
         # Add GPU + active info to topology header
         render_topology(stdscr, topology, gpu=gpu, status=status, profiles=profiles,
-                        defaults=defaults, profile_names=profile_names)
+                        defaults=defaults, profile_names=profile_names, gpu_data=gpu_data)
 
         # Node navigation bar (above footer)
         render_node_bar(stdscr, nodes, node_selected, h - 2, w)
@@ -848,6 +962,7 @@ def main(stdscr):
                 # Refresh status after action
                 status = refresh_status(profiles, defaults)
                 gpu = gpu_summary()
+                gpu_data = gpu_stats()
                 last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
@@ -871,6 +986,7 @@ def main(stdscr):
             success, msg = reset_all_overlay(stdscr)
             status = refresh_status(profiles, defaults)
             gpu = gpu_summary()
+            gpu_data = gpu_stats()
             last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
@@ -878,6 +994,7 @@ def main(stdscr):
         elif key == ord('r'):  # Force refresh
             status = refresh_status(profiles, defaults)
             gpu = gpu_summary()
+            gpu_data = gpu_stats()
             last_refresh = time.time()
             stdscr.clear()
         elif key == ord('s'):  # Status
@@ -889,6 +1006,7 @@ def main(stdscr):
             stdscr.timeout(300)
             status = refresh_status(profiles, defaults)
             gpu = gpu_summary()
+            gpu_data = gpu_stats()
             last_refresh = time.time()
 
 
