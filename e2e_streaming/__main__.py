@@ -22,7 +22,7 @@ from dataclasses import asdict
 from typing import Optional
 
 from . import config
-from .tests import test_anthropic, test_openai, test_multi_agent, test_scenarios
+from .tests import test_anthropic, test_openai, test_multi_agent, test_scenarios, test_jcode
 
 
 def format_json_report(results: list) -> str:
@@ -64,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-tokens", type=int, default=config.LONG_STREAM_MAX_TOKENS, help="Max tokens for long stream")
     parser.add_argument("--max-rounds", type=int, default=config.TOOL_CALL_MAX_ROUNDS, help="Max tool-call rounds")
     parser.add_argument(
-        "--group", choices=["anthropic", "openai", "agents", "scenarios"],
+        "--group", choices=["anthropic", "openai", "agents", "scenarios", "jcode"],
         help="Run a specific test group only",
     )
     parser.add_argument("--all", action="store_true", help="Run ALL test groups (including agents)")
@@ -76,7 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     groups_to_run = []
 
     if args.all:
-        groups_to_run = ["anthropic", "openai", "agents", "scenarios"]
+        groups_to_run = ["anthropic", "openai", "agents", "scenarios", "jcode"]
     elif args.group:
         groups_to_run = [args.group]
     else:
@@ -123,6 +123,12 @@ def main(argv: list[str] | None = None) -> int:
                 proxy=args.proxy,
                 api_key=args.api_key,
                 model=args.anthropic_model,
+                timeout=config.TEST_TIMEOUT,
+            )
+        elif group == "jcode":
+            results = test_jcode.run_all(
+                proxy=args.proxy,
+                api_key=args.api_key,
                 timeout=config.TEST_TIMEOUT,
             )
         else:
