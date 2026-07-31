@@ -10,6 +10,7 @@ Append-only. One entry per run.
 | Run | 2026-07-27 02:58:06 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-07-27 06:02:38 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-07-27 12:01:36 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-07-31 05:00:00 UTC | 4/4 | 0 | 0 | N/A (local) | no-op — no new signals, classification stable |
 
 ---
 
