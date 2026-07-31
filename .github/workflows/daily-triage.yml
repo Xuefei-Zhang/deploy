@@ -21,6 +21,10 @@ permissions:
 jobs:
   triage:
     runs-on: [self-hosted, deploy]
+    if: |
+      github.event_name != 'issue_comment' ||
+      github.event.comment.author_association != 'CONTRIBUTOR' ||
+      github.event.comment.user.login != 'deploy-loop[bot]'
     steps:
       - uses: actions/checkout@v4
         with:
