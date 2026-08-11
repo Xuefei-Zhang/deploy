@@ -16,8 +16,6 @@
 # into the `system` parameter before forwarding to vLLM.
 # ──────────────────────────────────────────────────────────────────
 
-database_url: "sqlite:///home/xuefeiz2/deploy/proxy-switch/litellm.db"
-
 model_list:
   # ── 固定别名：Agent 写死的模型名 ──────────────────────────────────
   - model_name: 'Qwen3.6-27B-FP8'
@@ -56,7 +54,7 @@ litellm_settings:
     retry_delay: 1.0
   cache: false
 
-
+# ── API 密钥认证 ─────────────────────────────────────────────────
 api_keys:
   - key: sk-litellm-proxy
     metadata:
@@ -84,5 +82,5 @@ api_keys:
     models:
       - '*'
 
-# Use master_key for auth (no DB needed)
-master_key: "sk-litellm-proxy-local"
+general_settings:
+  master_key: sk-litellm-proxy

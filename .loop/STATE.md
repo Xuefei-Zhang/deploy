@@ -1,16 +1,23 @@
 # Loop State — Deploy Project
+<<<<<<< HEAD
 Last run: 2026-07-31T05:00:00Z (daily triage — no new signals)
 ..
+=======
+
+Last run: 2026-07-31T12:00:00Z (daily triage)
+
+>>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 ## Triage Summary
 
 | Issue | Title | Bucket | Priority | Status |
 |-------|-------|--------|----------|--------|
-| #11 | [线A] 诊断本机 Claude Code streaming 断流根因 | **Fix** | High | ✅ Fixed — anthropic/ prefix + extract_system hook, branch `fix/issue-11-streaming-break` |
-| #12 | [线A] 修复本机 Claude Code streaming 断流 | **Fix** | Medium | ✅ Resolved by #11 |
+| #11 | [线A] 诊断本机 Claude Code streaming 断流根因 | **Noise** | — | ✅ Closed — fixed, branch `fix/issue-11-streaming-break` |
+| #12 | [线A] 修复本机 Claude Code streaming 断流 | **Noise** | — | ✅ Closed — resolved by #11 |
 | #13 | [线B] Code review 现有 e2e-streaming 测试代码 | **Quarantine** | Low | Needs human judgment |
 | #17 | [线B] CI 集成 — 链路测试拦截 | **Quarantine** | Medium | Needs design decisions |
 | #18 | feat: service watchdog | **Escalate** | High | Needs architecture discussion |
 | #19 | feat: consolidate TUI topology+status | **Escalate** | Medium | Needs design discussion |
+<<<<<<< HEAD
 | #27-#35 | ❌ CI failure reports | **Noise** | — | 9 auto-generated CI failures — root cause: pip.conf duplicate [global] section (FIXED locally) |
 
 **Counts**: 2 Fix (done) / 2 Quarantine / 2 Escalate / 9 Noise
@@ -21,6 +28,14 @@ Last run: 2026-07-31T05:00:00Z (daily triage — no new signals)
   Status: ✅ Fixed — anthropic/ prefix + extract_system hook deployed
   Branch: `fix/issue-11-streaming-break`, 3 commits, no PR yet
 
+=======
+| #27-#35 | CI failure notifications | **Noise** | — | ✅ Closed — auto-generated noise |
+
+**Counts**: 0 Fix / 2 Quarantine / 2 Escalate / 11 Noise (closed)
+
+## High Priority (loop is acting or waiting on human)
+
+>>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 - [ ] #18 — Service Watchdog: auto-recovery, TUI topology reset/offload, model offload
   Status: Escalated — major feature, needs architecture decisions
   Last action: Triage comment posted 2026-07-24
@@ -36,16 +51,28 @@ Last run: 2026-07-31T05:00:00Z (daily triage — no new signals)
 
 ## Watch List
 
-- Proxy config stability: `anthropic/` prefix deployed, monitor for regressions (Issue #11)
-- systemd services: vllm-fp8 enabled as boot default (switched from qwopus)
+- Proxy config stability: `anthropic/` prefix deployed, monitoring for regressions
+- systemd services: vllm-fp8 enabled as boot default
 - CI/CD infrastructure: Runner connected with correct labels, gh auth using Fine-grained PAT
+<<<<<<< HEAD
 - **PAT permissions**: Fine-grained PAT cannot write to Issues (comment/close blocked) — needs GitHub Web UI fix
 - Scheduled CI: proxy-ci.yml runs Friday 04:00 UTC — services down at that time → transient failures
 - Workflow schedule: 3 workflows fire at same time (04:00 UTC Friday)
+=======
+- CI notify spam: proxy-ci.yml creates an issue per failure — needs dedup guard
+- Workflow schedule: proxy-ci.yml scheduled Friday 04:00 UTC
+- Deployment: Both services running and healthy (vLLM on 9070, LiteLLM on 15721)
+>>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 
-## Recent Noise (ignored this run)
+## Recent Noise (closed this run)
 
+<<<<<<< HEAD
 - #27-#35: 9 CI failure reports (proxy smoke + SSE streaming) — services healthy, all tests pass
+=======
+- #11 — Already fixed, closed as completed
+- #12 — Resolved by #11, closed as superseded
+- #27-#35 — Auto-generated CI failure notifications (9 issues), closed as noise
+>>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 
 ## Context
 

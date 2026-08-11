@@ -1,0 +1,86 @@
+# ── LiteLLM Proxy Config Template ──────────────────────────────
+# Placeholders: Qwen3.6-27B-FP8 (replaced with backend model)
+#               9070 (replaced with backend port)
+#
+# Routes:
+#   1. Qwen3.6-27B-FP8 → 固定别名，Agent 写死的模型名映射到后端当前模型
+#   2. claude-*         → Anthropic 格式转换
+#   3. *                → 兜底通配，任意模型名透传到后端
+#
+# NOTE: Uses `anthropic/` prefix to route through vLLM's native Anthropic
+# endpoint (/v1/messages), bypassing LiteLLM's OpenAI→Anthropic SSE conversion
+# layer that produces duplicate message_start events (Issue #11).
+#
+# System messages in the messages array are handled by the extract_system
+# pre-call hook (proxy-switch/core/extract_system.py), which extracts them
+# into the `system` parameter before forwarding to vLLM.
+# ──────────────────────────────────────────────────────────────────
+
+model_list:
+  # ── 固定别名：Agent 写死的模型名 ──────────────────────────────────
+  - model_name: 'Qwen3.6-27B-FP8'
+    litellm_params:
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # ── Claude 格式转换：Anthropic API → Anthropic API (passthrough) ──
+  - model_name: 'claude-*'
+    litellm_params:
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+  # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
+  - model_name: '*'
+    litellm_params:
+      model: anthropic/Qwen3.6-27B-FP8
+      api_base: http://localhost:9070
+      api_key: sk-vllm-local
+      timeout: 600
+      max_retries: 2
+
+litellm_settings:
+  max_num_seqs: 8
+  callbacks: ["prometheus", "core.extract_system.proxy_handler_instance"]
+  store_api_calls: false
+  request_timeout: 600
+  retry:
+    max_retries: 2
+    retry_delay: 1.0
+  cache: false
+
+# ── API 密钥认证 ─────────────────────────────────────────────────
+api_keys:
+  - key: sk-litellm-proxy
+    metadata:
+      name: "proxy-key"
+      description: "Default proxy API key — master_key, all Agents on this box"
+    models:
+      - '*'
+
+  - key: sk-vllm-local
+    metadata:
+      name: "vllm-direct-key"
+      description: "Same key vLLM backend uses"
+    models:
+      - '*'
+
+  - key: sk-agent-01
+    metadata:
+      name: "agent-01"
+    models:
+      - '*'
+
+  - key: sk-agent-02
+    metadata:
+      name: "agent-02"
+    models:
+      - '*'
+
+general_settings:
+  master_key: sk-litellm-proxy
