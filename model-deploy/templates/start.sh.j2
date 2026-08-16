@@ -59,8 +59,8 @@ vllm serve "{{ model.path }}" \
   --max-model-len {{ vllm.max_model_len }} \
   --trust-remote-code \
   --gpu-memory-utilization {{ vllm.gpu_memory_utilization }} \
-  --kv-cache-dtype {{ vllm.kv_cache_dtype }} \
-{% if vllm.quantization %}  --quantization {{ vllm.quantization }} \
+{% if vllm.kv_cache_dtype %}  --kv-cache-dtype {{ vllm.kv_cache_dtype }} \
+{% endif %}{% if vllm.quantization %}  --quantization {{ vllm.quantization }} \
 {% endif %}{% if vllm.enable_auto_tool_choice %}  --enable-auto-tool-choice \
 {% endif %}{% if vllm.tool_call_parser %}  --tool-call-parser {{ vllm.tool_call_parser }} \
 {% endif %}{% if vllm.reasoning_parser %}  --reasoning-parser {{ vllm.reasoning_parser }} \

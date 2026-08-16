@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<title>Qwen3.8 切换测试报告</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:800px;margin:40px auto;padding:0 20px;background:#faf9f7;color:#333}
+h1{color:#2c3e50;border-bottom:2px solid #e8e4df;padding-bottom:10px}
+h2{color:#555;margin-top:30px}
+table{width:100%;border-collapse:collapse;margin:15px 0}
+th,td{padding:8px 12px;text-align:left;border-bottom:1px solid #e8e4df}
+th{background:#f0ece6;font-weight:600}
+.pass{color:#27ae60}.fail{color:#e74c3c}
+.gpu{display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;margin:15px 0}
+.gpu-card{background:#f0ece6;padding:15px;border-radius:8px}
+.gpu-card h3{margin:0 0 10px;font-size:14px;color:#666}
+.gpu-card .val{font-size:20px;font-weight:700;color:#2c3e50}
+pre{background:#f0ece6;padding:15px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.5}
+.verdict{font-size:24px;font-weight:700;padding:15px;border-radius:8px;margin:15px 0}
+.verdict.ok{background:#d4edda;color:#155724}
+.verdict.bad{background:#f8d7da;color:#721c24}
+</style></head><body>
+<h1>Qwen3.8-27B 切换测试报告</h1>
+<p>时间: 2026-08-16 22:31:02 | 总耗时: 378s</p>
+<div class="verdict ok">
+✅ Qwen3.8 加载成功
+</div>
+
+<h2>测试结果 (3通过 / 5失败)</h2>
+<table><tr><th></th><th>测试项</th><th>状态</th><th>耗时</th></tr>
+<tr><td>✅</td><td>后端 /v1/models</td><td>PASS</td><td>1ms</td></tr>
+<tr><td>❌</td><td>后端 /metrics</td><td>FAIL</td><td>4ms</td></tr>
+<tr><td>❌</td><td>代理 /health</td><td>FAIL</td><td>4ms</td></tr>
+<tr><td>❌</td><td>代理 /v1/models</td><td>FAIL</td><td>2ms</td></tr>
+<tr><td>✅</td><td>推理 (后端)</td><td>PASS</td><td>27978ms</td></tr>
+<tr><td>❌</td><td>推理 (代理)</td><td>FAIL</td><td>4ms</td></tr>
+<tr><td>✅</td><td>流式输出</td><td>PASS</td><td>1405ms</td></tr>
+<tr><td>❌</td><td>Anthropic 格式</td><td>FAIL</td><td>13ms</td></tr>
+</table>
+
+<h2>GPU 状态</h2>
+<div class="gpu">
+<div class="gpu-card"><h3>切换前 (Qwen3.6)</h3>
+<p class="val">70702 MB</p>已用
+<p>26549 MB 空闲</p></div>
+<div class="gpu-card"><h3>测试中 (Qwen3.8)</h3>
+<p class="val">84842 MB</p>已用
+<p>12409 MB 空闲</p></div>
+<div class="gpu-card"><h3>回滚后 (Qwen3.6)</h3>
+<p class="val">70698 MB</p>已用
+<p>26553 MB 空闲</p></div>
+</div>
+
+<h2>执行日志</h2>
+<pre>[     0s] ============================================================
+[     0s] Qwen3.8 切换测试 — 开始
+[     0s] ============================================================
+[     0s] 初始 GPU: 70702MB 已用 / 26549MB 空闲
+[     0s] ============================================================
+[     0s] Phase 1: 停止当前模型 (Qwen3.6-27B-FP8)
+[     0s] ============================================================
+[     0s]   $ vllm_fp8 stop
+[     3s]   rc=0
+[     3s]   $ fuser -k 9070/tcp 2>/dev/null || true
+[     3s]   rc=0
+[     6s] 当前模型已停止
+[     6s] ============================================================
+[     6s] Phase 2: 启动 Qwen3.8-27B
+[     6s] ============================================================
+[     6s]   $ qwen38 start
+[   192s]   rc=0
+[   192s] 等待后端就绪 (最多240s)...
+[   192s] Qwen3.8 后端就绪
+[   192s]   $ cd ~/deploy && bash deploy-lib/litellm-register.sh http://localhost:9070 true
+[   192s]   rc=0
+[   192s] LiteLLM 注册成功
+[   223s] 警告: 代理未在时限内就绪
+[   223s] Qwen3.8 GPU: 84842MB 已用 / 12409MB 空闲
+[   223s] ============================================================
+[   223s] Phase 3: 运行测试
+[   223s] ============================================================
+[   223s] 测试: 后端 /v1/models
+[   223s]   模型列表: ['Qwen3.6-27B-FP8']
+[   223s]   → PASS (0.0s)
+[   223s] 测试: 后端 /metrics
+[   223s]   → FAIL (0.0s)
+[   223s] 测试: 代理 /health
+[   223s]   → FAIL (0.0s)
+[   223s] 测试: 代理 /v1/models
+[   223s]   → FAIL (0.0s)
+[   223s] 测试: 推理 (后端)
+[   251s]   回复: 用户要求用一句话回答“1+1等于几？”。需要直接用中文一句话回答。答案是2。注意满足“一句话”。
+</think>
+
+
+[   251s]   → PASS (28.0s)
+[   251s] 测试: 推理 (代理)
+[   251s]   错误: HTTP Error 401: Unauthorized
+[   251s]   → FAIL (0.0s)
+[   251s] 测试: 流式输出
+[   252s]   收到 31 个流式块
+[   252s]   → PASS (1.4s)
+[   252s] 测试: Anthropic 格式
+[   252s]   错误: HTTP Error 401: Unauthorized
+[   252s]   → FAIL (0.0s)
+[   252s] ============================================================
+[   252s] Phase 4: 回滚到 Qwen3.6-27B-FP8
+[   252s] ============================================================
+[   252s]   $ qwen38 stop
+[   269s]   rc=0
+[   269s]   $ fuser -k 9070/tcp 2>/dev/null || true
+[   269s]   rc=0
+[   272s]   $ fuser -k -9 9070/tcp 2>/dev/null || true
+[   272s]   rc=0
+[   274s]   $ vllm_fp8 start
+[   274s]   rc=0
+[   274s] 等待后端就绪 (最多240s)...
+[   348s] Qwen3.6 后端恢复成功
+[   348s]   $ cd ~/deploy && bash deploy-lib/litellm-register.sh http://localhost:9070 true
+[   348s]   rc=0
+[   348s] LiteLLM 重新注册成功
+[   378s] 验证: 后端模型 = ['Qwen3.6-27B-FP8']</pre>
+</body></html>

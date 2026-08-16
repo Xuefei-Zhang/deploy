@@ -1,0 +1,219 @@
+#!/usr/bin/env bash
+set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
+
+PORT=9070
+MODEL_NAME="Qwen3.8-27B"
+SERVICE_NAME="vllm-qwen38"
+MODEL_PATH_PGREP="models/Qwen3.8-27B"
+
+CRASH_WATCHER_PID_FILE="$HOME/vllm-logs/crash_watcher.pid"
+CRASH_STATE_FILE="$HOME/vllm-logs/vllm_crash.state"
+SCRAPER_PID_FILE="$HOME/vllm-logs/scraper.pid"
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - vLLM failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+metrics() {
+  local port=$1
+  local live
+  live=$(curl -sf --max-time 3 "http://localhost:${port}/metrics" 2>/dev/null) || true
+  if [ -n "$live" ]; then
+    local kv rr rw
+    kv=$(echo "$live" | grep "^vllm:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+    rr=$(echo "$live" | grep "^vllm:num_requests_running{" | tail -1 | awk '{print $NF}')
+    rw=$(echo "$live" | grep "^vllm:num_requests_waiting{" | tail -1 | awk '{print $NF}')
+    echo "  KV Cache  : ${kv:-N/A}"
+    echo "  Running   : ${rr:-N/A}"
+    echo "  Waiting   : ${rw:-N/A}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+ensure_scraper() {
+  if [ -f "$SCRAPER_PID_FILE" ]; then
+    local old
+    old=$(cat "$SCRAPER_PID_FILE")
+    if kill -0 "$old" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  nohup vllm-metrics-scraper > /dev/null 2>&1 &
+  sleep 1
+}
+
+ensure_crash_watcher() {
+  if [ -f "$CRASH_WATCHER_PID_FILE" ]; then
+    local old
+    old=$(cat "$CRASH_WATCHER_PID_FILE")
+    if kill -0 "$old" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  nohup vllm-crash-watcher > /dev/null 2>&1 &
+  sleep 0.5
+}
+
+stop_scraper() {
+  if [ -f "$SCRAPER_PID_FILE" ]; then
+    local pid
+    pid=$(cat "$SCRAPER_PID_FILE")
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" >/dev/null 2>&1 && echo "  Scraper stopped" || true
+    fi
+    rm -f "$SCRAPER_PID_FILE"
+  fi
+}
+
+stop_crash_watcher() {
+  if [ -f "$CRASH_WATCHER_PID_FILE" ]; then
+    local pid
+    pid=$(cat "$CRASH_WATCHER_PID_FILE")
+    if kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" >/dev/null 2>&1 && echo "  Watcher stopped" || true
+    fi
+    rm -f "$CRASH_WATCHER_PID_FILE"
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
+
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [1] Already running?
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/6] Already running                        ✓"
+    exit 0
+  fi
+  echo "  [1/6] Not already running                      ✓"
+
+  # [2] Trace start
+  vllm-trace-helper start $$ $$ >/dev/null 2>&1
+  echo "  [2/6] Trace start                              ✓"
+
+  # [3] Helpers
+  ensure_scraper
+  ensure_crash_watcher
+  echo "  [3/6] Scraper + crash watcher                  ✓"
+
+  # [4] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [4/6] systemd start                            ✓"
+
+  # [5] Wait for vLLM
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" 300
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [5/6] vLLM ready on :${PORT} (${elapsed}s)      ✓"
+
+  # [6] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [6/6] Register with LiteLLM              ✓"
+  else
+    echo "  [6/6] Register with LiteLLM (non-fatal)  ⚠"
+  fi
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  vLLM    : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
+}
+
+# ─── stop ──────────────────────────────────────────────────────
+
+stop() {
+  echo "Stopping ${MODEL_NAME} ..."
+
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "vllm serve.*${MODEL_PATH_PGREP}")
+    echo "  Stopping vLLM (PID $VPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+  fi
+
+  vllm-trace-helper stop "manual_stop" "$VPID" 2>/dev/null || true
+  stop_scraper
+  stop_crash_watcher
+
+  echo "  ${MODEL_NAME} stopped"
+}
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
+
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
+
+  if pgrep -f "vllm serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "vllm serve.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+  else
+    echo "  Process  : stopped"
+  fi
+
+  if [ -f "$SCRAPER_PID_FILE" ]; then
+    local spid
+    spid=$(cat "$SCRAPER_PID_FILE")
+    if kill -0 "$spid" 2>/dev/null; then
+      echo "  Scraper  : running (PID $spid)"
+    else
+      echo "  Scraper  : dead (stale PID $spid)"
+    fi
+  else
+    echo "  Scraper  : not started"
+  fi
+
+  echo ""
+  echo "-- Live Metrics --"
+  metrics "$PORT"
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
+esac

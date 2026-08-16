@@ -1,0 +1,169 @@
+# ──────────────────────────────────────────────────────────────
+# qwen38-prod: vLLM + Qwen3.8-27B (BF16, multimodal)
+#
+# Qwen3.8-27B is a multimodal model (text + vision + video) with
+# hybrid GDN (linear attention) + full attention architecture.
+# vLLM 0.21.0 natively supports Qwen3_5ForConditionalGeneration.
+#
+# Alias: served_name is "Qwen3.6-27B-FP8" — the fixed LiteLLM alias
+# that all Agents use. This keeps Agent configs unchanged.
+# ──────────────────────────────────────────────────────────────
+
+id: qwen38-prod
+folder: qwen38-prod
+description: vLLM with Qwen3.8-27B (BF16, multimodal), alias Qwen3.6-27B-FP8
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B
+  path: /home/xuefeiz2/models/Qwen3.8-27B
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  pgrep_pattern: "models/Qwen3.8-27B"
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: vllm-qwen38
+  cli_name: qwen38
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: vllm
+  venv: ~/deploy/vllm-prod/.venv
+  env:
+    VLLM_USE_PRECOMPILED_FUSED_MOE: "1"
+    VLLM_ALLOW_LONG_MAX_MODEL_LEN: "1"
+    OTEL_SERVICE_NAME: vllm-qwen38
+  systemd_extra: {}
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── vLLM-specific options ──────────────────────────────────
+
+vllm:
+  attention_backend: TRITON_ATTN
+  chat_template: /home/xuefeiz2/models/Qwen3.8-27B/chat_template.jinja
+  tokenizer_mode: auto
+  tensor_parallel_size: 1
+  max_model_len: 262144
+  # BF16 model — no quantization, no kv_cache_dtype override
+  gpu_memory_utilization: 0.60
+  enable_auto_tool_choice: true
+  tool_call_parser: qwen3_coder
+  reasoning_parser:
+  enable_chunked_prefill: true
+  enable_prefix_caching: true
+  max_num_seqs: 8
+  max_num_batched_tokens: 16384
+  disable_custom_all_reduce: true
+  async_scheduling: true
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "vllm:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 300
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话 — 上下文保持
+      max_tokens: 200
+      messages:
+        - role: user
+          content: My name is Alice
+        - role: assistant
+          content: Nice to meet you, Alice!
+        - role: user
+          content: What is my name?
+      expect:
+        contains:
+          - Alice
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      max_tokens: 100
+      messages:
+        - role: user
+          content: "What's the weather like in Beijing?"
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get weather for a city
+            parameters:
+              type: object
+              properties:
+                city:
+                  type: string
+                  description: City name
+              required:
+                - city
+      expect:
+        has_tool_calls: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true
+
+  anthropic_messages:
+    - name: anthropic-basic
+      description: Anthropic API 格式对话（通过 proxy 层）
+      model: claude-sonnet-4-6
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="zh"><head><meta charset="utf-8">
+<title>Qwen3.8 切换测试报告</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:800px;margin:40px auto;padding:0 20px;background:#faf9f7;color:#333}
+h1{color:#2c3e50;border-bottom:2px solid #e8e4df;padding-bottom:10px}
+h2{color:#555;margin-top:30px}
+table{width:100%;border-collapse:collapse;margin:15px 0}
+th,td{padding:8px 12px;text-align:left;border-bottom:1px solid #e8e4df}
+th{background:#f0ece6;font-weight:600}
+.pass{color:#27ae60}.fail{color:#e74c3c}
+.gpu{display:grid;grid-template-columns:1fr 1fr 1fr;gap:15px;margin:15px 0}
+.gpu-card{background:#f0ece6;padding:15px;border-radius:8px}
+.gpu-card h3{margin:0 0 10px;font-size:14px;color:#666}
+.gpu-card .val{font-size:20px;font-weight:700;color:#2c3e50}
+pre{background:#f0ece6;padding:15px;border-radius:8px;overflow-x:auto;font-size:13px;line-height:1.5}
+.verdict{font-size:24px;font-weight:700;padding:15px;border-radius:8px;margin:15px 0}
+.verdict.ok{background:#d4edda;color:#155724}
+.verdict.bad{background:#f8d7da;color:#721c24}
+</style></head><body>
+<h1>Qwen3.8-27B 切换测试报告</h1>
+<p>时间: 2026-08-16 22:15:15 | 总耗时: 443s</p>
+<div class="verdict bad">
+❌ Qwen3.8 加载失败
+</div>
+
+<h2>测试结果 (0通过 / 0失败)</h2>
+<table><tr><th></th><th>测试项</th><th>状态</th><th>耗时</th></tr>
+</table>
+
+<h2>GPU 状态</h2>
+<div class="gpu">
+<div class="gpu-card"><h3>切换前 (Qwen3.6)</h3>
+<p class="val">72400 MB</p>已用
+<p>24851 MB 空闲</p></div>
+<div class="gpu-card"><h3>测试中 (Qwen3.8)</h3>
+<p class="val">6 MB</p>已用
+<p>97245 MB 空闲</p></div>
+<div class="gpu-card"><h3>回滚后 (Qwen3.6)</h3>
+<p class="val">70698 MB</p>已用
+<p>26553 MB 空闲</p></div>
+</div>
+
+<h2>执行日志</h2>
+<pre>[     0s] ============================================================
+[     0s] Qwen3.8 切换测试 — 开始
+[     0s] ============================================================
+[     0s] 初始 GPU: 72400MB 已用 / 24851MB 空闲
+[     0s] ============================================================
+[     0s] Phase 1: 停止当前模型 (Qwen3.6-27B-FP8)
+[     0s] ============================================================
+[     0s]   $ vllm_fp8 stop
+[     9s]   rc=0
+[     9s]   $ fuser -k 9070/tcp 2>/dev/null || true
+[     9s]   rc=0
+[    12s] 当前模型已停止
+[    12s] ============================================================
+[    12s] Phase 2: 启动 Qwen3.8-27B
+[    12s] ============================================================
+[    12s]   $ qwen38 start
+[   312s]   TIMEOUT
+[   312s] !! Qwen3.8 启动失败
+[   312s]   输出: timeout
+[   312s] Qwen3.8 GPU: 6MB 已用 / 97245MB 空闲
+[   312s] ============================================================
+[   312s] Phase 3: 运行测试
+[   312s] ============================================================
+[   312s] 模型未加载，跳过测试
+[   312s] ============================================================
+[   312s] Phase 4: 回滚到 Qwen3.6-27B-FP8
+[   312s] ============================================================
+[   312s]   $ qwen38 stop
+[   312s]   rc=1
+[   312s]   $ fuser -k 9070/tcp 2>/dev/null || true
+[   312s]   rc=0
+[   315s]   $ fuser -k -9 9070/tcp 2>/dev/null || true
+[   315s]   rc=0
+[   317s]   $ vllm_fp8 start
+[   412s]   rc=0
+[   412s] 等待后端就绪 (最多240s)...
+[   412s] Qwen3.6 后端恢复成功
+[   412s]   $ cd ~/deploy && bash deploy-lib/litellm-register.sh http://localhost:9070 true
+[   412s]   rc=0
+[   412s] LiteLLM 重新注册成功
+[   443s] 验证: 后端模型 = ['Qwen3.6-27B-FP8']</pre>
+</body></html>

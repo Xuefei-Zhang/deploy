@@ -105,3 +105,29 @@ profiles:
         type: yarn
         factor: 1.5
         original_max_position_embeddings: 262144
+
+  # ── 4. Qwen3.8-27B (vLLM, BF16, multimodal) ────────────
+  #    Alias: served_name is Qwen3.6-27B-FP8 (fixed LiteLLM alias)
+  qwen38-prod:
+    engine: vllm
+    model: /home/xuefeiz2/models/Qwen3.8-27B
+    port: 9070
+    systemd_service: vllm-qwen38
+    start_script: ~/deploy/qwen38-prod/qwen38
+    pgrep_pattern: "models/Qwen3.8-27B --"
+    venv: ~/deploy/vllm-prod/.venv
+    chat_template: /home/xuefeiz2/models/Qwen3.8-27B/chat_template.jinja
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tensor-parallel-size: 1
+      gpu-memory-utilization: 0.60
+      max-model-len: 262144
+      max-num-seqs: 8
+      max-num-batched-tokens: 16384
+      enable-auto-tool-choice: true
+      tool-call-parser: qwen3_coder
+      enable-chunked-prefill: true
+      enable-prefix-caching: true
+      disable-custom-all-reduce: true
+      async-scheduling: true
+      attention-backend: TRITON_ATTN
