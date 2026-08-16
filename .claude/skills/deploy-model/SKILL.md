@@ -1,11 +1,15 @@
 ---
-name: model-switch
-description: 在本机切换/加载/停止 LLM 模型（端口 9070 独占）。当用户要求切换模型、加载新模型、停止当前模型，或任何涉及端口 9070 的操作时使用。Use when switching, loading, or stopping LLM models on this machine.
+name: deploy-model
+description: 部署新下载的开源模型到本机推理集群，或在已有模型间切换（端口 9070 独占）。典型场景：用户刚从网络下载了一家新发布的开源模型（如 Qwen3.8），需要生成部署配置、加载、测试、失败则回滚。也覆盖日常模型切换/停止。Use when deploying a newly downloaded open-source model, or switching/stopping models on this machine.
 ---
 
-# Model Switch Operator
+# Deploy Model Operator
 
-本机 LLM 推理基础设施的模型切换操作手册。**端口 9070 独占**——同一时间只能有一个 ~27B 模型运行。
+本机 LLM 推理基础设施的模型部署与切换操作手册。**端口 9070 独占**——同一时间只能有一个 ~27B 模型运行。
+
+**两种任务**：
+- **部署新模型**（刚下载的新开源模型）→ 先走下面的"加载全新模型"流程，再走四阶段生命周期做切换测试
+- **切换已有模型**（vllm_fp8 ↔ qwen38 等）→ 直接走四阶段生命周期
 
 ## 模型注册表
 
