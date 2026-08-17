@@ -49,3 +49,7 @@ proxy-switch/sse-dedup-proxy.py
 # OMC plugin data
 .omc/
 */.pi/
+
+# LoopX state (private evidence + registry)
+.loopx/
+.codex/

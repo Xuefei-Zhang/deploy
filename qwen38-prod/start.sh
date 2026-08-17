@@ -41,6 +41,7 @@ vllm serve "/home/xuefeiz2/models/Qwen3.8-27B" \
   --gpu-memory-utilization 0.85 \
   --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3 \
   --enable-chunked-prefill \
   --enable-prefix-caching \
   --max-num-seqs 8 \

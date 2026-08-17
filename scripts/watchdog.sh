@@ -27,8 +27,13 @@ CHECK_INTERVAL=30
 MAX_RESTARTS=3
 RESTART_DELAY=30
 DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
+CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
 LOG_FILE="/tmp/deploy-watchdog.log"
+# Known model CLIs the watchdog may restore. The currently-running model is
+# self-learned by the watchdog from the live backend (see detect_current_model)
+# and recorded in CURRENT_MODEL_FILE — no per-model CLI changes needed.
+KNOWN_MODELS=(vllm_fp8 qwen38 qwopus qwen35b)
 
 # Parse arguments
 MODE="run"
@@ -65,6 +70,70 @@ set_desired_state() {
     log "Desired state set to: $1"
 }
 
+get_desired_model() {
+    # Which model CLI to restore. Defaults to vllm_fp8 (production) when the
+    # recorded file is missing or holds an unknown name.
+    if [[ -f "$CURRENT_MODEL_FILE" ]]; then
+        local m
+        m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
+        for k in "${KNOWN_MODELS[@]}"; do
+            if [[ "$m" == "$k" ]]; then
+                echo "$m"
+                return 0
+            fi
+        done
+    fi
+    echo "vllm_fp8"
+}
+
+# ── Current-Model Detection (self-learning) ──
+
+detect_current_model() {
+    # Identify which model CLI owns the live backend on port 9070 by inspecting
+    # the served model root. All vLLM models share the served-name
+    # "Qwen3.6-27B-FP8", so the model PATH is the only reliable discriminator.
+    # Fallback: read the listening process cmdline.
+    local root
+    root=$(curl -s --max-time 5 "http://localhost:${BACKEND_PORT}/v1/models" 2>/dev/null \
+        | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0].get('root',''))" 2>/dev/null || true)
+
+    if [[ -n "$root" ]]; then
+        case "$root" in
+            *Qwen3.8-27B*)       echo "qwen38" ; return 0 ;;
+            *Qwopus3.6-27B-v2-FP8*) echo "qwopus" ; return 0 ;;
+            *Qwen3.6-35B*)       echo "qwen35b" ; return 0 ;;
+            *Qwen3.6-27B-FP8*)   echo "vllm_fp8" ; return 0 ;;
+        esac
+    fi
+
+    # Fallback: inspect the process listening on the backend port
+    local pid cmdline
+    pid=$(ss -tlnp 2>/dev/null | grep ":${BACKEND_PORT} " | grep -oP 'pid=\K[0-9]+' | head -1 || true)
+    if [[ -n "$pid" ]]; then
+        cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+        case "$cmdline" in
+            *Qwen3.8-27B*)       echo "qwen38" ; return 0 ;;
+            *Qwopus3.6-27B-v2-FP8*) echo "qwopus" ; return 0 ;;
+            *Qwen3.6-35B*)       echo "qwen35b" ; return 0 ;;
+            *Qwen3.6-27B-FP8*)   echo "vllm_fp8" ; return 0 ;;
+        esac
+    fi
+
+    return 1
+}
+
+record_current_model() {
+    # Refresh the recorded model while the backend is healthy, so the watchdog
+    # always restores whatever was actually running (last-healthy-wins).
+    local m
+    if m=$(detect_current_model); then
+        if [[ "$(get_desired_model)" != "$m" ]]; then
+            echo "$m" > "$CURRENT_MODEL_FILE"
+            log "Current model recorded: $m"
+        fi
+    fi
+}
+
 # ── Health Checks ──
 
 check_backend() {
@@ -90,11 +159,13 @@ sys.exit(0 if r.get('healthy', False) else 1)
 # ── Recovery Actions ──
 
 restart_vllm() {
-    log "Attempting vLLM restart..."
-    vllm_fp8 stop 2>/dev/null || true
+    local model
+    model=$(get_desired_model)
+    log "Attempting vLLM restart (model=$model)..."
+    "$model" stop 2>/dev/null || true
     sleep 5
-    vllm_fp8 start 2>/dev/null || {
-        log "ERROR: vLLM start failed"
+    "$model" start 2>/dev/null || {
+        log "ERROR: vLLM start failed (model=$model)"
         return 1
     }
 
@@ -163,8 +234,8 @@ offload_model() {
     log "Offloading model..."
     set_desired_state "offloaded"
 
-    # Graceful stop
-    vllm_fp8 stop 2>/dev/null || true
+    # Graceful stop (offload whichever model is currently desired)
+    "$(get_desired_model)" stop 2>/dev/null || true
     sleep 5
 
     # Verify GPU memory released
@@ -203,6 +274,8 @@ run_watchdog() {
 
         if check_backend; then
             backend_ok=true
+            # Learn which model is actually running (updates only on change)
+            record_current_model
         fi
 
         if check_proxy; then
@@ -226,7 +299,7 @@ run_watchdog() {
         fi
 
         # Attempt recovery
-        log "Service degradation detected — backend=$backend_ok, proxy=$proxy_ok"
+        log "Service degradation detected — backend=$backend_ok, proxy=$proxy_ok, model=$(get_desired_model)"
 
         if ! $backend_ok; then
             if [[ $restart_count -ge $MAX_RESTARTS ]]; then

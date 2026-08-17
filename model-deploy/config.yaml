@@ -120,12 +120,13 @@ profiles:
     served_name: Qwen3.6-27B-FP8
     args:
       tensor-parallel-size: 1
-      gpu-memory-utilization: 0.60
+      gpu-memory-utilization: 0.85
       max-model-len: 262144
       max-num-seqs: 8
       max-num-batched-tokens: 16384
       enable-auto-tool-choice: true
       tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
       enable-chunked-prefill: true
       enable-prefix-caching: true
       disable-custom-all-reduce: true

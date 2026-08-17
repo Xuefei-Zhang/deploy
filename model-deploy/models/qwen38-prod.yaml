@@ -54,10 +54,12 @@ vllm:
   tensor_parallel_size: 1
   max_model_len: 262144
   # BF16 model — no quantization, no kv_cache_dtype override
-  gpu_memory_utilization: 0.60
+  # MUST be >= 0.85: at 0.60 the KV cache drops to ~2.4 GiB and the
+  # effective max length collapses to ~34K (boot fails or truncates).
+  gpu_memory_utilization: 0.85
   enable_auto_tool_choice: true
   tool_call_parser: qwen3_coder
-  reasoning_parser:
+  reasoning_parser: qwen3
   enable_chunked_prefill: true
   enable_prefix_caching: true
   max_num_seqs: 8

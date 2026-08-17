@@ -63,3 +63,9 @@ Append-only. One entry per run.
 | Run | 2026-08-08 07:39:03 UTC | 0/0 | 0 | 0 | N/A (local) | skipped-model |
 | Run | 2026-08-11 04:47:27 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-08-11 06:01:38 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-08-12 01:40:38 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-08-12 06:01:33 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-08-12 12:00:29 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-08-13 02:39:08 UTC | 0/0 | 0 | 0 | N/A (local) | skipped-model |
+| Run | 2026-08-15 01:45:26 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+| Run | 2026-08-17 01:48:55 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
