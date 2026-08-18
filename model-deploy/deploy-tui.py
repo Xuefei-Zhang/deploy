@@ -118,7 +118,20 @@ def check_litellm_health():
         # Routing is verified at deploy time by register_litellm / start-litellm.sh.
         # Do NOT send a live inference probe here — it competes with real traffic
         # for vLLM KV cache and causes false "FAIL" in the TUI during busy periods.
-        result["routing_ok"] = True
+        # Check if the proxy's model list matches the backend's model list as a
+        # lightweight routing sanity check (no KV cache pressure).
+        backend_models = check_vllm_health().get("models", [])
+        if backend_models and result["models"]:
+            # Check if any backend model appears in the proxy's model list
+            proxy_model_ids = {m.replace("anthropic/", "").replace("openai/", "")
+                               for m in result["models"]}
+            result["routing_ok"] = any(
+                bm in proxy_model_ids for bm in backend_models
+            )
+        # If proxy models list is empty but backend has models, routing is broken
+        elif backend_models and not result["models"]:
+            result["routing_ok"] = False
+            result["error"] = result.get("error", "") + " proxy has no models registered"
     else:
         result["error"] = err or "Connection failed"
     return result
@@ -181,7 +194,10 @@ def gather_topology():
 
 
 def render_profile_selector(stdscr, profile_names, profiles, defaults, status, selected, stdscr_ref):
-    """Render a profile selection overlay. Returns (chosen_index, action) or None if cancelled."""
+    """Render a profile selection overlay. Returns (chosen_index, action) or None if cancelled.
+
+    action is one of: 'deploy', 'stop', 'offload'
+    """
     h, w = stdscr.getmaxyx()
     overlay_h = min(len(profile_names) + 6, h - 2)
     overlay_w = min(w - 4, 70)
@@ -194,7 +210,7 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
         stdscr.clear()
 
         # Title
-        title = " Select Profile to Deploy ".center(overlay_w - 2)
+        title = " Select Profile ".center(overlay_w - 2)
         try:
             stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
                           curses.color_pair(9) | curses.A_BOLD)
@@ -214,8 +230,12 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
             model_short = Path(cfg.get("model", "")).name
 
             if st.get("running"):
-                marker = " [+]"
-                color = curses.color_pair(1)
+                if st.get("healthy", True):
+                    marker = " [+]"
+                    color = curses.color_pair(1)
+                else:
+                    marker = " [!]"
+                    color = curses.color_pair(5)  # Yellow = degraded
             else:
                 marker = " [-]"
                 color = curses.color_pair(2)
@@ -232,7 +252,7 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
                     pass
 
         # Footer
-        footer = "[↑↓] navigate  [Enter] deploy  [Esc] cancel"
+        footer = "[↑↓] navigate  [Enter] action  [Esc] cancel"
         try:
             stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
                           footer, curses.A_DIM)
@@ -247,9 +267,107 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
         elif key == curses.KEY_DOWN and local_selected < len(profile_names) - 1:
             local_selected += 1
         elif key == ord('\n') or key == ord(' '):
-            return local_selected
+            # Show action submenu
+            action = render_profile_action_menu(stdscr, profile_names[local_selected], status)
+            if action:
+                return local_selected, action
+            # If cancelled, stay in selector
         elif key == 27:
             return None
+
+
+def render_profile_action_menu(stdscr, profile_name, status):
+    """Render action menu for a selected profile. Returns action string or None."""
+    h, w = stdscr.getmaxyx()
+    is_running = status.get(profile_name, {}).get("running", False)
+
+    # Build action list based on running state
+    actions = []
+    if is_running:
+        actions.append(("Deploy", "d", "Switch to this profile (stop current first)"))
+        actions.append(("Stop", "s", "Stop this profile"))
+        actions.append(("Offload", "o", "Offload model from GPU, free VRAM"))
+    else:
+        actions.append(("Deploy", "d", "Start this profile"))
+
+    overlay_h = len(actions) + 6
+    overlay_w = min(w - 4, 60)
+    start_y = max(0, (h - overlay_h) // 2)
+    start_x = max(0, (w - overlay_w) // 2)
+
+    selected = 0
+    while True:
+        stdscr.clear()
+
+        # Title
+        title = f" {profile_name} "
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title_padded = title.center(overlay_w - 2)
+            stdscr.addstr(start_y + 1, start_x, "│" + title_padded + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+        except curses.error:
+            pass
+
+        # Status
+        profile_st = status.get(profile_name, {})
+        is_degraded = is_running and not profile_st.get("healthy", True)
+        if is_degraded:
+            status_sym = f"● degraded — {profile_st.get('error', 'health check failed')}"
+            status_color = curses.color_pair(5) | curses.A_BOLD
+        elif is_running:
+            status_sym = "● running"
+            status_color = curses.color_pair(1)
+        else:
+            status_sym = "○ stopped"
+            status_color = curses.color_pair(2)
+        try:
+            stdscr.addstr(start_y + 3, start_x + 2,
+                          f"Status: {status_sym}", status_color | curses.A_BOLD)
+        except curses.error:
+            pass
+
+        # Action list
+        for i, (label, key_hint, desc) in enumerate(actions):
+            line = f"  [{key_hint}] {label}"
+            if desc:
+                line += f"  — {desc}"
+            if i == selected:
+                attr = curses.A_REVERSE | curses.A_BOLD
+            else:
+                attr = curses.A_NORMAL
+            try:
+                stdscr.addstr(start_y + 5 + i, start_x + 1,
+                              line[:overlay_w - 2], attr)
+            except curses.error:
+                pass
+
+        # Footer
+        footer = " ↑↓ navigate  Enter: execute  Esc: cancel"
+        try:
+            stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
+                          footer, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < len(actions) - 1:
+            selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            return actions[selected][0].lower()
+        elif key == 27:
+            return None
+        # Quick keys
+        elif key in [ord(a[1]) for a in actions]:
+            idx = [a[1] for a in actions].index(chr(key))
+            return actions[idx][0].lower()
 
 
 def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None, gpu_data=None):
@@ -282,9 +400,15 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     # ── Title bar (row 0) ──
     title_text = "  Proxy Chain Topology — Real-time Status"
     if status and profiles:
-        active = [n for n, s in status.items() if s.get("running")]
+        active = [n for n, s in status.items() if s.get("running") and s.get("healthy", True)]
+        degraded = [f"{n}!" for n, s in status.items() if s.get("running") and not s.get("healthy", True)]
+        parts = []
         if active:
-            title_text = f"  Active: {', '.join(active)}  |  Proxy Chain Topology"
+            parts.append(f"Active: {', '.join(active)}")
+        if degraded:
+            parts.append(f"Degraded: {', '.join(degraded)}")
+        if parts:
+            title_text = "  |  ".join(parts) + "  |  Proxy Chain Topology"
     pr(y, title_text, curses.color_pair(6) | curses.A_BOLD)
     y += 1
 
@@ -366,7 +490,13 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     if ll.get("error"):
         pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
         y += 1
-    pr(y, f"           Routing: ✓ (verified at deploy)", curses.color_pair(7))
+    if ll["ok"]:
+        if ll.get("routing_ok"):
+            pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
+        else:
+            pr(y, f"           Routing: ✗ BROKEN — model mismatch", curses.color_pair(8) | curses.A_BOLD)
+    else:
+        pr(y, f"           Routing: ✗ N/A (proxy down)", curses.color_pair(8))
     y += 1
 
     cs = topology["cc_switch"]
@@ -657,6 +787,18 @@ def refresh_status(profiles, defaults):
             st["running"] = True
             st["pid"] = f":{port}"
             ports_claimed.add(port)
+
+    # Phase 3: health check for running profiles — detect failed deployments
+    for name, st in status.items():
+        if not st["running"]:
+            continue
+        port = st["port"]
+        ok, _data, err = check_http_health(f"http://localhost:{port}/v1/models", timeout=2)
+        if not ok:
+            st["healthy"] = False
+            st["error"] = err or "Health check failed"
+        else:
+            st["healthy"] = True
 
     return status
 
@@ -977,13 +1119,22 @@ def main(stdscr):
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
-        elif key == ord('P'):  # Profile list overlay (deploy)
-            chosen = render_profile_selector(stdscr, profile_names, profiles, defaults,
+        elif key == ord('P'):  # Profile list overlay (deploy/stop/offload)
+            result = render_profile_selector(stdscr, profile_names, profiles, defaults,
                                             status, selected, stdscr)
-            if chosen is not None:
+            if result is not None:
+                chosen, action = result
                 selected = chosen
-                deploy_with_progress(profile_names[selected], profiles, defaults, stdscr)
-                # Reload after deploy
+                if action == "deploy":
+                    deploy_with_progress(profile_names[selected], profiles, defaults, stdscr)
+                elif action == "stop":
+                    stop_profile(profile_names[selected], profiles[profile_names[selected]])
+                elif action == "offload":
+                    stop_profile(profile_names[selected], profiles[profile_names[selected]])
+                    # Prevent watchdog from auto-restoring
+                    with open("/tmp/.deploy-desired-state", "w") as f:
+                        f.write("offloaded")
+                # Reload after any action
                 defaults, profiles = load_profiles()
                 profile_names = list(profiles.keys())
                 selected = min(selected, len(profile_names) - 1)
