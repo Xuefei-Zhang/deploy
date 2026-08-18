@@ -43,13 +43,13 @@ rollback() {
     log "ROLLBACK: restoring $ORIG_MODEL ..."
     # Make sure test model is gone
     if [[ -n "$TEST_MODEL" && "$TEST_STARTED" == "true" ]]; then
-        "$HOME/.local/bin/$TEST_MODEL" stop >>"$LOG_FILE" 2>&1 || true
+        "${TEST_CLI_BIN:-$HOME/.local/bin/$TEST_MODEL}" stop >>"$LOG_FILE" 2>&1 || true
         sleep 3
     fi
     fuser -k 9070/tcp >>"$LOG_FILE" 2>&1 || true
     sleep 2
     # Restore original (CLI sets desired-state=running on success)
-    "$HOME/.local/bin/$ORIG_MODEL" start >>"$LOG_FILE" 2>&1 || true
+    "${ORIG_CLI_BIN:-$HOME/.local/bin/$ORIG_MODEL}" start >>"$LOG_FILE" 2>&1 || true
     # Safety net: if CLI failed, force desired-state so watchdog can recover
     if ! curl -sf --max-time 5 "http://localhost:9070/v1/models" >/dev/null 2>&1; then
         echo "running" > "$DESIRED_STATE_FILE"
@@ -61,7 +61,7 @@ trap rollback EXIT
 
 # ── 1. Detect current model ──
 ORIG_MODEL=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
-if [[ -z "$ORIG_MODEL" || ! -x "$HOME/.local/bin/$ORIG_MODEL" ]]; then
+if [[ -z "$ORIG_MODEL" ]] || ! command -v "$ORIG_MODEL" >/dev/null 2>&1; then
     pid=$(ss -tlnp 2>/dev/null | grep ":9070 " | grep -oP 'pid=\K[0-9]+' | head -1 || true)
     if [[ -n "$pid" ]]; then
         cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
@@ -79,12 +79,19 @@ if [[ -z "$ORIG_MODEL" || ! -x "$HOME/.local/bin/$ORIG_MODEL" ]]; then
 fi
 
 TEST_MODEL="$MODEL_CLI"
+# Resolve CLI to a full path (may live in ~/.local/bin or elsewhere in PATH)
+TEST_CLI_BIN=$(command -v "$TEST_MODEL" 2>/dev/null || true)
 if [[ "$TEST_MODEL" == "$ORIG_MODEL" ]]; then
     log "ERROR: test model == current model ($ORIG_MODEL), nothing to do"
     exit 1
 fi
-if [[ ! -x "$HOME/.local/bin/$TEST_MODEL" ]]; then
-    log "ERROR: CLI not found: $HOME/.local/bin/$TEST_MODEL"
+if [[ -z "$TEST_CLI_BIN" ]]; then
+    log "ERROR: CLI not found in PATH: $TEST_MODEL"
+    exit 1
+fi
+ORIG_CLI_BIN=$(command -v "$ORIG_MODEL" 2>/dev/null || true)
+if [[ -z "$ORIG_CLI_BIN" ]]; then
+    log "ERROR: original model CLI not found in PATH: $ORIG_MODEL"
     exit 1
 fi
 
@@ -98,7 +105,7 @@ log "========================================="
 log "Stopping proxy + current model ($ORIG_MODEL)..."
 fuser -k 15721/tcp >>"$LOG_FILE" 2>&1 || true
 sleep 1
-"$HOME/.local/bin/$ORIG_MODEL" stop >>"$LOG_FILE" 2>&1 || true
+"$ORIG_CLI_BIN" stop >>"$LOG_FILE" 2>&1 || true
 sleep 3
 if ss -tlnp 2>/dev/null | grep -q ":9070 "; then
     log "Port 9070 still occupied — force killing"
@@ -110,7 +117,7 @@ log "desired-state: $(cat "$DESIRED_STATE_FILE" 2>/dev/null)"
 # ── 3. Start test model (hard timeout) ──
 log "Starting $TEST_MODEL (timeout ${TIMEOUT}s)..."
 START_TIME=$(date +%s)
-timeout "$TIMEOUT" "$HOME/.local/bin/$TEST_MODEL" start >>"$LOG_FILE" 2>&1
+timeout "$TIMEOUT" "$TEST_CLI_BIN" start >>"$LOG_FILE" 2>&1
 START_EXIT=$?
 TEST_STARTED=true
 ELAPSED=$(( $(date +%s) - START_TIME ))
@@ -153,14 +160,14 @@ print(\"got:\", c[:60].strip())
 
 # ── 5. Stop test model ──
 log "Stopping $TEST_MODEL..."
-"$HOME/.local/bin/$TEST_MODEL" stop >>"$LOG_FILE" 2>&1 || true
+"$TEST_CLI_BIN" stop >>"$LOG_FILE" 2>&1 || true
 sleep 3
 fuser -k 9070/tcp >>"$LOG_FILE" 2>&1 || true
 sleep 2
 
 # ── 6. Restore original model + proxy ──
 log "Restoring $ORIG_MODEL..."
-"$HOME/.local/bin/$ORIG_MODEL" start >>"$LOG_FILE" 2>&1 || true
+"$ORIG_CLI_BIN" start >>"$LOG_FILE" 2>&1 || true
 
 RESTORE_OK=true
 if ! curl -sf --max-time 5 "http://localhost:9070/v1/models" >/dev/null 2>&1; then
