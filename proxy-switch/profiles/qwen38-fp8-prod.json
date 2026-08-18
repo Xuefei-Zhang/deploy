@@ -1,0 +1,13 @@
+{
+  "name": "vLLM + Qwen3.8-27B-FP8",
+  "engine": "vllm",
+  "model": "Qwen3.8-27B-FP8",
+  "model_path": "/home/xuefeiz2/models/Qwen3.8-27B-FP8",
+  "model_type": "directory",
+  "port": 9070,
+  "proxy_port": 15721,
+  "proxy_type": "litellm",
+  "health_endpoint": "/metrics",
+  "metrics_prefix": "vllm:",
+  "description": "vLLM with Qwen3.8-27B-FP8 (FP8 quantized, multimodal), alias Qwen3.6-27B-FP8"
+}

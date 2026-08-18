@@ -1,0 +1,16 @@
+[Unit]
+Description=vLLM Qwen3.8-27B-FP8 (TRITON_ATTN)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VLLM_USE_PRECOMPILED_FUSED_MOE=1
+Environment=VLLM_ALLOW_LONG_MAX_MODEL_LEN=1
+Environment=OTEL_SERVICE_NAME=vllm-qwen38-fp8
+ExecStart=/bin/bash /home/xuefeiz2/deploy/qwen38-fp8-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/qwen38-fp8-prod
+
+[Install]
+WantedBy=default.target

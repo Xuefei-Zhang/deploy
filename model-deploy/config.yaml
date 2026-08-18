@@ -132,3 +132,58 @@ profiles:
       disable-custom-all-reduce: true
       async-scheduling: true
       attention-backend: TRITON_ATTN
+
+  # ── 5. Qwen3.8-27B-FP8 (vLLM, FP8, multimodal) ─────────
+  #    Alias: served_name is Qwen3.6-27B-FP8 (fixed LiteLLM alias)
+  qwen38-fp8-prod:
+    engine: vllm
+    model: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+    port: 9070
+    systemd_service: vllm-qwen38-fp8
+    start_script: ~/deploy/qwen38-fp8-prod/qwen38_fp8
+    pgrep_pattern: "models/Qwen3.8-27B-FP8 --"
+    venv: ~/deploy/vllm-prod/.venv
+    chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tensor-parallel-size: 1
+      gpu-memory-utilization: 0.85
+      max-model-len: 262144
+      kv-cache-dtype: fp8
+      quantization: fp8
+      max-num-seqs: 8
+      max-num-batched-tokens: 16384
+      enable-auto-tool-choice: true
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      enable-chunked-prefill: true
+      enable-prefix-caching: true
+      disable-custom-all-reduce: true
+      async-scheduling: true
+      attention-backend: TRITON_ATTN
+
+  # ── 6. Qwen3.8-27B (SGLang, BF16, hybrid GDN) ──────────
+  #    Alias: served_name is Qwen3.6-27B-FP8 (fixed LiteLLM alias)
+  #    Based on: docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B
+  sglang-qwen38-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B
+    port: 9070
+    systemd_service: sglang-qwen38
+    start_script: ~/deploy/sglang-qwen38-prod/sglang_qwen38
+    pgrep_pattern: "models/Qwen3.8-27B"
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.75
+      context-length: 262144
+      attention-backend: flashinfer
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 2048
+      mamba-full-memory-ratio: 0.8
+      mamba-radix-cache-strategy: extra_buffer_lazy
+      mamba-ssm-dtype: float32
