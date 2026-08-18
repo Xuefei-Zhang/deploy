@@ -138,8 +138,14 @@ def check_litellm_health():
 
 
 def check_vllm_health():
-    """Check vLLM backend health on port 9070."""
-    result = {"ok": False, "detail": "", "models": [], "error": ""}
+    """Check vLLM backend health on port 9070.
+
+    The `id` field is the fixed LiteLLM alias (always Qwen3.6-27B-FP8, so agents
+    never change). The `root` field carries the ACTUAL on-disk model path, so we
+    surface its basename as the real running model. `models` keeps the alias ids
+    (used for the proxy routing sanity check); `real_model` holds the true model.
+    """
+    result = {"ok": False, "detail": "", "models": [], "real_model": "", "error": ""}
     # Check /v1/models
     ok, data, err = check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")
     if ok and data:
@@ -147,7 +153,14 @@ def check_vllm_health():
         models = data.get("data", [])
         result["models"] = [m.get("id", "") for m in models]
         if models:
-            result["detail"] = f"vLLM serving \"{models[0].get('id', 'unknown')}\""
+            alias = models[0].get("id", "unknown")
+            root = models[0].get("root") or ""
+            real = Path(root).name if root else ""
+            result["real_model"] = real
+            if real and real != alias:
+                result["detail"] = f"vLLM serving \"{real}\" (alias {alias})"
+            else:
+                result["detail"] = f"vLLM serving \"{alias}\""
     else:
         result["error"] = err or "Connection failed"
     return result
@@ -574,35 +587,59 @@ def load_profiles():
         cfg = yaml.safe_load(f)
     return cfg.get("defaults", {}), cfg.get("profiles", {})
 
+# Brief cache of the process table so the several process_running() calls in one
+# TUI refresh cycle share a single /proc scan instead of each re-reading ~500
+# /proc/<pid>/cmdline files. The TUI refreshes every 2s; a 1s TTL means all
+# calls within a refresh reuse one snapshot, and the next refresh gets a fresh one.
+_PROC_SNAPSHOT = {"ts": 0.0, "procs": None}
+_PROC_SNAPSHOT_TTL = 1.0  # seconds
+
+
+def _snapshot_procs():
+    """Return [(pid, cmdline)] for all processes, re-scanned at most every TTL."""
+    now = time.time()
+    if _PROC_SNAPSHOT["procs"] is not None and now - _PROC_SNAPSHOT["ts"] < _PROC_SNAPSHOT_TTL:
+        return _PROC_SNAPSHOT["procs"]
+    procs = []
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                raw = f.read()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        if cmdline:
+            procs.append((int(entry), cmdline))
+    _PROC_SNAPSHOT["ts"] = now
+    _PROC_SNAPSHOT["procs"] = procs
+    return procs
+
+
 def process_running(pgrep_pattern):
-    """Check if a process matching pgrep_pattern is running. Returns PID or None."""
+    """Check if a process matching pgrep_pattern is running. Returns PID or None.
+
+    Scans /proc/<pid>/cmdline directly (NUL-separated argv joined with spaces)
+    and matches with re.search. This is self-safe: the pattern lives in Python
+    memory, so it can never appear in a process's command line the way it would
+    when passed to `pgrep -f` (which embeds the pattern in its own cmdline and
+    in the invoking shell's, causing false positives when run from a shell or
+    an agent/tool wrapper).
+    """
+    if not pgrep_pattern:
+        return None
     try:
-        # Use pgrep -f but exclude the pgrep process itself and the current Python process
-        r = subprocess.run(["pgrep", "-f", "-x", pgrep_pattern],
-                           capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            pids = [p.strip() for p in r.stdout.strip().split("\n") if p.strip()]
-            # Filter out our own PID and the pgrep process
-            import os
-            my_pid = str(os.getpid())
-            valid_pids = [p for p in pids if p != my_pid]
-            if valid_pids:
-                return valid_pids[0]
-    except Exception:
-        pass
-    # Fallback: try without -x flag
-    try:
-        r = subprocess.run(["pgrep", "-f", pgrep_pattern],
-                           capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            pids = [p.strip() for p in r.stdout.strip().split("\n") if p.strip()]
-            import os
-            my_pid = str(os.getpid())
-            valid_pids = [p for p in pids if p != my_pid]
-            if valid_pids:
-                return valid_pids[0]
-    except Exception:
-        pass
+        rx = re.compile(pgrep_pattern)
+    except re.error:
+        return None
+    my_pid = os.getpid()
+    for pid, cmdline in _snapshot_procs():
+        if pid == my_pid:
+            continue
+        if rx.search(cmdline):
+            return str(pid)
+    return None
 
 
 def port_in_use(port):

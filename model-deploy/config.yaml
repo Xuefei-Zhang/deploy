@@ -45,7 +45,7 @@ profiles:
     port: 9070
     systemd_service: vllm-fp8
     start_script: ~/deploy/vllm-prod/vllm_fp8
-    pgrep_pattern: "models/Qwen3.6-27B-FP8 --"
+    pgrep_pattern: "vllm serve .*models/Qwen3.6-27B-FP8"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
     served_name: Qwen3.6-27B-FP8
@@ -79,7 +79,7 @@ profiles:
     port: 9070
     systemd_service: qwopus
     start_script: ~/deploy/qwopus-prod/qwopus
-    pgrep_pattern: "models/Qwopus3.6-27B-v2-FP8 --"
+    pgrep_pattern: "vllm serve .*models/Qwopus3.6-27B-v2-FP8"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -114,7 +114,7 @@ profiles:
     port: 9070
     systemd_service: vllm-qwen38
     start_script: ~/deploy/qwen38-prod/qwen38
-    pgrep_pattern: "models/Qwen3.8-27B --"
+    pgrep_pattern: "vllm serve .*models/Qwen3.8-27B --"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwen3.8-27B/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -141,7 +141,7 @@ profiles:
     port: 9070
     systemd_service: vllm-qwen38-fp8
     start_script: ~/deploy/qwen38-fp8-prod/qwen38_fp8
-    pgrep_pattern: "models/Qwen3.8-27B-FP8 --"
+    pgrep_pattern: "vllm serve .*models/Qwen3.8-27B-FP8"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -171,7 +171,7 @@ profiles:
     port: 9070
     systemd_service: sglang-qwen38
     start_script: ~/deploy/sglang-qwen38-prod/sglang_qwen38
-    pgrep_pattern: "models/Qwen3.8-27B"
+    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B --"
     venv: ~/.venv
     served_name: Qwen3.6-27B-FP8
     args:
@@ -196,7 +196,7 @@ profiles:
     port: 9070
     systemd_service: sglang-qwen38-fp8
     start_script: ~/deploy/sglang-qwen38-fp8-prod/sglang_qwen38_fp8
-    pgrep_pattern: "models/Qwen3.8-27B-FP8"
+    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B-FP8"
     venv: ~/.venv
     served_name: Qwen3.6-27B-FP8
     args:

@@ -7,6 +7,7 @@ pgrep patterns so both CLIs stay in sync.
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import time
@@ -29,13 +30,34 @@ def load_config():
     return cfg.get("defaults", {}), cfg.get("profiles", {})
 
 def process_running(pgrep_pattern):
+    """Return PID of a process whose cmdline matches pgrep_pattern, or None.
+
+    Scans /proc/<pid>/cmdline directly instead of `pgrep -f`. The pattern is
+    matched in Python memory, so it can never appear in a process's own command
+    line (the way it does when passed to `pgrep -f`, whose argv — and the
+    invoking shell's — contain the pattern and cause false positives).
+    """
+    if not pgrep_pattern:
+        return None
     try:
-        r = subprocess.run(["pgrep", "-f", pgrep_pattern],
-                           capture_output=True, text=True, timeout=5)
-        if r.returncode == 0:
-            return r.stdout.strip().split("\n")[0]
-    except Exception:
-        pass
+        rx = re.compile(pgrep_pattern)
+    except re.error:
+        return None
+    my_pid = os.getpid()
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == my_pid:
+            continue
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                raw = f.read()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        cmdline = raw.replace(b"\x00", b" ").decode("utf-8", "replace").strip()
+        if cmdline and rx.search(cmdline):
+            return str(pid)
     return None
 
 def port_in_use(port):
