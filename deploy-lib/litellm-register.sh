@@ -51,27 +51,18 @@ kill_proxy_on_port() {
     fi
 }
 start_litellm() {
-    # Set PYTHONPATH so custom hooks (e.g., extract_system) are importable
-    export PYTHONPATH="${PROXY_DIR}:${PYTHONPATH:-}"
-    litellm \
-        --config "$CONFIG" \
-        --port "$LITELLM_PORT" \
-        --host 0.0.0.0 \
-        --drop_params \
-        2>>/tmp/litellm-advanced.log &
-
-    local new_pid=$!
-    echo "$new_pid" > "$LITELLM_PID_FILE"
+    # Use the systemd service as the single process manager. This ensures the
+    # correct venv (~/.venv, which has the 'backoff' dependency) and PYTHONPATH
+    # are used. Spawning a bare `litellm` from PATH resolves to a wrapper in a
+    # different venv that is missing dependencies and exits immediately.
+    systemctl --user restart cc-switch-proxy.service
 
     local wait_count=0
     while ! curl -sf -H "Authorization: Bearer sk-litellm-proxy" \
             "http://localhost:${LITELLM_PORT}/health" >/dev/null 2>&1; do
         if [[ $wait_count -ge 30 ]]; then
-            echo "  ERROR: LiteLLM failed to start within 30s (PID $new_pid)"
-            return 1
-        fi
-        if ! kill -0 "$new_pid" 2>/dev/null; then
-            echo "  ERROR: LiteLLM process exited (PID $new_pid)"
+            echo "  ERROR: LiteLLM failed to start within 30s"
+            echo "  systemctl --user status cc-switch-proxy"
             return 1
         fi
         sleep 1

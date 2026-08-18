@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eu
 source ~/deploy/deploy-lib/litellm-register.sh
+source ~/deploy/common/desired-state.sh
 
 PORT=9070
 MODEL_NAME="Qwen3.6-35B-A3B-GGUF"
@@ -51,6 +52,9 @@ start() {
   local elapsed=$(( $(date +%s) - started ))
   echo "  [3/3] llama-server ready on :${PORT} (${elapsed}s)    ✓"
 
+  # Signal watchdog: model is up, resume auto-recovery
+  set_desired_state "running"
+
 
   # [4] Register with LiteLLM
   if register_litellm "$PORT" true; then
@@ -68,6 +72,9 @@ start() {
 # ─── stop ──────────────────────────────────────────────────────
 
 stop() {
+  # Signal watchdog: intentional stop, do NOT auto-restart
+  set_desired_state "stopped"
+
   if pgrep -f "llama-server.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
     VPID=$(pgrep -f "llama-server.*${MODEL_PATH_PGREP}")
     echo "Stopping ${MODEL_NAME} (PID $VPID) ..."
