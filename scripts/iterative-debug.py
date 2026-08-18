@@ -50,12 +50,19 @@ TARGETS = {
         "start_script": str(DEPLOY_DIR / "qwen38-fp8-prod" / "start.sh"),
         "cli": "qwen38_fp8",
     },
-    "sglang": {
-        "name": "Qwen3.8-27B (SGLang)",
+    "sglang-bf16": {
+        "name": "Qwen3.8-27B (SGLang BF16)",
         "systemd": "sglang-qwen38",
         "pgrep": "models/Qwen3.8-27B",
         "start_script": str(DEPLOY_DIR / "sglang-qwen38-prod" / "start.sh"),
-        "cli": None,
+        "cli": "sglang_qwen38",
+    },
+    "sglang-fp8": {
+        "name": "Qwen3.8-27B-FP8 (SGLang)",
+        "systemd": "sglang-qwen38-fp8",
+        "pgrep": "models/Qwen3.8-27B-FP8",
+        "start_script": str(DEPLOY_DIR / "sglang-qwen38-fp8-prod" / "start.sh"),
+        "cli": "sglang_qwen38_fp8",
     },
 }
 

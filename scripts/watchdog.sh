@@ -33,7 +33,7 @@ LOG_FILE="/tmp/deploy-watchdog.log"
 # Known model CLIs the watchdog may restore. The currently-running model is
 # self-learned by the watchdog from the live backend (see detect_current_model)
 # and recorded in CURRENT_MODEL_FILE — no per-model CLI changes needed.
-KNOWN_MODELS=(vllm_fp8 qwen38 qwopus qwen35b)
+KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b)
 
 # Parse arguments
 MODE="run"
@@ -89,35 +89,39 @@ get_desired_model() {
 # ── Current-Model Detection (self-learning) ──
 
 detect_current_model() {
-    # Identify which model CLI owns the live backend on port 9070 by inspecting
-    # the served model root. All vLLM models share the served-name
-    # "Qwen3.6-27B-FP8", so the model PATH is the only reliable discriminator.
-    # Fallback: read the listening process cmdline.
-    local root
-    root=$(curl -s --max-time 5 "http://localhost:${BACKEND_PORT}/v1/models" 2>/dev/null \
-        | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0].get('root',''))" 2>/dev/null || true)
-
-    if [[ -n "$root" ]]; then
-        case "$root" in
-            *Qwen3.8-27B*)       echo "qwen38" ; return 0 ;;
-            *Qwopus3.6-27B-v2-FP8*) echo "qwopus" ; return 0 ;;
-            *Qwen3.6-35B*)       echo "qwen35b" ; return 0 ;;
-            *Qwen3.6-27B-FP8*)   echo "vllm_fp8" ; return 0 ;;
-        esac
-    fi
-
-    # Fallback: inspect the process listening on the backend port
-    local pid cmdline
+    # Identify which model CLI owns the live backend on port 9070.
+    # Strategy: inspect the process cmdline to get BOTH engine type (vllm/sglang)
+    # and model path, since different engines can serve the same model.
+    local pid cmdline engine model_path
     pid=$(ss -tlnp 2>/dev/null | grep ":${BACKEND_PORT} " | grep -oP 'pid=\K[0-9]+' | head -1 || true)
-    if [[ -n "$pid" ]]; then
-        cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-        case "$cmdline" in
-            *Qwen3.8-27B*)       echo "qwen38" ; return 0 ;;
-            *Qwopus3.6-27B-v2-FP8*) echo "qwopus" ; return 0 ;;
-            *Qwen3.6-35B*)       echo "qwen35b" ; return 0 ;;
-            *Qwen3.6-27B-FP8*)   echo "vllm_fp8" ; return 0 ;;
-        esac
+    if [[ -z "$pid" ]]; then
+        return 1
     fi
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+
+    # Determine engine
+    if echo "$cmdline" | grep -q "sglang serve\|sglang\.entrypoints"; then
+        engine="sglang"
+    elif echo "$cmdline" | grep -q "vllm serve\|vllm\.entrypoints"; then
+        engine="vllm"
+    elif echo "$cmdline" | grep -q "llama-server"; then
+        engine="llama"
+    else
+        return 1
+    fi
+
+    # Match model path (most specific first!)
+    case "$cmdline" in
+        *Qwen3.8-27B-FP8*)
+            if [[ "$engine" == "sglang" ]]; then echo "sglang_qwen38_fp8"
+            else echo "qwen38_fp8"; fi; return 0 ;;
+        *Qwen3.8-27B*)
+            if [[ "$engine" == "sglang" ]]; then echo "sglang_qwen38"
+            else echo "qwen38"; fi; return 0 ;;
+        *Qwopus3.6-27B-v2-FP8*)  echo "qwopus" ; return 0 ;;
+        *Qwen3.6-35B*)           echo "qwen35b" ; return 0 ;;
+        *Qwen3.6-27B-FP8*)       echo "vllm_fp8" ; return 0 ;;
+    esac
 
     return 1
 }

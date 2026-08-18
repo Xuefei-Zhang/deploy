@@ -187,3 +187,28 @@ profiles:
       mamba-full-memory-ratio: 0.8
       mamba-radix-cache-strategy: extra_buffer_lazy
       mamba-ssm-dtype: float32
+
+  # ── 7. Qwen3.8-27B-FP8 (SGLang, FP8, hybrid GDN) ────────
+  #    Alias: served_name is Qwen3.6-27B-FP8 (fixed LiteLLM alias)
+  sglang-qwen38-fp8-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+    port: 9070
+    systemd_service: sglang-qwen38-fp8
+    start_script: ~/deploy/sglang-qwen38-fp8-prod/sglang_qwen38_fp8
+    pgrep_pattern: "models/Qwen3.8-27B-FP8"
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.75
+      context-length: 262144
+      attention-backend: flashinfer
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 2048
+      mamba-full-memory-ratio: 0.8
+      mamba-radix-cache-strategy: extra_buffer_lazy
+      mamba-ssm-dtype: float32
