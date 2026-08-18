@@ -1,0 +1,21 @@
+[Unit]
+Description=Agent E2E Boot Sweep — parallel end-to-end test of all registered Agents
+# Run after the model + proxy have a chance to come up. We do NOT hard-require
+# them: the worker itself waits for readiness and skips cleanly if the stack
+# never comes up. After= only orders startup, it does not block.
+After=network-online.target vllm-fp8.service cc-switch-proxy.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=no
+# The launcher detaches the worker and returns immediately, so this unit
+# finishes fast and never holds up other boot units.
+ExecStart=/bin/bash /home/xuefeiz2/deploy/scripts/agent-e2e-boot.sh
+Environment=HOME=/home/xuefeiz2
+Environment=PATH=/home/xuefeiz2/.venv/bin:/home/xuefeiz2/.local/bin:/home/xuefeiz2/.bun/bin:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=default.target
