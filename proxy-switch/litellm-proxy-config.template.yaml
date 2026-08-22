@@ -49,6 +49,9 @@ litellm_settings:
   callbacks: ["prometheus", "core.extract_system.proxy_handler_instance"]
   store_api_calls: false
   request_timeout: 600
+  # Codex >=0.149 sends reasoning_effort on the Responses API; the anthropic
+  # handler rejects unknown params with 400. Drop unsupported params instead.
+  drop_params: true
   retry:
     max_retries: 2
     retry_delay: 1.0

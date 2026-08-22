@@ -54,6 +54,8 @@ def _agent_env(base_url: str, api_key: str) -> dict[str, str]:
     env = os.environ.copy()
     env["ANTHROPIC_BASE_URL"] = base_url
     env["ANTHROPIC_API_KEY"] = api_key
+    # Codex (OpenAI-wire agent) authenticates via OPENAI_API_KEY
+    env["OPENAI_API_KEY"] = api_key
     env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     return env
 
@@ -347,6 +349,48 @@ def test_grok_long_task(
 
 # ── Codex ──────────────────────────────────────────────────────
 
+def _codex_cmd(prompt: str) -> list[str]:
+    """Build codex exec command.
+
+    Uses --json (JSONL events on stdout): codex's default mode streams the
+    final message to stderr for long answers, which breaks stdout-based
+    assertions. With --json, agent_message and exec output all land on stdout.
+    """
+    return [config.AGENT_CODEX_CMD, "exec", "--json", prompt]
+
+
+def _codex_response(stdout: str) -> str:
+    """Extract the model's actual output from codex --json JSONL.
+
+    Concatenates agent_message text and exec command output so assertions
+    test the model's response, not the echoed prompt in the event stream.
+    """
+    import json
+
+    parts: list[str] = []
+    for line in stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        item = event.get("item", {})
+        if not isinstance(item, dict):
+            continue
+        item_type = item.get("type")
+        if item_type == "agent_message":
+            parts.append(item.get("text", ""))
+        elif item_type in ("command_execution", "exec"):
+            # exec output may be nested under output / stdout fields
+            for key in ("output", "stdout", "aggregated_output"):
+                val = item.get(key)
+                if isinstance(val, str):
+                    parts.append(val)
+    return "\n".join(parts)
+
+
 def test_codex_standard(
     proxy: str = config.PROXY_URL,
     api_key: str = config.PROXY_API_KEY,
@@ -354,11 +398,12 @@ def test_codex_standard(
 ) -> TestResult:
     """Codex: standard prompt verification."""
     start = time.time()
-    cmd = [config.AGENT_CODEX_CMD, "exec", STANDARD_PROMPT]
+    cmd = _codex_cmd(STANDARD_PROMPT)
     exit_code, stdout, stderr = _run_agent(cmd, STANDARD_PROMPT, proxy, api_key, timeout)
     duration = time.time() - start
+    response = _codex_response(stdout)
 
-    passed = exit_code != 124 and "Chain link test passed" in stdout
+    passed = exit_code != 124 and "Chain link test passed" in response
     error = None
     if exit_code == 127:
         error = "codex CLI not found"
@@ -383,11 +428,12 @@ def test_codex_tool_use(
 ) -> TestResult:
     """Codex: tool_use prompt verification."""
     start = time.time()
-    cmd = [config.AGENT_CODEX_CMD, "exec", TOOL_USE_PROMPT]
+    cmd = _codex_cmd(TOOL_USE_PROMPT)
     exit_code, stdout, stderr = _run_agent(cmd, TOOL_USE_PROMPT, proxy, api_key, timeout)
     duration = time.time() - start
+    response = _codex_response(stdout)
 
-    passed = exit_code != 124 and ("tool_use chain test passed" in stdout or "bash" in stdout.lower())
+    passed = exit_code != 124 and ("tool_use chain test passed" in response or "bash" in response.lower())
     error = None
     if exit_code == 127:
         error = "codex CLI not found"
@@ -410,25 +456,26 @@ def test_codex_long_task(
 ) -> TestResult:
     """Codex: long task prompt verification."""
     start = time.time()
-    cmd = [config.AGENT_CODEX_CMD, "exec", LONG_TASK_PROMPT]
+    cmd = _codex_cmd(LONG_TASK_PROMPT)
     exit_code, stdout, stderr = _run_agent(cmd, LONG_TASK_PROMPT, proxy, api_key, timeout)
     duration = time.time() - start
+    response = _codex_response(stdout)
 
-    passed = exit_code != 124 and len(stdout) > 100
+    passed = exit_code != 124 and len(response) > 100
     error = None
     if exit_code == 127:
         error = "codex CLI not found"
     elif exit_code == 124:
         error = f"Timeout after {timeout}s"
     elif not passed:
-        error = f"Response too short ({len(stdout)} chars)"
+        error = f"Response too short ({len(response)} chars)"
 
     return TestResult(
         name="agent/codex/long_task",
         passed=passed,
         duration=duration,
         error=error,
-        details={"exit_code": exit_code, "stdout_length": len(stdout)},
+        details={"exit_code": exit_code, "response_length": len(response)},
     )
 
 
