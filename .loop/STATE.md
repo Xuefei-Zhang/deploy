@@ -36,6 +36,7 @@ Last run: 2026-08-22T08:00:00Z (daily triage)
 - Proxy config stability: `anthropic/` prefix deployed, monitoring for regressions
 - systemd services: vllm-fp8 enabled as boot default
 - CI/CD infrastructure: Runner connected with correct labels, gh auth using Fine-grained PAT
+- **socks5-http-proxy.service crash-looping** (2026-08-22): user service fails with "Address already in use" — a root-owned instance (PID 3617, started 13:27) holds port 10801 and works. Also: git push fails when HTTPS_PROXY/HTTP_PROXY env vars are set (they bypass the proxychains3 wrapper); push works with them unset
 - CI notify spam: proxy-ci.yml creates an issue per failure — needs dedup guard
 - Workflow schedule: proxy-ci.yml scheduled Friday 04:00 UTC
 - Deployment: Both services running and healthy (vLLM on 9070, LiteLLM on 15721)
