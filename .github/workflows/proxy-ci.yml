@@ -18,6 +18,7 @@ on:
       - 'proxy-switch/**'
       - 'model-deploy/models/**'
       - 'model-deploy/templates/**'
+      - 'deploy-lib/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
   pull_request:
@@ -26,6 +27,7 @@ on:
       - 'proxy-switch/**'
       - 'model-deploy/models/**'
       - 'model-deploy/templates/**'
+      - 'deploy-lib/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
   schedule:
@@ -107,6 +109,10 @@ jobs:
             tests/test_load_profile.py \
             tests/test_model_mapping.py \
             -v --tb=short
+
+      - name: Run deploylib shared-lib tests
+        run: |
+          python3 -m pytest deploy-lib/tests -v --tb=short
 
       - name: Upload test results
         if: always()

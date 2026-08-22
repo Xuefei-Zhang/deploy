@@ -18,6 +18,16 @@ from pathlib import Path
 
 CONFIG_PATH = Path.home() / "deploy" / "model-deploy" / "config.yaml"
 
+# Shared runtime helpers (deploy-lib/deploylib). Reuse the shared /proc
+# matching (find_pid) against the TUI's own TTL-cached snapshot; fall back to
+# the inline scan if the lib is absent (e.g. pre-merge checkout).
+try:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy-lib"))
+    from deploylib.process import find_pid as _shared_find_pid
+except Exception:
+    _shared_find_pid = None
+
 # Topology chain components
 LITELLM_PORT = 15721
 VLLM_PORT = 9070
@@ -627,6 +637,11 @@ def process_running(pgrep_pattern):
     in the invoking shell's, causing false positives when run from a shell or
     an agent/tool wrapper).
     """
+    if _shared_find_pid is not None:
+        # Shared matcher against the TUI's TTL-cached snapshot (one /proc scan
+        # per refresh cycle, not one per pattern).
+        return _shared_find_pid(pgrep_pattern, _snapshot_procs(), exclude_pid=os.getpid())
+    # ── fallback: identical to the previous inline implementation ──
     if not pgrep_pattern:
         return None
     try:

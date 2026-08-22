@@ -16,6 +16,16 @@ from pathlib import Path
 CONFIG_DIR = Path.home() / "deploy" / "model-deploy"
 CONFIG_PATH = CONFIG_DIR / "config.yaml"
 
+# Shared runtime helpers (deploy-lib/deploylib). Prefer the shared /proc scan
+# so detection logic lives in exactly one place; fall back to the local
+# implementation if the lib is absent (e.g. pre-merge checkout).
+try:
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy-lib"))
+    from deploylib import process_running as _shared_process_running
+except Exception:
+    _shared_process_running = None
+
 def load_config():
     try:
         import yaml
@@ -32,11 +42,14 @@ def load_config():
 def process_running(pgrep_pattern):
     """Return PID of a process whose cmdline matches pgrep_pattern, or None.
 
-    Scans /proc/<pid>/cmdline directly instead of `pgrep -f`. The pattern is
-    matched in Python memory, so it can never appear in a process's own command
-    line (the way it does when passed to `pgrep -f`, whose argv — and the
-    invoking shell's — contain the pattern and cause false positives).
+    Delegates to deploylib.process (the shared /proc scan) so detection logic
+    lives in one place; falls back to the inline scan if the lib is unavailable.
+    Scanning /proc directly (instead of `pgrep -f`) means the pattern is never
+    in any process's own argv, so it can't self-match.
     """
+    if _shared_process_running is not None:
+        return _shared_process_running(pgrep_pattern)
+    # ── fallback: identical to the previous inline implementation ──
     if not pgrep_pattern:
         return None
     try:
