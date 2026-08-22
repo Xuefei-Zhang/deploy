@@ -1,0 +1,113 @@
+# ──────────────────────────────────────────────────────────────
+# qwen35-9b-prod: vLLM + Qwen3.5-9B (BF16, multimodal)
+#
+# 9B multimodal (text + vision), hybrid linear/full attention,
+# native 262K context. Small model — low gpu_memory_utilization.
+# NOT aliased: served_name is its own name (Qwen3.5-9B).
+# ──────────────────────────────────────────────────────────────
+
+id: qwen35-9b-prod
+folder: qwen35-9b-prod
+description: vLLM with Qwen3.5-9B (BF16, multimodal), own served name
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.5-9B
+  path: /home/xuefeiz2/models/Qwen3.5-9B
+  # Own name — this model is NOT behind the Qwen3.6-27B-FP8 alias
+  served_name: Qwen3.5-9B
+  pgrep_pattern: "models/Qwen3.5-9B"
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: qwen35-9b
+  cli_name: qwen35-9b
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: vllm
+  venv: ~/deploy/vllm-prod/.venv
+  env:
+    VLLM_USE_PRECOMPILED_FUSED_MOE: "1"
+    OTEL_SERVICE_NAME: qwen35-9b-server
+  systemd_extra: {}
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── vLLM-specific options ──────────────────────────────────
+
+vllm:
+  attention_backend: TRITON_ATTN
+  dtype: bfloat16
+  chat_template: /home/xuefeiz2/models/Qwen3.5-9B/chat_template.jinja
+  tokenizer_mode: auto
+  tensor_parallel_size: 1
+  max_model_len: 131072
+  # 9B BF16 weights ~18 GB; 0.45 leaves ~23 GB KV cache (~360K tokens)
+  gpu_memory_utilization: 0.45
+  enable_auto_tool_choice: true
+  tool_call_parser: qwen3_coder
+  reasoning_parser: qwen3
+  enable_chunked_prefill: true
+  enable_prefix_caching: true
+  max_num_seqs: 8
+  max_num_batched_tokens: 8192
+  disable_custom_all_reduce: true
+  async_scheduling: true
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "vllm:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 300
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true

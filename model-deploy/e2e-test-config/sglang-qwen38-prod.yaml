@@ -116,11 +116,11 @@ offload:
   stop_systemd_service: sglang-qwen38
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "sglang.*models/Qwen3.8-27B"
+  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B "
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "sglang.*models/Qwen3.8-27B"
+  stop_force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B "
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180

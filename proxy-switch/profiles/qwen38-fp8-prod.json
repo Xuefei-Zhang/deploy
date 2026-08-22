@@ -9,5 +9,5 @@
   "proxy_type": "litellm",
   "health_endpoint": "/metrics",
   "metrics_prefix": "vllm:",
-  "description": "vLLM with Qwen3.8-27B-FP8 (FP8 quantized, multimodal), alias Qwen3.6-27B-FP8"
+  "description": "vLLM with Qwen3.8-27B-FP8 (multimodal), alias Qwen3.6-27B-FP8"
 }

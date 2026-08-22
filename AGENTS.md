@@ -11,7 +11,7 @@
 This is a **local LLM inference infrastructure** project on a single machine:
 
 - **Machine**: Ubuntu 24.04 | Arrow Lake Ultra 9 285K | NVIDIA Blackwell RTX PRO 6000 (sm_120, CUDA 13.2)
-- **Models**: Qwen3.6-27B-FP8 (vLLM), Qwopus3.6-27B-v2-FP8 (vLLM), Qwen3.6-35B-A3B-GGUF (llama.cpp), Qwen3.6-27B-NVFP4 (vLLM)
+- **Models**: Qwen3.6-27B-FP8 (vLLM), Qwopus3.6-27B-v2-FP8 (vLLM), Qwen3.8-27B / -FP8 (vLLM + SGLang), Qwen3.6-35B-A3B-GGUF (llama.cpp), Qwen3.6-27B-NVFP4 (vLLM)
 - **All traffic on 127.0.0.1** — zero external network
 
 ### Claude Code → Model Path
@@ -26,22 +26,35 @@ Claude Code → cc-switch-proxy (15721) → vLLM (9070) → GPU
 
 ```
 deploy/
-├── model-deploy/            # Unified deployment CLI (start/stop/status/switch)
-├── proxy-switch/            # Health check framework + cc-switch proxy
-├── nvfp4-prod/              # vLLM + Qwen3.6-27B-NVFP4 (W4A16 + FP8 KV)
+├── model-deploy/            # Unified deployment CLI (start/stop/status/list) + TUI
+│   ├── models/*.yaml       #   ← single source of truth for all deployment artifacts
+│   ├── config.yaml          #   (generated view — do not edit by hand)
+│   └── generate-artifacts.py  # YAML → start.sh/service/e2e/proxy profile
+├── proxy-switch/            # Health check framework + LiteLLM proxy
 ├── vllm-prod/               # vLLM + Qwen3.6-27B-FP8 (primary Claude Code model)
 ├── qwopus-prod/             # vLLM + Qwopus3.6-27B-v2-FP8 (Opus-clone variant)
+├── qwen38-prod/             # vLLM + Qwen3.8-27B (BF16, multimodal)
+├── qwen38-fp8-prod/         # vLLM + Qwen3.8-27B-FP8 (multimodal)
+├── sglang-qwen38-prod/      # SGLang + Qwen3.8-27B (hybrid GDN)
+├── sglang-qwen38-fp8-prod/  # SGLang + Qwen3.8-27B-FP8 (hybrid GDN)
 ├── qwen35b-prod/            # llama.cpp + Qwen3.6-35B-A3B-GGUF
-├── vllm-next/               # Next-gen vLLM experiment
-├── vllm-nightly/            # vLLM nightly build testing
+├── qwen35-9b-prod/          # llama.cpp + Qwen3.5-9B-GGUF
+├── qwen25-14b-1m-prod/      # llama.cpp + Qwen2.5-14B-1M
+├── nvfp4-prod/              # vLLM + Qwen3.6-27B-NVFP4 (FROZEN — see below)
+├── vllm-next/               # Next-gen vLLM experiment (FROZEN)
+├── vllm-nightly/            # VLLM nightly build testing (FROZEN)
 ├── vllm-grafana/            # Prometheus + Grafana monitoring
-├── e2e-streaming/           # E2E streaming tests
-├── qwen25-14b-1m-prod/      # Model-specific deploy scripts
-├── qwen35-9b-deepseek-prod/ # Model-specific deploy scripts
-├── common/                   # Shared utilities (port9070-guard.sh, etc.)
-├── llmorchestration/         # LLM orchestration tools
-└── docs/                     # Project documentation
+├── e2e_streaming/           # E2E streaming test package (python -m e2e_streaming)
+├── scripts/                 # Loop harness, watchdog, test-model, agent e2e
+├── common/                  # Shared utilities (port9070-guard.sh, desired-state.sh)
+├── deploy-lib/              # litellm-register.sh (shared by all model CLIs)
+├── llmorchestration/        # LLM orchestration tools
+└── docs/                    # Project documentation (+ docs/archive/)
 ```
+
+> 模型参数（vllm/sglang/llama args、端口、systemd 单元名、CLI 名）的单一事实源是
+> `model-deploy/models/*.yaml`。所有生成物（start.sh、service、e2e 配置、proxy profile、
+> config.yaml）由 `generate-artifacts.py` 产出；`generate-artifacts.py --check` 是 CI 漂移门禁。
 
 ---
 
@@ -51,7 +64,18 @@ deploy/
 |---------|-------|--------|------|
 | `vllm_fp8` | Qwen3.6-27B-FP8 | vLLM 0.21.0 | 9070 |
 | `qwopus` | Qwopus3.6-27B-v2-FP8 | vLLM 0.21.0 | 9070 |
+| `qwen38` | Qwen3.8-27B (BF16) | vLLM 0.21.0 | 9070 |
+| `qwen38_fp8` | Qwen3.8-27B-FP8 | vLLM 0.21.0 | 9070 |
+| `sglang_qwen38` | Qwen3.8-27B | SGLang | 9070 |
+| `sglang_qwen38_fp8` | Qwen3.8-27B-FP8 | SGLang | 9070 |
 | `qwen35b` | Qwen3.6-35B-A3B-GGUF | llama.cpp | 9070 |
+| `qwen35-9b` | Qwen3.5-9B-GGUF | llama.cpp | 9070 |
+| `qwen25-14b-1m` | Qwen2.5-14B-1M | llama.cpp | 9070 |
+| `nvfp4` | Qwen3.6-27B-NVFP4 | vLLM (frozen) | 9070 |
+| `deploy` | 任意 profile | 统一 CLI (start/stop/status/list) | — |
+| `deploy-tui` | 任意 profile | curses TUI | — |
+
+所有模型 CLI 均支持 `start | stop | status | restart`（`report` / `full-report` / `cleanup` 仅 vllm 系有）。
 
 ### Core Operations
 
@@ -217,7 +241,7 @@ Both Qwen3.6-27B-FP8 and Qwopus3.6-27B-v2-FP8 require `--attention-backend TRITO
 
 vLLM 0.21.0 deprecated `VLLM_ATTENTION_BACKEND` environment variable. Backend is now set via `--attention-backend TRITON_ATTN` on the CLI.
 
-Current models use **FLEX_ATTENTION** (FastFlex). Do not revert to TRITON_ATTN unless specifically instructed — TRITON suffers from KV cache shape mismatches.
+Current vLLM profiles use **TRITON_ATTN** (see `--attention-backend` in each `models/*.yaml` — the single source of truth). SGLang profiles use **flashinfer**. Change backends only via the YAML + `generate-artifacts.py`; never edit a generated `start.sh` by hand.
 
 ### 6. vLLM Version
 

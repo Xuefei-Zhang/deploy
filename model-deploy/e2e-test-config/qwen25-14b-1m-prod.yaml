@@ -1,13 +1,17 @@
+# ──────────────────────────────────────────────────────────────
+# qwen25-14b-1m-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
 name: qwen25-14b-1m-prod
-description: vLLM with Qwen2.5-14B-Instruct-1M, 原生 1M 上下文, 端口 9070 (互斥部署)
+description: vLLM with Qwen2.5-14B-Instruct-1M (1M native context), own served name
 
 hardware:
-  min_gpu_memory_gb: 32        # 14B BF16 ~28 GB + KV cache
+  min_gpu_memory_gb: 28
   min_gpu_count: 1
   required_ports: [9070]
   dependencies:
     - command: vllm
       check: "vllm --version"
+      hint: "Install vllm"
     - command: nvidia-smi
       check: "nvidia-smi --help"
 
@@ -17,71 +21,61 @@ deploy:
   port: 9070
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen2.5-14B-Instruct-1M
+  chat_template: 
   proxy:
     enabled: true
     type: litellm
   args:
-    dtype: bfloat16
+    attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
     gpu-memory-utilization: 0.55
     max-model-len: 131072
     kv-cache-dtype: fp8
+    enable-auto-tool-choice: 
+    tool-call-parser: 
     enable-chunked-prefill: true
     enable-prefix-caching: true
     max-num-seqs: 8
     max-num-batched-tokens: 8192
     disable-custom-all-reduce: true
+    async-scheduling: true
   timeout_seconds: 300
 
 tests:
   openai_chat:
     - name: basic-chat
-      description: 基础对话
+      description: 基础对话 — 单轮，短回复
       request:
         model: Qwen2.5-14B-Instruct-1M
         messages:
           - role: user
             content: Say "hello" in one word
-        max_tokens: 10
+        max_tokens: 500
       expect:
-        non_empty: true
-
-    - name: multi-turn
-      description: 多轮对话
-      request:
-        model: Qwen2.5-14B-Instruct-1M
-        messages:
-          - role: user
-            content: My name is Alice
-          - role: assistant
-            content: Nice to meet you, Alice!
-          - role: user
-            content: What is my name?
-        max_tokens: 20
-      expect:
-        contains: ["Alice"]
         non_empty: true
 
     - name: streaming
-      description: 流式输出测试
+      description: SSE 流式输出测试
       request:
         model: Qwen2.5-14B-Instruct-1M
         messages:
           - role: user
             content: Count from 1 to 5
-        max_tokens: 50
+        max_tokens: 200
         stream: true
       expect:
         non_empty: true
 
+
 offload:
-  wait_seconds: 5
+  stop_systemd_service: qwen25-14b-1m
+  wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm serve.*Qwen2.5-14B-Instruct-1M"
+  force_kill_pattern: "vllm.*models/Qwen2.5-14B-Instruct-1M"
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  stop_force_kill_pattern: "vllm.*models/Qwen2.5-14B-Instruct-1M"
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180

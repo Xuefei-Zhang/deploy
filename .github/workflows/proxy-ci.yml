@@ -16,12 +16,16 @@ on:
     branches: [main, master]
     paths:
       - 'proxy-switch/**'
+      - 'model-deploy/models/**'
+      - 'model-deploy/templates/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
   pull_request:
     branches: [main, master]
     paths:
       - 'proxy-switch/**'
+      - 'model-deploy/models/**'
+      - 'model-deploy/templates/**'
       - '.github/workflows/proxy-ci.yml'
       - 'e2e_streaming/**'
   schedule:
@@ -46,7 +50,10 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install pyyaml
+        run: pip install pyyaml jinja2
+
+      - name: Drift gate — generated artifacts must match models/*.yaml
+        run: python3 model-deploy/generate-artifacts.py --check
 
       - name: Validate template YAML syntax
         run: |

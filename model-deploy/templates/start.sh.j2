@@ -64,10 +64,11 @@ echo "Starting {{ model.display_name }}..."
 guard_port9070 "{{ id }}" || exit 1
 vllm serve "{{ model.path }}" \
   --attention-backend {{ vllm.attention_backend }} \
-  --host {{ network.host }} \
+{% if vllm.dtype %}  --dtype {{ vllm.dtype }} \
+{% endif %}  --host {{ network.host }} \
   --port {{ network.port }} \
-  --chat-template "{{ vllm.chat_template }}" \
-  --tokenizer-mode {{ vllm.tokenizer_mode }} \
+{% if vllm.chat_template %}  --chat-template "{{ vllm.chat_template }}" \
+{% endif %}  --tokenizer-mode {{ vllm.tokenizer_mode }} \
   --tensor-parallel-size {{ vllm.tensor_parallel_size }} \
   --served-model-name {{ model.served_name }} \
   --max-model-len {{ vllm.max_model_len }} \

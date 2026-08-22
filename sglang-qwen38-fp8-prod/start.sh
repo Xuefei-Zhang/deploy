@@ -18,7 +18,7 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
 fi
 # ─────────────────────────────────────────────────────────────
 
-echo "Starting Qwen3.8-27B-FP8 (SGLang)..."
+echo "Starting Qwen3.8-27B-FP8..."
 
 guard_port9070 "sglang-qwen38-fp8-prod" || exit 1
 sglang serve \

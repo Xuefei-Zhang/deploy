@@ -1,5 +1,5 @@
 {
-  "name": "SGLang + Qwen3.8-27B-FP8",
+  "name": "SGLANG + Qwen3.8-27B-FP8",
   "engine": "sglang",
   "model": "Qwen3.8-27B-FP8",
   "model_path": "/home/xuefeiz2/models/Qwen3.8-27B-FP8",
@@ -9,5 +9,5 @@
   "proxy_type": "litellm",
   "health_endpoint": "/metrics",
   "metrics_prefix": "sglang:",
-  "description": "SGLang with Qwen3.8-27B-FP8 (FP8 quantized, multimodal), alias Qwen3.6-27B-FP8"
+  "description": "SGLang with Qwen3.8-27B-FP8 (hybrid GDN), alias Qwen3.6-27B-FP8"
 }
