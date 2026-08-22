@@ -1,6 +1,6 @@
 # Loop State — Deploy Project
 
-Last run: 2026-07-31T12:00:00Z (daily triage)
+Last run: 2026-08-22T08:00:00Z (daily triage)
 
 ## Triage Summary
 
@@ -20,16 +20,16 @@ Last run: 2026-07-31T12:00:00Z (daily triage)
 
 - [ ] #18 — Service Watchdog: auto-recovery, TUI topology reset/offload, model offload
   Status: Escalated — major feature, needs architecture decisions
-  Last action: Triage comment posted 2026-07-24
+  Last action: Triage comment posted 2026-08-22 (no change since 2026-07-24)
 
 - [ ] #19 — TUI consolidation: merge topology as default view + deploy progress overlay
   Status: Escalated — significant UI feature, needs design discussion
-  Last action: Triage comment posted 2026-07-24
+  Last action: Triage comment posted 2026-08-22 (no change since 2026-07-24)
 
 ## Quarantine (re-review next run)
 
-- [ ] #13 — Code review e2e-streaming: needs human judgment
-- [ ] #17 — CI integration: needs design decisions, depends on #13
+- [ ] #13 — Code review e2e-streaming: needs human judgment (last re-review 2026-08-22, no change)
+- [ ] #17 — CI integration: needs design decisions, depends on #13 (last re-review 2026-08-22, no change)
 
 ## Watch List
 
