@@ -121,6 +121,43 @@ def write_or_diff(out_path: Path, content: str, dry_run: bool) -> bool:
 
 # ── Main ─────────────────────────────────────────────────────
 
+# ── Gate: pgrep pattern collisions ────────────────────────────
+
+def _approx_cmdline(p: dict) -> str:
+    m = p["model"]["path"]
+    eng = p["engine"]["type"]
+    if eng == "vllm":
+        return f"vllm serve {m}"
+    if eng == "sglang":
+        return f"sglang serve --model-path {m}"
+    if eng == "llama-server":
+        return f"llama-server --model {m}"
+    return m
+
+def check_pgrep_collisions(profiles: dict) -> list[str]:
+    """Detect pgrep patterns that could match a SIBLING profile's cmdline.
+
+    Patterns are used as plain substrings by pgrep -f / /proc scanning, so a
+    pattern is unsafe if it is a substring of another profile's approximate
+    command line. This catches the qwen38 (BF16) vs qwen38-fp8 false-positive
+    class that produces false-green status. Approximation is conservative:
+    it checks the canonical serve invocation; engine+boundary-anchored
+    patterns (e.g. 'vllm serve /path/Model ') are expected to pass.
+    """
+    collisions = []
+    ids = sorted(profiles)
+    for i, a in enumerate(ids):
+        for b in ids[i + 1:]:
+            for pat, other, owner in (
+                (profiles[a]["model"]["pgrep_pattern"], b, a),
+                (profiles[b]["model"]["pgrep_pattern"], a, b),
+            ):
+                if pat and pat in _approx_cmdline(profiles[other]):
+                    collisions.append(
+                        f"{owner} pattern {pat!r} matches {other} cmdline"
+                    )
+    return collisions
+
 def main():
     parser = argparse.ArgumentParser(
         description="Generate deployment artifacts from model.yaml profiles"
@@ -140,6 +177,16 @@ def main():
     for yml in sorted(MODELS_DIR.glob("*.yaml")):
         data = yaml.safe_load(yml.read_text())
         profiles[data["id"]] = data
+
+    # Gate: pgrep collisions (global property — check all profiles always)
+    collisions = check_pgrep_collisions(profiles)
+    if collisions:
+        print("\nPGRP COLLISIONS DETECTED — a pattern must not match a sibling's cmdline:")
+        for c in collisions:
+            print(f"  ✗ {c}")
+        print("  Anchor with engine form + trailing boundary, e.g.:")
+        print('  pgrep_pattern: "vllm serve /path/to/Model "')
+        sys.exit(1)
 
     if args.profile:
         if args.profile not in profiles:

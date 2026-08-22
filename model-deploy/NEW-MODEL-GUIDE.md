@@ -40,7 +40,8 @@ model:
   display_name: My-Model-14B-FP8
   path: /home/xuefeiz2/models/My-Model-14B-FP8
   served_name: My-Model-14B-FP8
-  pgrep_pattern: "models/My-Model-14B-FP8"
+  # ⚠️ 必须引擎锚定 + 尾部边界，避免误匹配同前缀的兄弟模型（见下）
+  pgrep_pattern: "vllm serve /home/xuefeiz2/models/My-Model-14B-FP8 "
 
 service:
   name: my-model
@@ -58,13 +59,21 @@ network:
   host: 0.0.0.0
 
 vllm:
-  served_name: My-Model-14B-FP8
+  attention_backend: TRITON_ATTN   # 见 AGENTS.md — 不要用 FLEX/FLASHINFER
+  tokenizer_mode: auto
+  tensor_parallel_size: 1
   max_model_len: 200000
   gpu_memory_utilization: 0.7
-  attention_backend: FLEX_ATTENTION
-  distributed_backend: nccl
-  enforce_eager: false
   quantization: fp8
+  kv_cache_dtype: fp8
+  enable_auto_tool_choice: true
+  tool_call_parser: qwen3_coder
+  enable_chunked_prefill: true
+  enable_prefix_caching: true
+  max_num_seqs: 8
+  max_num_batched_tokens: 16384
+  disable_custom_all_reduce: true
+  async_scheduling: true
 ```
 
 ### LlamaServer 引擎示例
@@ -103,6 +112,29 @@ llama_server:
   n_ctx: 8192
 ```
 
+### ⚠️ pgrep_pattern 必须引擎锚定（防假绿）
+
+`pgrep -f` / `/proc` 扫描把 `pgrep_pattern` 当作**普通子串**匹配。如果两个模型共用
+模型路径前缀（例如 `Qwen3.8-27B` 与 `Qwen3.8-27B-FP8`，或同目录的 vllm 与 sglang 部署），
+短前缀会**同时匹配两个进程**，导致 `deploy status` / TUI 假双绿（历史 bug，已由
+`generate-artifacts.py` 的 **pgrep 冲突门禁**强制拦截）。
+
+规则：**引擎名 + 完整路径 + 尾部边界**，让模式不可能成为兄弟模型 cmdline 的子串。
+
+```yaml
+# vLLM：模型目录是 `vllm serve` 的第一个参数
+pgrep_pattern: "vllm serve /home/xuefeiz2/models/My-Model "
+
+# SGLang：模型经 `--model-path` 传入
+pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/My-Model "
+
+# llama.cpp：模型经 `--model` 传入（GGUF 文件名唯一时可用短模式）
+pgrep_pattern: "llama-server --model /home/xuefeiz2/models/My-Model.gguf"
+```
+
+尾部空格是关键：`...My-Model ` 不匹配 `...My-Model-FP8`。生成器会在 CI 里跑
+`generate-artifacts.py --check`，任何会误匹配兄弟 cmdline 的模式直接变红。
+
 ### model.yaml 字段说明
 
 | 路径 | 必需 | 说明 |
@@ -112,7 +144,7 @@ llama_server:
 | `model.display_name` | Y | 模型可读名 |
 | `model.path` | Y | 模型本地路径 |
 | `model.served_name` | Y | 对外暴露的模型名（`/v1/models` 里看到的） |
-| `model.pgrep_pattern` | Y | pgrep 匹配字符串，用于检测进程 |
+| `model.pgrep_pattern` | Y | pgrep 匹配字符串（**必须引擎锚定**，见下） |
 | `service.name` | Y | systemd 服务名（不含 .service 后缀） |
 | `service.cli_name` | Y | CLI 脚本名（symlink 到 ~/.local/bin/） |
 | `engine.type` | Y | 引擎类型：`vllm` 或 `llama-server` |
