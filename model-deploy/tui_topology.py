@@ -60,7 +60,10 @@ except Exception:  # pragma: no cover - deploylib should be present
 # Topology chain components
 LITELLM_PORT = 15721
 VLLM_PORT = 9070
-LITELLM_API_KEY = "sk-litellm-proxy"
+# Default is the long-standing shared key (loopback-only proxy). An env override
+# is provided so a rotation never requires editing 30+ files; the default is
+# unchanged so behavior is identical unless DEPLOY_LITELLM_API_KEY is set.
+LITELLM_API_KEY = os.environ.get("DEPLOY_LITELLM_API_KEY", "sk-litellm-proxy")
 LITELLM_HEADERS = {"Authorization": f"Bearer {LITELLM_API_KEY}"}
 
 # Agent definitions: (display_name, pgrep_pattern, binary_path)
