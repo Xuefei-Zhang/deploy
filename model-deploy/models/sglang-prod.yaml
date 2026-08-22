@@ -1,0 +1,163 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-prod: SGLang + Qwen3.6-27B-FP8
+#
+# This is the single declarative source for the sglang-prod deployment.
+# All deployment artifacts (start.sh, systemd unit, e2e config,
+# proxy profile, config.yaml entry) should be generated from this,
+# not maintained manually.
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-prod
+folder: sglang-prod
+description: SGLang with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.6-27B-FP8
+  # The path that SGLang loads — also used for pgrep pattern generation
+  path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+  # Name exposed to the outside world (e.g., in `/v1/models`)
+  # Can differ from display_name if aliasing is needed
+  served_name: Qwen3.6-27B-FP8
+  # PGrep pattern to identify the process (substring of the command line)
+  pgrep_pattern: "models/Qwen3.6-27B-FP8"
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  # systemd user service name (no .service suffix)
+  name: sglang-fp8
+  # CLI script name (symlinked to ~/.local/bin/)
+  cli_name: sglang_fp8
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  # One of: vllm, llama-server, sglang
+  type: sglang
+  # Python virtual environment to source (None for system python)
+  venv: ~/deploy/vllm-prod/.venv
+  # Environment variables for the systemd unit and start.sh
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    OTEL_SERVICE_NAME: sglang-server
+  # Extra systemd unit directives (e.g., Environment=, Restart=)
+  systemd_extra: {}
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+  mem_fraction_static: 0.75
+  context_length: 262144
+  quantization: fp8
+  kv_cache_dtype: fp8
+  attention_backend: flashinfer
+  tool_call_parser: qwen3_coder
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 2048
+  enable_metrics: true
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  # Health check timeout (seconds until startup is declared failed)
+  timeout_seconds: 180
+  # Extra start steps beyond the base [check-not-running, port-free, systemd, wait, register]
+  # Each step is a {label, command} or just a label (uses defaults)
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: sglang-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话 — 上下文保持
+      max_tokens: 200
+      messages:
+        - role: user
+          content: My name is Alice
+        - role: assistant
+          content: Nice to meet you, Alice!
+        - role: user
+          content: What is my name?
+      expect:
+        contains:
+          - Alice
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      max_tokens: 100
+      messages:
+        - role: user
+          content: "What's the weather like in Beijing?"
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get weather for a city
+            parameters:
+              type: object
+              properties:
+                city:
+                  type: string
+                  description: City name
+              required:
+                - city
+      expect:
+        has_tool_calls: true
+
+  anthropic_messages:
+    - name: anthropic-basic
+      description: Anthropic API 格式对话（通过 proxy 层）
+      model: claude-sonnet-4-6
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true

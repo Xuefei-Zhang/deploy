@@ -1,0 +1,116 @@
+{
+  "timestamp": "2026-08-17T17:10:43.966743",
+  "profile": "sglang-qwen38-prod",
+  "model": "Qwen3.8-27B (BF16)",
+  "engine": "sglang",
+  "sglang_version": "0.0.0.dev100+gace731417",
+  "gpu_before": "75972 MiB, 97887 MiB, 100 %",
+  "gpu_after": "75974 MiB, 97887 MiB, 100 %",
+  "vllm_restored": true,
+  "tests": [
+    {
+      "name": "models_list",
+      "desc": "模型列表",
+      "status": "pass",
+      "latency_ms": 11,
+      "detail": {
+        "ok": true,
+        "models": [
+          "Qwen3.6-27B-FP8"
+        ],
+        "owner": "sglang",
+        "message": "owner=sglang, models=['Qwen3.6-27B-FP8']"
+      }
+    },
+    {
+      "name": "basic_chat",
+      "desc": "基础单轮对话",
+      "status": "pass",
+      "latency_ms": 5905,
+      "detail": {
+        "ok": true,
+        "content": "\n\nHello",
+        "usage": {
+          "prompt_tokens": 57,
+          "total_tokens": 97,
+          "completion_tokens": 40,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 37
+        },
+        "message": "7 chars, 40 tokens"
+      }
+    },
+    {
+      "name": "multi_turn",
+      "desc": "多轮上下文",
+      "status": "pass",
+      "latency_ms": 1484,
+      "detail": {
+        "ok": true,
+        "content": "\n\nYour name is Alice.",
+        "message": "contains 'Alice': True"
+      }
+    },
+    {
+      "name": "streaming",
+      "desc": "流式输出",
+      "status": "pass",
+      "latency_ms": 1913,
+      "detail": {
+        "ok": true,
+        "content": "\n\n1, 2, 3",
+        "chunks": 8,
+        "message": "8 chunks, 9 chars"
+      }
+    },
+    {
+      "name": "tool_calling",
+      "desc": "Tool calling",
+      "status": "pass",
+      "latency_ms": 2785,
+      "detail": {
+        "ok": true,
+        "tool_calls": [
+          {
+            "id": "call_0a5e66bbfc0f4b15ad315edb",
+            "index": 0,
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Beijing\"}"
+            }
+          }
+        ],
+        "message": "1 tool call(s)"
+      }
+    },
+    {
+      "name": "reasoning",
+      "desc": "推理能力",
+      "status": "pass",
+      "latency_ms": 7129,
+      "detail": {
+        "ok": true,
+        "content": "\n\nTo calculate \\(23 \\times 47\\), use the distributive property:\n\n\\[\n23 \\times 47 = 23 \\times (50 - 3)\n\\]\n\nFirst multiply by 50:\n\n\\[\n23 \\times 50 = 1150\n\\]\n\nThen multiply by 3:\n\n\\[\n23 \\times 3 = 69\n\\]\n\nSubtract:\n\n\\[\n1150 - 69 = 1081\n\\]\n\nSo,\n\n\\[\n\\boxed{23 \\times 47 = 1081}\n\\]",
+        "message": "answer 1081 present: True"
+      }
+    },
+    {
+      "name": "long_context",
+      "desc": "长上下文 (5K prompt)",
+      "status": "fail",
+      "latency_ms": 49335,
+      "detail": {
+        "ok": false,
+        "content": "",
+        "prompt_tokens": 860,
+        "message": "860 prompt tokens"
+      }
+    }
+  ],
+  "summary": {
+    "passed": 6,
+    "failed": 1,
+    "total": 7
+  }
+}

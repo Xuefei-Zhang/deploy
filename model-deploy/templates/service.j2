@@ -3,6 +3,8 @@
 Description=vLLM {{ model.display_name }} ({{ vllm.attention_backend }})
 {% elif engine.type == 'llama-server' %}
 Description=llama.cpp {{ model.display_name }}
+{% elif engine.type == 'sglang' %}
+Description=SGLang {{ model.display_name }} ({{ sglang.tp_size }}TP)
 {% else %}
 Description={{ engine.type }} {{ model.display_name }}
 {% endif %}

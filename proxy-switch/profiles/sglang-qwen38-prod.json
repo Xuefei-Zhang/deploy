@@ -1,0 +1,13 @@
+{
+  "name": "SGLANG + Qwen3.8-27B",
+  "engine": "sglang",
+  "model": "Qwen3.8-27B",
+  "model_path": "/home/xuefeiz2/models/Qwen3.8-27B",
+  "model_type": "directory",
+  "port": 9070,
+  "proxy_port": 15721,
+  "proxy_type": "litellm",
+  "health_endpoint": "/metrics",
+  "metrics_prefix": "sglang:",
+  "description": "SGLang with Qwen3.8-27B (BF16, hybrid GDN), cc-switch proxy (15721) + LiteLLM mode switch"
+}

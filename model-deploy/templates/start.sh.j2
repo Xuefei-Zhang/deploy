@@ -42,6 +42,20 @@ if [ ! -f "$BUILD_DIR/bin/llama-server" ]; then
     echo "FATAL: llama-server not found"
     exit 1
 fi
+{% elif engine.type == 'sglang' %}
+# ─── 环境自检 ──────────────────────────────────────────────
+SGLANG_VER=$(python -c "import sglang; print(sglang.__version__)" 2>/dev/null || echo "0.0.0")
+TORCH_VER=$(python -c "import torch; print(torch.__version__)" 2>/dev/null || echo "0.0.0")
+
+if [ "$SGLANG_VER" = "0.0.0" ]; then
+  echo "FATAL: sglang is not installed"
+  exit 1
+fi
+
+if ! echo "$TORCH_VER" | grep -q "cu130"; then
+  echo "WARN: torch version $TORCH_VER does not match cu130"
+fi
+# ─────────────────────────────────────────────────────────────
 {% endif %}
 
 echo "Starting {{ model.display_name }}..."
@@ -91,4 +105,28 @@ exec "$BUILD_DIR/bin/llama-server" \
   --ubatch-size {{ llama_server.ubatch_size }} \
   --parallel {{ llama_server.parallel }} \
   --cont-batching
+{% elif engine.type == 'sglang' %}
+guard_port9070 "{{ id }}" || exit 1
+sglang serve \
+  --model-path "{{ model.path }}" \
+  --host {{ network.host }} \
+  --port {{ network.port }} \
+  --tp-size {{ sglang.tp_size }} \
+  --mem-fraction-static {{ sglang.mem_fraction_static }} \
+  --context-length {{ sglang.context_length }} \
+  --trust-remote-code \
+  --served-model-name {{ model.served_name }} \
+{% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
+{% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \
+{% endif %}{% if sglang.attention_backend %}  --attention-backend {{ sglang.attention_backend }} \
+{% endif %}{% if sglang.tool_call_parser %}  --tool-call-parser {{ sglang.tool_call_parser }} \
+{% endif %}{% if sglang.reasoning_parser %}  --reasoning-parser {{ sglang.reasoning_parser }} \
+{% endif %}{% if sglang.schedule_policy %}  --schedule-policy {{ sglang.schedule_policy }} \
+{% endif %}{% if sglang.max_running_requests %}  --max-running-requests {{ sglang.max_running_requests }} \
+{% endif %}{% if sglang.chunked_prefill_size %}  --chunked-prefill-size {{ sglang.chunked_prefill_size }} \
+{% endif %}{% if sglang.mamba_full_memory_ratio %}  --mamba-full-memory-ratio {{ sglang.mamba_full_memory_ratio }} \
+{% endif %}{% if sglang.mamba_radix_cache_strategy %}  --mamba-radix-cache-strategy {{ sglang.mamba_radix_cache_strategy }} \
+{% endif %}{% if sglang.mamba_ssm_dtype %}  --mamba-ssm-dtype {{ sglang.mamba_ssm_dtype }} \
+{% endif %}{% if sglang.enable_metrics %}  --enable-metrics
+{% else %}{% endif %}
 {% endif %}

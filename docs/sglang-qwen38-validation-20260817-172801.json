@@ -1,0 +1,134 @@
+{
+  "timestamp": "2026-08-17T17:18:53.284242",
+  "profile": "sglang-qwen38-prod",
+  "model": "Qwen3.8-27B (BF16)",
+  "engine": "sglang",
+  "sglang_version": "0.0.0.dev100+gace731417",
+  "phases": {
+    "offload": {
+      "status": "done"
+    },
+    "start": {
+      "status": "done",
+      "boot_time": 117.04097843170166,
+      "models": [
+        "Qwen3.6-27B-FP8"
+      ]
+    },
+    "tests": {
+      "status": "done",
+      "passed": 5,
+      "failed": 2
+    },
+    "shutdown": {
+      "status": "done",
+      "returncode": -15
+    },
+    "restore": {
+      "status": "timeout"
+    }
+  },
+  "tests": [
+    {
+      "name": "models_list",
+      "desc": "模型列表",
+      "status": "pass",
+      "latency_ms": 2,
+      "detail": {
+        "ok": true,
+        "models": [
+          "Qwen3.6-27B-FP8"
+        ],
+        "owner": "sglang",
+        "message": "owner=sglang, models=['Qwen3.6-27B-FP8']"
+      }
+    },
+    {
+      "name": "basic_chat",
+      "desc": "基础单轮对话",
+      "status": "pass",
+      "latency_ms": 1157,
+      "detail": {
+        "ok": true,
+        "content": "\n\nHello",
+        "usage": {
+          "prompt_tokens": 57,
+          "total_tokens": 90,
+          "completion_tokens": 33,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 30
+        },
+        "message": "7 chars, 33 tokens"
+      }
+    },
+    {
+      "name": "multi_turn",
+      "desc": "多轮上下文",
+      "status": "pass",
+      "latency_ms": 975,
+      "detail": {
+        "ok": true,
+        "content": "\n\nYour name is Alice.",
+        "message": "contains 'Alice': True"
+      }
+    },
+    {
+      "name": "streaming",
+      "desc": "流式输出",
+      "status": "pass",
+      "latency_ms": 1385,
+      "detail": {
+        "ok": true,
+        "content": "\n\n1 2 3",
+        "chunks": 6,
+        "message": "6 chunks, 7 chars"
+      }
+    },
+    {
+      "name": "tool_calling",
+      "desc": "Tool calling",
+      "status": "pass",
+      "latency_ms": 2527,
+      "detail": {
+        "ok": true,
+        "tool_calls": [
+          {
+            "id": "call_3d6929c9a22c4963ba2320eb",
+            "index": 0,
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Beijing\"}"
+            }
+          }
+        ],
+        "message": "1 tool call(s)"
+      }
+    },
+    {
+      "name": "reasoning",
+      "desc": "推理能力",
+      "status": "fail",
+      "latency_ms": 120071,
+      "detail": {
+        "ok": false,
+        "error": "timed out"
+      }
+    },
+    {
+      "name": "long_context",
+      "desc": "长上下文 (代码分析)",
+      "status": "fail",
+      "latency_ms": 120079,
+      "detail": {
+        "ok": false,
+        "error": "timed out"
+      }
+    }
+  ],
+  "gpu_before": "70696 MiB, 97887 MiB, 0 %",
+  "gpu_after": null,
+  "vllm_restored": false,
+  "gpu_after_start": "75706 MiB, 97887 MiB, 99 %",
+  "total_time_seconds": 548.4
+}

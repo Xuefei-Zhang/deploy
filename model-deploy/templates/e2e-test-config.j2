@@ -26,6 +26,17 @@ hardware:
       hint: "Build from https://github.com/ggerganov/llama.cpp"
     - command: nvidia-smi
       check: "nvidia-smi --help"
+{% elif engine.type == 'sglang' %}
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: sglang
+      check: "sglang version"
+      hint: "Install sglang: pip install sglang"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
 {% endif %}
 
 deploy:
@@ -40,6 +51,8 @@ deploy:
   chat_template: {{ vllm.chat_template }}
 {% elif engine.type == 'llama-server' %}
   llama_build_dir: {{ engine.llama_build_dir }}
+{% elif engine.type == 'sglang' %}
+  served_model_name: {{ model.served_name }}
 {% endif %}
   proxy:
     enabled: {{ proxy.enabled | default(false) | lower }}
@@ -83,6 +96,28 @@ deploy:
     yarn-attn-factor: {{ llama_server.yarn_attn_factor }}
     yarn-beta-fast: {{ llama_server.yarn_beta_fast }}
     yarn-beta-slow: {{ llama_server.yarn_beta_slow }}
+{% elif engine.type == 'sglang' %}
+    tp-size: {{ sglang.tp_size }}
+    mem-fraction-static: {{ sglang.mem_fraction_static }}
+    context-length: {{ sglang.context_length }}
+{% if sglang.quantization %}
+    quantization: {{ sglang.quantization }}
+{% endif %}
+{% if sglang.kv_cache_dtype %}
+    kv-cache-dtype: {{ sglang.kv_cache_dtype }}
+{% endif %}
+{% if sglang.attention_backend %}
+    attention-backend: {{ sglang.attention_backend }}
+{% endif %}
+{% if sglang.tool_call_parser %}
+    tool-call-parser: {{ sglang.tool_call_parser }}
+{% endif %}
+{% if sglang.schedule_policy %}
+    schedule-policy: {{ sglang.schedule_policy }}
+{% endif %}
+{% if sglang.max_running_requests %}
+    max-running-requests: {{ sglang.max_running_requests }}
+{% endif %}
 {% endif %}
   timeout_seconds: {{ startup.timeout_seconds }}
 

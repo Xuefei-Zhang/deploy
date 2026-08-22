@@ -1,0 +1,145 @@
+{
+  "timestamp": "2026-08-17T18:50:29.015108",
+  "profile": "sglang-qwen38-prod",
+  "model": "Qwen3.8-27B (BF16, hybrid GDN)",
+  "engine": "sglang",
+  "sglang_version": "0.0.0.dev100+gace731417",
+  "test_script": "v2 (pipe-deadlock fix, process-group kill, thinking-model max_tokens)",
+  "phases": {
+    "offload": {
+      "status": "done"
+    },
+    "start": {
+      "status": "done",
+      "boot_time": 157.02327466011047,
+      "models": [
+        "Qwen3.6-27B-FP8"
+      ]
+    },
+    "tests": {
+      "status": "done",
+      "passed": 6,
+      "failed": 1
+    },
+    "shutdown": {
+      "status": "done",
+      "killed": true,
+      "port_free": true
+    },
+    "restore": {
+      "status": "done",
+      "models": [
+        "Qwen3.6-27B-FP8"
+      ]
+    }
+  },
+  "tests": [
+    {
+      "name": "models_list",
+      "desc": "模型列表",
+      "status": "pass",
+      "latency_ms": 2,
+      "detail": {
+        "ok": true,
+        "models": [
+          "Qwen3.6-27B-FP8"
+        ],
+        "owner": "sglang",
+        "message": "owner=sglang, models=['Qwen3.6-27B-FP8']"
+      }
+    },
+    {
+      "name": "basic_chat",
+      "desc": "基础单轮对话",
+      "status": "pass",
+      "latency_ms": 24174,
+      "detail": {
+        "ok": true,
+        "content": "\n\nHello",
+        "usage": {
+          "prompt_tokens": 57,
+          "total_tokens": 118,
+          "completion_tokens": 61,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 58
+        },
+        "message": "7 chars, 61 tokens"
+      }
+    },
+    {
+      "name": "multi_turn",
+      "desc": "多轮上下文",
+      "status": "pass",
+      "latency_ms": 2218,
+      "detail": {
+        "ok": true,
+        "content": "\n\nYour name is Alice.",
+        "message": "contains 'Alice': True"
+      }
+    },
+    {
+      "name": "streaming",
+      "desc": "流式输出",
+      "status": "pass",
+      "latency_ms": 1646,
+      "detail": {
+        "ok": true,
+        "content": "\n\n1 2 3",
+        "chunks": 6,
+        "message": "6 chunks, 7 chars"
+      }
+    },
+    {
+      "name": "tool_calling",
+      "desc": "Tool calling",
+      "status": "pass",
+      "latency_ms": 2225,
+      "detail": {
+        "ok": true,
+        "tool_calls": [
+          {
+            "id": "call_43bca3749db54ca9a55f9531",
+            "index": 0,
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Beijing\"}"
+            }
+          }
+        ],
+        "message": "1 tool call(s)"
+      }
+    },
+    {
+      "name": "reasoning",
+      "desc": "推理能力",
+      "status": "pass",
+      "latency_ms": 7527,
+      "detail": {
+        "ok": true,
+        "content": "\n\nTo multiply \\(23 \\times 47\\), use the distributive property:\n\n\\[\n23 \\times 47 = 23 \\times (50 - 3)\n\\]\n\nFirst multiply:\n\n\\[\n23 \\times 50 = 1150\n\\]\n\nThen multiply:\n\n\\[\n23 \\times 3 = 69\n\\]\n\nSubtract:\n\n\\[\n1150 - 69 = 1081\n\\]\n\nSo,\n\n\\[\n\\boxed{23 \\times 47 = 1081}\n\\]",
+        "reasoning_tokens": 54,
+        "message": "answer 1081: True, 193 tokens"
+      }
+    },
+    {
+      "name": "long_context",
+      "desc": "长上下文 (代码+配置+changelog)",
+      "status": "fail",
+      "latency_ms": 56619,
+      "detail": {
+        "ok": false,
+        "content": "",
+        "prompt_tokens": 1655,
+        "completion_tokens": 1500,
+        "keyword_hits": 0,
+        "message": "1655 prompt tokens, 0 chars, doc-keywords: 0"
+      }
+    }
+  ],
+  "gpu_before": "75974 MiB, 97887 MiB, 100 %",
+  "gpu_after": "66188 MiB, 97887 MiB, 0 %",
+  "vllm_restored": true,
+  "gpu_after_start": "75111 MiB, 97887 MiB, 51 %",
+  "total_time_seconds": 437.3
+}

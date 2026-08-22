@@ -1,0 +1,126 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-qwen38-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: sglang-qwen38-prod
+description: SGLang with Qwen3.8-27B (BF16, hybrid GDN), cc-switch proxy (15721) + LiteLLM mode switch
+
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: sglang
+      check: "sglang version"
+      hint: "Install sglang: pip install sglang"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: sglang
+  model_path: /home/xuefeiz2/models/Qwen3.8-27B
+  port: 9070
+  venv: ~/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  proxy:
+    enabled: true
+    type: litellm
+  args:
+    tp-size: 1
+    mem-fraction-static: 0.75
+    context-length: 262144
+    attention-backend: flashinfer
+    tool-call-parser: qwen3_coder
+    schedule-policy: fcfs
+    max-running-requests: 8
+  timeout_seconds: 300
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 500
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话 — 上下文保持
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: My name is Alice
+          - role: assistant
+            content: Nice to meet you, Alice!
+          - role: user
+            content: What is my name?
+        max_tokens: 200
+      expect:
+        contains: [Alice]
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: What's the weather like in Beijing?
+        max_tokens: 100
+        tools:
+          - type: function
+            function:
+              name: get_weather
+              description: Get weather for a city
+              parameters:
+                type: object
+                properties:
+                  city:
+                    type: string
+                    description: City name
+                required: [city]
+      expect:
+        non_empty: true
+        has_tool_calls: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 200
+        stream: true
+      expect:
+        non_empty: true
+
+  anthropic_messages:
+    - name: anthropic-basic
+      description: Anthropic API 格式对话（通过 proxy 层）
+      request:
+        model: claude-sonnet-4-6
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 200
+      expect:
+        non_empty: true
+
+
+offload:
+  stop_systemd_service: sglang-qwen38
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "sglang.*models/Qwen3.8-27B"
+
+fail_safe:
+  enabled: true
+  stop_systemd_service: vllm-fp8
+  stop_force_kill_pattern: "sglang.*models/Qwen3.8-27B"
+  restore_systemd_service: vllm-fp8
+  restore_wait_seconds: 180
