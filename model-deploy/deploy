@@ -77,7 +77,11 @@ def port_in_use(port):
     try:
         r = subprocess.run(["ss", "-tlnp", f"sport = :{port}"],
                            capture_output=True, text=True, timeout=5)
-        return port in r.stdout
+        # str(port): `port` is an int (from config.yaml); `int in str` raises
+        # TypeError which the except would swallow -> ALWAYS False, silently
+        # disabling the port guard. (Latent bug: the guard only ever fired via
+        # the wrapper's own port9070-guard.sh.)
+        return str(port) in r.stdout
     except Exception:
         return False
 
@@ -167,7 +171,23 @@ def cmd_start(profile_name):
         if info:
             ppid, cmdline = info
             print(f"WARN: port {port} in use by PID {ppid}: {cmdline[:100]}")
-            ans = input("Stop it and continue? [y/N] ").strip().lower()
+            # Hard boundary: killing the port occupier must be a deliberate,
+            # INTERACTIVE decision. In a non-TTY (script / agent / CI) stdin is
+            # not a TTY, so input() would raise EOFError or block forever — and
+            # the very next step could os.kill the production model on the
+            # exclusive port 9070. Refuse and exit instead of guessing.
+            if not sys.stdin.isatty():
+                print("ERROR: port in use and this is a non-interactive run, so "
+                      "I will not kill the occupier automatically.")
+                print(f"  Occupant PID {ppid}: {cmdline[:100]}")
+                print("  If it is safe to stop, run `deploy start` from a "
+                      f"terminal, or: fuser -k {port}/tcp  # then retry")
+                sys.exit(1)
+            try:
+                ans = input("Stop it and continue? [y/N] ").strip().lower()
+            except EOFError:
+                print("Aborted (no input).")
+                sys.exit(1)
             if ans == "y":
                 os.kill(int(ppid), 15)
                 time.sleep(1)
