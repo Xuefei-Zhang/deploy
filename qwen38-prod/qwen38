@@ -6,7 +6,7 @@ source ~/deploy/common/desired-state.sh
 PORT=9070
 MODEL_NAME="Qwen3.8-27B"
 SERVICE_NAME="vllm-qwen38"
-MODEL_PATH_PGREP="models/Qwen3.8-27B"
+MODEL_PATH_PGREP="models/Qwen3.8-27B "  # trailing space: must NOT match sibling Qwen3.8-27B-FP8 (wrapper prefixes 'vllm serve.*' itself)
 
 CRASH_WATCHER_PID_FILE="$HOME/vllm-logs/crash_watcher.pid"
 CRASH_STATE_FILE="$HOME/vllm-logs/vllm_crash.state"

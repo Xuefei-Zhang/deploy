@@ -5,7 +5,7 @@ source ~/deploy/deploy-lib/litellm-register.sh
 PORT=9070
 MODEL_NAME="Qwen3.5-9B"
 SERVICE_NAME="qwen35-9b"
-MODEL_PATH_PGREP="models/Qwen3.5-9B"
+MODEL_PATH_PGREP="models/Qwen3.5-9B "  # trailing space: must NOT match sibling Qwen3.5-9B-DeepSeek-V4-Flash
 
 # ─── Helpers ─────────────────────────────────────────────────
 

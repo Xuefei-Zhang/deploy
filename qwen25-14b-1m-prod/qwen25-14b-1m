@@ -5,7 +5,7 @@ source ~/deploy/deploy-lib/litellm-register.sh
 PORT=9073
 MODEL_NAME="Qwen2.5-14B-Instruct-1M"
 SERVICE_NAME="qwen25-14b-1m"
-MODEL_PATH_PGREP="models/Qwen2.5-14B-Instruct-1M"
+MODEL_PATH_PGREP="models/Qwen2.5-14B-Instruct-1M "  # trailing space: guard against future -1M-<variant> siblings
 
 # ─── Helpers ─────────────────────────────────────────────────
 
