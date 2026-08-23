@@ -66,9 +66,18 @@ def _run_agent(
     base_url: str = config.PROXY_URL,
     api_key: str = config.PROXY_API_KEY,
     timeout: int = config.AGENT_TIMEOUT,
+    cwd: Optional[str] = None,
 ) -> tuple[int, str, str]:
-    """Run an agent subprocess and return (exit_code, stdout, stderr)."""
+    """Run an agent subprocess and return (exit_code, stdout, stderr).
+
+    Note: stdin=subprocess.DEVNULL is required because Codex 0.149+ reads
+    from stdin and blocks forever if stdin is a PIPE (which capture_output
+    creates). Claude Code and other agents are unaffected.
+    """
     env = _agent_env(base_url, api_key)
+    # Default to repo root (a trusted directory for Codex) if not specified
+    if cwd is None:
+        cwd = "/home/xuefeiz2/deploy"
     try:
         proc = subprocess.run(
             cmd,
@@ -76,6 +85,8 @@ def _run_agent(
             text=True,
             timeout=timeout,
             env=env,
+            stdin=subprocess.DEVNULL,
+            cwd=cwd,
         )
         return proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired:
