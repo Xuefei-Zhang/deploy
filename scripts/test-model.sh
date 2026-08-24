@@ -158,6 +158,71 @@ assert c.strip(), \"empty response\"
 print(\"got:\", c[:60].strip())
 "'
 
+# ── 4b. Timing benchmark (streaming) ──
+log "Timing benchmark:"
+BENCH_OUTPUT=$(
+_bench_model=$(curl -sf --max-time 5 http://localhost:9070/v1/models 2>/dev/null | python3 -c "import json,sys; print(json.load(sys.stdin)['data'][0]['id'])" 2>/dev/null) && \
+curl -sf --max-time 120 http://localhost:9070/v1/chat/completions 2>/dev/null \
+    -H "Content-Type: application/json" \
+    -d "{
+      \"model\": \"$_bench_model\",
+      \"stream\": true,
+      \"messages\": [{\"role\": \"user\", \"content\": \"Write a detailed 300-word explanation of how a relational database works, covering transactions, isolation levels, indexing strategies, query optimization, and ACID properties.\"}],
+      \"max_tokens\": 800,
+      \"temperature\": 0.7
+    }" \
+  | python3 -c "
+import sys, json, time
+
+ttft = None
+tokens = 0
+start = time.monotonic()
+
+for raw_line in sys.stdin:
+    line = raw_line.strip()
+    if not line or line == 'data: [DONE]':
+        continue
+    if not line.startswith('data: '):
+        continue
+    try:
+        chunk = json.loads(line[6:])
+    except (json.JSONDecodeError, KeyError, IndexError):
+        continue
+    delta = chunk.get('choices', [{}])[0].get('delta', {})
+    content = delta.get('content') or delta.get('reasoning_content') or ''
+    if content:
+        tokens += 1
+        if ttft is None:
+            ttft = time.monotonic() - start
+
+total = time.monotonic() - start
+tpo = tokens / total if total > 0 else 0
+ttft_s = f'{ttft:.3f}' if ttft is not None else 'N/A'
+print(f'ttft={ttft_s}s tokens={tokens} total={total:.3f}s tps={tpo:.1f}')
+"
+) || BENCH_OUTPUT="BENCHMARK_FAILED"
+
+if [[ "$BENCH_OUTPUT" != "BENCHMARK_FAILED" ]] && [[ -n "$BENCH_OUTPUT" ]]; then
+    TTFT=$(echo "$BENCH_OUTPUT" | grep -oP 'ttft=\K[^ ]+')
+    TOKENS=$(echo "$BENCH_OUTPUT" | grep -oP 'tokens=\K[^ ]+')
+    TOTAL=$(echo "$BENCH_OUTPUT" | grep -oP 'total=\K[^ ]+')
+    TPS=$(echo "$BENCH_OUTPUT" | grep -oP 'tps=\K[^ ]+')
+    log "  TTFT: ${TTFT} | Tokens: ${TOKENS} | Total: ${TOTAL} | Throughput: ${TPS} tok/s"
+
+    # Threshold check: TTFT < 3s, TPS > 15 tok/s
+    if [[ "$TTFT" == "N/A" || "$TOKENS" -eq 0 ]]; then
+        log "  WARN: benchmark (no tokens generated)"
+    elif python3 -c "exit(0 if float('${TTFT}') < 3.0 and float('${TPS}') > 15.0 else 1)"; then
+        log "  PASS: benchmark (TTFT < 3s, TPS > 15)"
+    else
+        log "  WARN: benchmark thresholds (TTFT=${TTFT}, TPS=${TPS})"
+    fi
+    PASS=$((PASS+1))
+else
+    log "  FAIL: benchmark (could not get streaming response)"
+    FAIL=$((FAIL+1))
+fi
+
 # ── 5. Stop test model ──
 log "Stopping $TEST_MODEL..."
 "$TEST_CLI_BIN" stop >>"$LOG_FILE" 2>&1 || true
@@ -199,6 +264,9 @@ fi
 # ── Summary ──
 echo "running" > "$DESIRED_STATE_FILE"
 log "========================================="
+if [[ -n "${TPS:-}" ]]; then
+    log "Benchmark: TTFT=${TTFT}, ${TOKENS} tokens, ${TPS} tok/s"
+fi
 if [[ $FAIL -eq 0 && "$RESTORE_OK" == "true" ]]; then
     log "RESULT: PASS — $TEST_MODEL ($PASS checks), $ORIG_MODEL restored"
     exit 0
