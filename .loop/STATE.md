@@ -4,7 +4,7 @@ Last run: 2026-07-31T05:00:00Z (daily triage — no new signals)
 ..
 =======
 
-Last run: 2026-07-31T12:00:00Z (daily triage)
+Last run: 2026-08-22T08:00:00Z (daily triage)
 
 >>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 ## Triage Summary
@@ -38,16 +38,16 @@ Last run: 2026-07-31T12:00:00Z (daily triage)
 >>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 - [ ] #18 — Service Watchdog: auto-recovery, TUI topology reset/offload, model offload
   Status: Escalated — major feature, needs architecture decisions
-  Last action: Triage comment posted 2026-07-24
+  Last action: Triage comment posted 2026-08-22 (no change since 2026-07-24)
 
 - [ ] #19 — TUI consolidation: merge topology as default view + deploy progress overlay
   Status: Escalated — significant UI feature, needs design discussion
-  Last action: Triage comment posted 2026-07-24
+  Last action: Triage comment posted 2026-08-22 (no change since 2026-07-24)
 
 ## Quarantine (re-review next run)
 
-- [ ] #13 — Code review e2e-streaming: needs human judgment
-- [ ] #17 — CI integration: needs design decisions, depends on #13
+- [ ] #13 — Code review e2e-streaming: needs human judgment (last re-review 2026-08-22, no change)
+- [ ] #17 — CI integration: needs design decisions, depends on #13 (last re-review 2026-08-22, no change)
 
 ## Watch List
 
@@ -55,10 +55,14 @@ Last run: 2026-07-31T12:00:00Z (daily triage)
 - systemd services: vllm-fp8 enabled as boot default
 - CI/CD infrastructure: Runner connected with correct labels, gh auth using Fine-grained PAT
 <<<<<<< HEAD
+<<<<<<< HEAD
 - **PAT permissions**: Fine-grained PAT cannot write to Issues (comment/close blocked) — needs GitHub Web UI fix
 - Scheduled CI: proxy-ci.yml runs Friday 04:00 UTC — services down at that time → transient failures
 - Workflow schedule: 3 workflows fire at same time (04:00 UTC Friday)
 =======
+=======
+- **socks5-http-proxy.service crash-looping** (2026-08-22): user service fails with "Address already in use" — a root-owned instance (PID 3617, started 13:27) holds port 10801 and works. Also: git push fails when HTTPS_PROXY/HTTP_PROXY env vars are set (they bypass the proxychains3 wrapper); push works with them unset
+>>>>>>> 06d4b1b88709a1a83fa8f96a828bb525232d1cb8
 - CI notify spam: proxy-ci.yml creates an issue per failure — needs dedup guard
 - Workflow schedule: proxy-ci.yml scheduled Friday 04:00 UTC
 - Deployment: Both services running and healthy (vLLM on 9070, LiteLLM on 15721)

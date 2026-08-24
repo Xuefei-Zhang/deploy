@@ -57,6 +57,7 @@ Append-only. One entry per run.
 | Run | 2026-07-30 05:00:00 UTC | 16/16 | 11 closed | 0 | N/A (local) | triage complete — closed 11 noise issues (#11, #12, #27-#35), re-reviewed #13/#17 quarantine |
 | Run | 2026-07-31 05:00:00 UTC | 4/4 | 0 | 0 | N/A (local) | no-op — no new signals, classifications unchanged, both services healthy |
 | Run | 2026-07-31 12:00:00 UTC | 4/4 | 0 | 0 | N/A (local) | no-op — no new signals, classifications unchanged |
+<<<<<<< HEAD
 >>>>>>> 8a4c9bb2957ffe2c7be4a016a2f5f38e5d8f07bc
 | Run | 2026-07-31 12:00:53 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-08-06 04:18:09 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
@@ -82,3 +83,7 @@ Append-only. One entry per run.
 | Run | 2026-08-22 05:30:28 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-08-23 22:54:35 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
 | Run | 2026-08-24 00:02:05 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
+=======
+| Run | 2026-08-22 08:00:00 UTC | 4/4 | 4 comments | 0 | N/A (local) | no-op — no new signals, classifications unchanged, both services healthy (vLLM 9070, LiteLLM 15721) |
+>>>>>>> 06d4b1b88709a1a83fa8f96a828bb525232d1cb8
+| Run | 2026-08-24 06:00:09 UTC | 0/0 | 0 | 0 | N/A (local) | no-op |
