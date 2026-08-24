@@ -1,5 +1,5 @@
 [Unit]
-Description=vLLM Qwen2.5-14B-Instruct-1M (1M context, TRITON_ATTN)
+Description=vLLM Qwen2.5-14B-Instruct-1M (TRITON_ATTN)
 After=network-online.target nvidia-driver.service
 Wants=network-online.target
 

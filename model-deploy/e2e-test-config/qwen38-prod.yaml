@@ -28,11 +28,12 @@ deploy:
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
-    gpu-memory-utilization: 0.6
+    gpu-memory-utilization: 0.85
     max-model-len: 262144
     kv-cache-dtype: 
     enable-auto-tool-choice: true
     tool-call-parser: qwen3_coder
+    reasoning-parser: qwen3
     enable-chunked-prefill: true
     enable-prefix-caching: true
     max-num-seqs: 8
@@ -123,11 +124,11 @@ offload:
   stop_systemd_service: vllm-qwen38
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm.*models/Qwen3.8-27B"
+  force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.8-27B "
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm.*models/Qwen3.8-27B"
+  stop_force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.8-27B "
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180

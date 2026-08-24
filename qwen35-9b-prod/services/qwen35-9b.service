@@ -1,5 +1,5 @@
 [Unit]
-Description=vLLM Qwen3.5-9B (TRITON_ATTN, multimodal)
+Description=vLLM Qwen3.5-9B (TRITON_ATTN)
 After=network-online.target nvidia-driver.service
 Wants=network-online.target
 

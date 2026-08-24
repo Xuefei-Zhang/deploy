@@ -1,0 +1,117 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-qwen38-fp8-prod: SGLang + Qwen3.8-27B-FP8 (hybrid GDN)
+#
+# SGLang FP8 variant of Qwen3.8-27B. Hybrid GDN (linear attention)
+# + full attention; mamba state pool tuning matches the BF16 profile.
+#
+# Alias: served_name is "Qwen3.6-27B-FP8" — the fixed LiteLLM alias
+# that all Agents use. This keeps Agent configs unchanged.
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-qwen38-fp8-prod
+folder: sglang-qwen38-fp8-prod
+description: SGLang with Qwen3.8-27B-FP8 (hybrid GDN), alias Qwen3.6-27B-FP8
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B-FP8
+  path: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  # Engine-anchored: excludes the vllm deployment of the same dir.
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: sglang-qwen38-fp8
+  cli_name: sglang_qwen38_fp8
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: sglang
+  venv: ~/.venv
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    OTEL_SERVICE_NAME: sglang-qwen38-fp8
+  systemd_extra: {}
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+  mem_fraction_static: 0.75
+  context_length: 262144
+  attention_backend: flashinfer
+  tool_call_parser: qwen3_coder
+  reasoning_parser: qwen3
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
+  mamba_full_memory_ratio: 0.8  # Balanced: state pool vs KV cache
+  mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
+  mamba_ssm_dtype: float32  # From model config.json
+  enable_metrics: true
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 300
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true

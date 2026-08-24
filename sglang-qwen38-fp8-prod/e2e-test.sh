@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────
-# sglang-qwen38-fp8-prod e2e-test wrapper
+# sglang-qwen38-fp8-prod e2e-test wrapper — generated from model.yaml, do not edit
 # ──────────────────────────────────────────────────────────────
 set -eu
 

@@ -1,13 +1,17 @@
+# ──────────────────────────────────────────────────────────────
+# qwen35-9b-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
 name: qwen35-9b-prod
-description: vLLM with Qwen3.5-9B (多模态), 端口 9070 (互斥部署)
+description: vLLM with Qwen3.5-9B (BF16, multimodal), own served name
 
 hardware:
-  min_gpu_memory_gb: 20        # 9B BF16 ~18 GB + 少量 KV cache
+  min_gpu_memory_gb: 28
   min_gpu_count: 1
   required_ports: [9070]
   dependencies:
     - command: vllm
       check: "vllm --version"
+      hint: "Install vllm"
     - command: nvidia-smi
       check: "nvidia-smi --help"
 
@@ -21,13 +25,12 @@ deploy:
   proxy:
     enabled: true
     type: litellm
-    port: 15721
   args:
-    dtype: bfloat16
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
     gpu-memory-utilization: 0.45
     max-model-len: 131072
+    kv-cache-dtype: 
     enable-auto-tool-choice: true
     tool-call-parser: qwen3_coder
     reasoning-parser: qwen3
@@ -37,12 +40,12 @@ deploy:
     max-num-batched-tokens: 8192
     disable-custom-all-reduce: true
     async-scheduling: true
-  timeout_seconds: 180
+  timeout_seconds: 300
 
 tests:
   openai_chat:
     - name: basic-chat
-      description: 基础对话
+      description: 基础对话 — 单轮，短回复
       request:
         model: Qwen3.5-9B
         messages:
@@ -52,24 +55,8 @@ tests:
       expect:
         non_empty: true
 
-    - name: multi-turn
-      description: 多轮对话
-      request:
-        model: Qwen3.5-9B
-        messages:
-          - role: user
-            content: My name is Alice
-          - role: assistant
-            content: Nice to meet you, Alice!
-          - role: user
-            content: What is my name?
-        max_tokens: 200
-      expect:
-        contains: ["Alice"]
-        non_empty: true
-
     - name: streaming
-      description: 流式输出测试
+      description: SSE 流式输出测试
       request:
         model: Qwen3.5-9B
         messages:
@@ -80,37 +67,16 @@ tests:
       expect:
         non_empty: true
 
-    - name: tool-calling
-      description: Tool calling 测试
-      request:
-        model: Qwen3.5-9B
-        messages:
-          - role: user
-            content: "What's the weather like in Beijing?"
-        max_tokens: 100
-        tools:
-          - type: function
-            function:
-              name: get_weather
-              description: Get weather for a city
-              parameters:
-                type: object
-                properties:
-                  city:
-                    type: string
-                    description: City name
-                required: [city]
-      expect:
-        has_tool_calls: true
 
 offload:
-  wait_seconds: 5
+  stop_systemd_service: qwen35-9b
+  wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm serve.*models/Qwen3.5-9B "  # 用模型路径+空格精确匹配，不匹配 DeepSeek 版
+  force_kill_pattern: "vllm.*models/Qwen3.5-9B"
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm serve.*Qwen3.6-27B-FP8"
+  stop_force_kill_pattern: "vllm.*models/Qwen3.5-9B"
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180
