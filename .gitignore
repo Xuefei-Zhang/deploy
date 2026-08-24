@@ -53,3 +53,4 @@ proxy-switch/sse-dedup-proxy.py
 # LoopX state (private evidence + registry)
 .loopx/
 .codex/
+logs/

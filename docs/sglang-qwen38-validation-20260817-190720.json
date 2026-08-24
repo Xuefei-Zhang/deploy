@@ -1,0 +1,147 @@
+{
+  "timestamp": "2026-08-17T19:00:01.637305",
+  "profile": "sglang-qwen38-prod",
+  "model": "Qwen3.8-27B (BF16, hybrid GDN)",
+  "engine": "sglang",
+  "sglang_version": "0.0.0.dev100+gace731417",
+  "test_script": "v2 (pipe-deadlock fix, process-group kill, thinking-model max_tokens)",
+  "phases": {
+    "offload": {
+      "status": "done"
+    },
+    "start": {
+      "status": "done",
+      "boot_time": 118.60604190826416,
+      "models": [
+        "Qwen3.6-27B-FP8"
+      ]
+    },
+    "tests": {
+      "status": "done",
+      "passed": 7,
+      "failed": 0
+    },
+    "shutdown": {
+      "status": "done",
+      "killed": true,
+      "port_free": true
+    },
+    "restore": {
+      "status": "done",
+      "models": [
+        "Qwen3.6-27B-FP8"
+      ]
+    }
+  },
+  "tests": [
+    {
+      "name": "models_list",
+      "desc": "模型列表",
+      "status": "pass",
+      "latency_ms": 14,
+      "detail": {
+        "ok": true,
+        "models": [
+          "Qwen3.6-27B-FP8"
+        ],
+        "owner": "sglang",
+        "message": "owner=sglang, models=['Qwen3.6-27B-FP8']"
+      }
+    },
+    {
+      "name": "basic_chat",
+      "desc": "基础单轮对话",
+      "status": "pass",
+      "latency_ms": 42311,
+      "detail": {
+        "ok": true,
+        "content": "\n\nHello",
+        "usage": {
+          "prompt_tokens": 57,
+          "total_tokens": 98,
+          "completion_tokens": 41,
+          "prompt_tokens_details": null,
+          "reasoning_tokens": 38
+        },
+        "message": "7 chars, 41 tokens"
+      }
+    },
+    {
+      "name": "multi_turn",
+      "desc": "多轮上下文",
+      "status": "pass",
+      "latency_ms": 2036,
+      "detail": {
+        "ok": true,
+        "content": "\n\nYour name is Alice.",
+        "message": "contains 'Alice': True"
+      }
+    },
+    {
+      "name": "streaming",
+      "desc": "流式输出",
+      "status": "pass",
+      "latency_ms": 2236,
+      "detail": {
+        "ok": true,
+        "content": "\n\n1, 2, 3",
+        "chunks": 8,
+        "message": "8 chunks, 9 chars"
+      }
+    },
+    {
+      "name": "tool_calling",
+      "desc": "Tool calling",
+      "status": "pass",
+      "latency_ms": 3065,
+      "detail": {
+        "ok": true,
+        "tool_calls": [
+          {
+            "id": "call_5d0182e42a09419ab48c998d",
+            "index": 0,
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\": \"Beijing\"}"
+            }
+          }
+        ],
+        "message": "1 tool call(s)"
+      }
+    },
+    {
+      "name": "reasoning",
+      "desc": "推理能力",
+      "status": "pass",
+      "latency_ms": 6241,
+      "detail": {
+        "ok": true,
+        "content": "\n\n23 × 47\n\nBreak 47 into 40 + 7:\n\n23 × 40 = 920  \n23 × 7 = 161  \n\nAdd them:\n\n920 + 161 = **1081**\n\nSo, **23 × 47 = 1081**.",
+        "reasoning_tokens": 67,
+        "message": "answer 1081: True, 148 tokens"
+      }
+    },
+    {
+      "name": "long_context",
+      "desc": "长上下文 (代码+配置+changelog)",
+      "status": "pass",
+      "latency_ms": 78888,
+      "detail": {
+        "ok": true,
+        "content": "",
+        "reasoning_content": "We need answer user's questions concisely. Need analyze document carefully. Questions:\n1. Default TTL in seconds, and in which part(s) stated?\nFrom code: self.ttl_default = config.get(\"ttl_default\", 300). Config reference: ttl_default (int seconds, default 300). Changelog v1.2.0 says ttl_default reduced from 600 to 300 seconds. So default is 300 seconds, stated in Part 1 client module and Part 2 configuration reference; also changelog mentions it changed to 300 but not exactly default? It says r",
+        "prompt_tokens": 1655,
+        "completion_tokens": 2000,
+        "reasoning_tokens": 2000,
+        "keyword_hits": 10,
+        "message": "1655 prompt tokens, 0 content chars + 6932 reasoning chars, doc-keywords: 10"
+      }
+    }
+  ],
+  "gpu_before": "71782 MiB, 97887 MiB, 100 %",
+  "gpu_after": "66186 MiB, 97887 MiB, 0 %",
+  "vllm_restored": true,
+  "gpu_after_start": "74768 MiB, 97887 MiB, 0 %",
+  "total_time_seconds": 439.2
+}

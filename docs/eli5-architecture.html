@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>这台机器在干嘛 · ELI5</title>
+<style>
+  :root{
+    --bg:#f4f6fb; --ink:#1b2230; --muted:#5b6472; --card:#ffffff;
+    --line:#e4e8f1; --accent:#3b6cf6;
+    --you:#fde68a; --proxy:#bbf7d0; --engine:#bfdbfe; --gpu:#fbcfe8;
+    --shadow:0 10px 30px rgba(27,34,48,.08);
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font-family:system-ui,-apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.5; -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1040px; margin:0 auto; padding:48px 24px 72px}
+  header h1{font-size:2.6rem; margin:0 0 10px; letter-spacing:-.5px}
+  header .sub{font-size:1.25rem; color:var(--muted); margin:0}
+  h2{font-size:1.7rem; margin:52px 0 20px; display:flex; align-items:center; gap:12px}
+  h2 .dot{width:14px;height:14px;border-radius:50%;background:var(--accent);display:inline-block}
+
+  /* HERO */
+  .hero{background:var(--card);border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);
+        padding:40px; display:flex; flex-direction:column; gap:28px}
+  .hero-flow{display:flex; align-items:center; justify-content:center; gap:18px; flex-wrap:wrap}
+  .hero-node{font-size:4.2rem; filter:drop-shadow(0 6px 10px rgba(0,0,0,.12))}
+  .hero-arrow{font-size:3rem; color:#9aa4b2}
+  .hero-cap{text-align:center; font-size:1.35rem; font-weight:600; margin:0}
+  .hero-cap span{color:var(--muted); font-weight:500; display:block; font-size:1rem; margin-top:6px}
+
+  /* PIPELINE */
+  .pipeline{display:flex; align-items:stretch; justify-content:center; gap:10px; flex-wrap:wrap}
+  .stage{flex:1 1 180px; min-width:170px; background:var(--card); border:2px solid var(--line);
+         border-radius:20px; box-shadow:var(--shadow); padding:26px 18px; text-align:center;
+         display:flex; flex-direction:column; gap:8px; align-items:center}
+  .stage .ic{font-size:3.4rem}
+  .stage b{font-size:1.35rem}
+  .stage span{font-size:.98rem; color:var(--muted); line-height:1.4}
+  .stage.s-you{background:var(--you)} .stage.s-proxy{background:var(--proxy)}
+  .stage.s-engine{background:var(--engine)} .stage.s-gpu{background:var(--gpu)}
+  .p-arrow{align-self:center; font-size:2.6rem; color:#9aa4b2}
+
+  /* GPU */
+  .gpu-card{background:var(--card);border:1px solid var(--line);border-radius:24px;box-shadow:var(--shadow);
+            padding:36px; display:flex; gap:36px; align-items:center; flex-wrap:wrap}
+  .chip{width:230px; height:230px; flex:0 0 auto}
+  .gpu-list{list-style:none; margin:0; padding:0; flex:1 1 320px; display:flex; flex-direction:column; gap:18px}
+  .gpu-list li{font-size:1.25rem; display:flex; gap:12px; align-items:flex-start}
+  .gpu-list li .ic{font-size:1.7rem; line-height:1.2}
+  .gpu-list li small{display:block; color:var(--muted); font-size:.95rem; margin-top:2px}
+
+  /* RULES / WATCH */
+  .grid{display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:18px}
+  .card{background:var(--card);border:2px solid var(--line);border-radius:20px;box-shadow:var(--shadow);
+        padding:26px; text-align:center; display:flex; flex-direction:column; gap:8px; align-items:center}
+  .card .ic{font-size:3rem}
+  .card b{font-size:1.3rem}
+  .card span{color:var(--muted); font-size:1rem}
+
+  footer{margin-top:56px; padding-top:24px; border-top:1px solid var(--line);
+         font-size:1.05rem; color:var(--muted); text-align:center}
+  footer b{color:var(--ink)}
+  .pill{display:inline-block; background:#eef2ff; color:#3b4a86; border-radius:999px;
+        padding:4px 12px; font-size:.9rem; font-weight:600}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>这台机器在干嘛？</h1>
+    <p class="sub">一个跑在显卡上的本地 AI —— 你说话，它动脑，答案回来。</p>
+  </header>
+
+  <!-- HERO -->
+  <section class="hero">
+    <div class="hero-flow">
+      <div class="hero-node">🤖</div>
+      <div class="hero-arrow">→</div>
+      <div class="hero-node">🏠</div>
+      <div class="hero-arrow">→</div>
+      <div class="hero-node">🧠</div>
+    </div>
+    <p class="hero-cap">你 → 这台机器 → 显卡
+      <span>全程走本机内网 <b>127.0.0.1</b>，不出外网。</span>
+    </p>
+  </section>
+
+  <!-- PIPELINE -->
+  <h2><span class="dot"></span>一条请求怎么走</h2>
+  <div class="pipeline">
+    <div class="stage s-you"><div class="ic">🤖</div><b>你</b><span>发问题</span></div>
+    <div class="p-arrow">→</div>
+    <div class="stage s-proxy"><div class="ic">🔀</div><b>中转站</b><span>翻译 · 换模型名<br><b>端口 15721</b></span></div>
+    <div class="p-arrow">→</div>
+    <div class="stage s-engine"><div class="ic">📦</div><b>推理引擎</b><span>组织计算<br><b>端口 9070</b></span></div>
+    <div class="p-arrow">→</div>
+    <div class="stage s-gpu"><div class="ic">🧠</div><b>显卡</b><span>真正动脑</span></div>
+  </div>
+
+  <!-- GPU -->
+  <h2><span class="dot"></span>主角：这块显卡</h2>
+  <div class="gpu-card">
+    <svg class="chip" viewBox="0 0 200 200" role="img" aria-label="GPU chip">
+      <!-- PCB -->
+      <rect x="10" y="10" width="180" height="180" rx="18" fill="#1f3b2e"/>
+      <!-- pins top/bottom -->
+      <g fill="#c9a227">
+        <rect x="30" y="4" width="12" height="12" rx="2"/><rect x="54" y="4" width="12" height="12" rx="2"/>
+        <rect x="78" y="4" width="12" height="12" rx="2"/><rect x="102" y="4" width="12" height="12" rx="2"/>
+        <rect x="126" y="4" width="12" height="12" rx="2"/><rect x="150" y="4" width="12" height="12" rx="2"/>
+        <rect x="30" y="184" width="12" height="12" rx="2"/><rect x="54" y="184" width="12" height="12" rx="2"/>
+        <rect x="78" y="184" width="12" height="12" rx="2"/><rect x="102" y="184" width="12" height="12" rx="2"/>
+        <rect x="126" y="184" width="12" height="12" rx="2"/><rect x="150" y="184" width="12" height="12" rx="2"/>
+        <!-- pins left/right -->
+        <rect x="4" y="30" width="12" height="12" rx="2"/><rect x="4" y="54" width="12" height="12" rx="2"/>
+        <rect x="4" y="78" width="12" height="12" rx="2"/><rect x="4" y="102" width="12" height="12" rx="2"/>
+        <rect x="4" y="126" width="12" height="12" rx="2"/><rect x="4" y="150" width="12" height="12" rx="2"/>
+        <rect x="184" y="30" width="12" height="12" rx="2"/><rect x="184" y="54" width="12" height="12" rx="2"/>
+        <rect x="184" y="78" width="12" height="12" rx="2"/><rect x="184" y="102" width="12" height="12" rx="2"/>
+        <rect x="184" y="126" width="12" height="12" rx="2"/><rect x="184" y="150" width="12" height="12" rx="2"/>
+      </g>
+      <!-- chip body -->
+      <rect x="42" y="42" width="116" height="116" rx="14" fill="#0f172a"/>
+      <!-- die glow -->
+      <rect x="62" y="62" width="76" height="76" rx="10" fill="#7c5cff"/>
+      <rect x="62" y="62" width="76" height="76" rx="10" fill="url(#g)"/>
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#ffffff" stop-opacity=".35"/>
+          <stop offset="1" stop-color="#7c5cff" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <text x="100" y="98" text-anchor="middle" font-family="system-ui,sans-serif"
+            font-size="20" font-weight="800" fill="#fff">GPU</text>
+      <text x="100" y="120" text-anchor="middle" font-family="system-ui,sans-serif"
+            font-size="11" font-weight="600" fill="#efeaff">96 GB</text>
+    </svg>
+    <ul class="gpu-list">
+      <li><span class="ic">🧠</span><div>96GB 显存 = 大脑的内存<small>Blackwell · RTX PRO 6000</small></div></li>
+      <li><span class="ic">📦</span><div>一次只装得下一个大模型<small>~27B，塞不进第二份</small></div></li>
+      <li><span class="ic">🗜️</span><div>FP8 = 压缩记忆<small>省一半地方，才撑得起 262K 长文</small></div></li>
+    </ul>
+  </div>
+
+  <!-- RULES -->
+  <h2><span class="dot"></span>三条铁律</h2>
+  <div class="grid">
+    <div class="card"><div class="ic">🔌</div><b>一个口一个脑</b><span>端口 9070，一次只跑一个模型</span></div>
+    <div class="card"><div class="ic">🧮</div><b>显存不够</b><span>两个大模型装不下，只能轮流</span></div>
+    <div class="card"><div class="ic">🚫</div><b>别装 flash-attn</b><span>在这块卡上编译会崩</span></div>
+  </div>
+
+  <!-- WATCH -->
+  <h2><span class="dot"></span>谁在看着它</h2>
+  <div class="grid">
+    <div class="card"><div class="ic">🐕</div><b>看门狗</b><span>15 秒查一次，崩了自动拉起</span></div>
+    <div class="card"><div class="ic">📊</div><b>仪表盘</b><span>Grafana 看温度 · 吞吐</span></div>
+    <div class="card"><div class="ic">🛡️</div><b>守卫</b><span>盯显卡，卡死就重启</span></div>
+  </div>
+
+  <footer>
+    现状：正在跑 <b>Qwen3.8-27B</b> <span class="pill">对外名叫 Qwen3.6</span> · 全链路 127.0.0.1 · 不出网
+  </footer>
+
+</div>
+</body>
+</html>
