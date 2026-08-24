@@ -34,13 +34,13 @@ except Exception:
 try:
     from tui_topology import (LITELLM_PORT, VLLM_PORT, LITELLM_HEADERS,
                               check_http_health, wait_for_health,
-                              gather_topology)
+                              gather_topology, AGENTS)
 except ImportError:
     # Fallback: same directory (covers unusual import modes).
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
     from tui_topology import (LITELLM_PORT, VLLM_PORT, LITELLM_HEADERS,
                               check_http_health, wait_for_health,
-                              gather_topology)
+                              gather_topology, AGENTS)
 
 def render_profile_selector(stdscr, profile_names, profiles, defaults, status, selected, stdscr_ref):
     """Render a profile selection overlay. Returns (chosen_index, action) or None if cancelled.
@@ -984,19 +984,36 @@ def main(stdscr):
             if node_selected < len(nodes) - 1:
                 node_selected += 1
         elif key == ord('\n') or key == ord(' '):
-            # Enter on a node — open action menu
+            # Enter on a node — open action menu or agents submenu
             node = nodes[node_selected]
-            action = render_node_action_menu(stdscr, node)
-            if action:
-                execute_node_action(node, action, stdscr)
-                # Refresh status after action
-                status = refresh_status(profiles, defaults)
-                gpu = gpu_summary()
-                gpu_data = gpu_stats()
-                last_refresh = 0
-            stdscr.clear()
-            stdscr.keypad(True)
-            stdscr.timeout(300)
+            if node["type"] == "agents":
+                # Open agents submenu
+                result = render_agents_menu(stdscr, node["agents"])
+                if result is not None:
+                    agent_idx, action = result
+                    agent = node["agents"][agent_idx]
+                    if action:
+                        execute_agent_action(agent, action, stdscr)
+                        # Refresh status after action
+                        status = refresh_status(profiles, defaults)
+                        gpu = gpu_summary()
+                        gpu_data = gpu_stats()
+                        last_refresh = 0
+                stdscr.clear()
+                stdscr.keypad(True)
+                stdscr.timeout(300)
+            else:
+                action = render_node_action_menu(stdscr, node)
+                if action:
+                    execute_node_action(node, action, stdscr)
+                    # Refresh status after action
+                    status = refresh_status(profiles, defaults)
+                    gpu = gpu_summary()
+                    gpu_data = gpu_stats()
+                    last_refresh = 0
+                stdscr.clear()
+                stdscr.keypad(True)
+                stdscr.timeout(300)
         elif key == ord('P'):  # Profile list overlay (deploy/stop/offload)
             result = render_profile_selector(stdscr, profile_names, profiles, defaults,
                                             status, selected, stdscr)
@@ -1090,17 +1107,172 @@ def build_interactive_nodes(topology, gpu):
         "actions": ["reset", "close"],
     })
 
-    # Agent nodes
-    for agent in topology["agents"]:
-        nodes.append({
-            "name": agent["name"],
-            "type": "agent",
-            "ok": agent.get("running"),
-            "detail": f"PID {agent.get('pid', 'N/A')}" if agent.get("running") else "idle",
-            "actions": ["info"],
-        })
+    # Agents as a single group node
+    agent_count = len(topology["agents"])
+    running_count = sum(1 for a in topology["agents"] if a.get("running"))
+    nodes.append({
+        "name": f"Agents ({running_count}/{agent_count})",
+        "type": "agents",
+        "ok": running_count > 0,
+        "detail": f"{running_count} running, {agent_count - running_count} idle",
+        "agents": topology["agents"],
+        "actions": ["status", "restart_all", "kill_all"],
+    })
 
     return nodes
+
+
+def render_agents_menu(stdscr, agents):
+    """Render agents submenu. Returns (agent_index, action) or None if cancelled."""
+    h, w = stdscr.getmaxyx()
+    overlay_h = min(len(agents) + 8, h - 2)
+    overlay_w = min(w - 4, 75)
+    start_y = max(0, (h - overlay_h) // 2)
+    start_x = max(0, (w - overlay_w) // 2)
+
+    selected = 0
+    while True:
+        stdscr.clear()
+
+        # Title
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title = " Agents — Submenu ".center(overlay_w - 2)
+            stdscr.addstr(start_y + 1, start_x, "│" + title + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+        except curses.error:
+            pass
+
+        # Agent list
+        for i, agent in enumerate(agents):
+            a_ok = agent.get("running")
+            sym = "●" if a_ok else "○"
+            color = curses.color_pair(1) if a_ok else curses.color_pair(2)
+            name = agent["name"]
+            detail = f"PID {agent.get('pid', '?')}" if a_ok else "idle"
+            line = f"  {sym} {name:<16} {detail}"
+            if i == selected:
+                color |= curses.A_REVERSE | curses.A_BOLD
+            y = start_y + 4 + i
+            if y < h - 1:
+                try:
+                    stdscr.addstr(y, start_x, line[:overlay_w - 1], color)
+                except curses.error:
+                    pass
+
+        # Footer
+        footer = "[↑↓] navigate  [Enter] action  [Esc] back"
+        try:
+            stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
+                          footer, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < len(agents) - 1:
+            selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            return selected, render_agent_action_menu(stdscr, agents[selected])
+        elif key == 27:
+            return None
+
+
+def render_agent_action_menu(stdscr, agent):
+    """Render action menu for an agent. Returns action string or None."""
+    h, w = stdscr.getmaxyx()
+    a_ok = agent.get("running")
+    name = agent["name"]
+
+    # Build action list based on running state
+    actions = []
+    if a_ok:
+        actions.append(("Restart", "r", "Restart this agent"))
+        actions.append(("Stop", "s", "Stop this agent"))
+        actions.append(("Info", "i", "Show detailed status"))
+    else:
+        actions.append(("Launch", "l", "Launch this agent (infer)"))
+        actions.append(("Info", "i", "Show install details"))
+
+    overlay_h = len(actions) + 7
+    overlay_w = min(w - 4, 55)
+    start_y = max(0, (h - overlay_h) // 2)
+    start_x = max(0, (w - overlay_w) // 2)
+
+    selected = 0
+    while True:
+        stdscr.clear()
+
+        # Title
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title = f" {name} ".center(overlay_w - 2)
+            stdscr.addstr(start_y + 1, start_x, "│" + title + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+        except curses.error:
+            pass
+
+        # Status
+        if a_ok:
+            status_sym = "● running"
+            status_color = curses.color_pair(1)
+            status_detail = f"PID {agent.get('pid', '?')}"
+        else:
+            status_sym = "○ stopped"
+            status_color = curses.color_pair(2)
+            status_detail = "idle"
+        try:
+            stdscr.addstr(start_y + 3, start_x + 2,
+                          f"Status: {status_sym}  {status_detail}",
+                          status_color | curses.A_BOLD)
+        except curses.error:
+            pass
+
+        # Action list
+        for i, (label, key_hint, desc) in enumerate(actions):
+            line = f"  [{key_hint}] {label}  — {desc}"
+            if i == selected:
+                attr = curses.A_REVERSE | curses.A_BOLD
+            else:
+                attr = curses.A_NORMAL
+            try:
+                stdscr.addstr(start_y + 5 + i, start_x + 1,
+                              line[:overlay_w - 2], attr)
+            except curses.error:
+                pass
+
+        # Footer
+        footer = " ↑↓ navigate  Enter: execute  Esc: cancel"
+        try:
+            stdscr.addstr(h - 1, max(0, (w - len(footer)) // 2),
+                          footer, curses.A_DIM)
+        except curses.error:
+            pass
+
+        stdscr.refresh()
+
+        key = stdscr.getch()
+        if key == curses.KEY_UP and selected > 0:
+            selected -= 1
+        elif key == curses.KEY_DOWN and selected < len(actions) - 1:
+            selected += 1
+        elif key == ord('\n') or key == ord(' '):
+            return actions[selected][0].lower()
+        elif key == 27:
+            return None
+        # Quick keys
+        elif key in [ord(a[1]) for a in actions]:
+            idx = [a[1] for a in actions].index(chr(key))
+            return actions[idx][0].lower()
 
 
 def render_node_bar(stdscr, nodes, selected, y, w):
@@ -1166,6 +1338,9 @@ def render_node_action_menu(stdscr, node):
             "offload": ("Offload", "Unload model from GPU, free VRAM"),
             "close": ("Close", "Stop process without restarting"),
             "info": ("Info", "Show detailed status"),
+            "status": ("Status", "View agents submenu"),
+            "restart_all": ("Restart All", "Restart all running agents"),
+            "kill_all": ("Kill All", "Stop all running agents"),
         }
 
         for i, action in enumerate(actions):
@@ -1199,13 +1374,161 @@ def render_node_action_menu(stdscr, node):
         elif key == curses.KEY_DOWN and selected < len(actions) - 1:
             selected += 1
         elif key == ord('\n') or key == ord(' '):
+            # For agents group, always open submenu first
+            if node["type"] == "agents":
+                return None  # Will be handled by main loop
             return actions[selected]
         elif key == 27:
             return None
         # Quick keys: first letter of action
         elif key in [ord(a[0]) for a in actions]:
+            if node["type"] == "agents":
+                return None  # Will be handled by main loop
             idx = [a[0] for a in actions].index(chr(key))
             return actions[idx]
+
+
+def execute_agent_action(agent, action, stdscr):
+    """Execute an agent action with progress overlay. Returns (success, message)."""
+    h, w = stdscr.getmaxyx()
+    name = agent["name"]
+    pgrep = None
+    binary = None
+    # Find matching agent definition
+    for a_name, pattern, path in AGENTS:
+        if a_name == name:
+            pgrep = pattern
+            binary = path
+            break
+
+    def show_overlay(step, detail, status="running"):
+        stdscr.clear()
+        overlay_h = 8
+        overlay_w = min(w - 2, 58)
+        start_y = max(0, (h - overlay_h) // 2)
+        start_x = max(0, (w - overlay_w) // 2)
+
+        sym = {"ok": "✓", "fail": "✗", "running": "▶", "skip": "○"}
+        color = {"ok": 1, "fail": 2, "running": 5, "skip": 11}
+
+        try:
+            stdscr.addstr(start_y, start_x, "┌" + "─" * (overlay_w - 2) + "┐",
+                          curses.color_pair(9) | curses.A_BOLD)
+            title = f" {name} — {action} "
+            stdscr.addstr(start_y + 1, start_x, "│" + title.center(overlay_w - 2) + "│",
+                          curses.color_pair(6) | curses.A_BOLD)
+            stdscr.addstr(start_y + 2, start_x, "└" + "─" * (overlay_w - 2) + "┘",
+                          curses.color_pair(9))
+            stdscr.addstr(start_y + 4, start_x + 2,
+                          f"[{sym.get(status, '?')}] {step}",
+                          curses.color_pair(color.get(status, 0)) | curses.A_BOLD)
+            if detail:
+                stdscr.addstr(start_y + 5, start_x + 4,
+                              detail[:overlay_w - 6], curses.A_DIM)
+        except curses.error:
+            pass
+        stdscr.refresh()
+
+    try:
+        if action == "restart":
+            show_overlay("Stopping agent...", "")
+            if pgrep:
+                pid = process_running(pgrep)
+                if pid:
+                    os.kill(int(pid), 15)
+                    time.sleep(2)
+            show_overlay("Starting agent...", "")
+            if binary:
+                subprocess.Popen(
+                    [binary, "--model", "local/Qwen3.6-27B-FP8"],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
+                time.sleep(3)
+                new_pid = process_running(pgrep or "")
+                if new_pid:
+                    show_overlay("Restart complete", f"PID {new_pid}", "ok")
+                else:
+                    show_overlay("Restart partial", "Started but process not found", "fail")
+                    time.sleep(2)
+                    return False, "Process not found after restart"
+            else:
+                show_overlay("Restart failed", "No binary path configured", "fail")
+                time.sleep(2)
+                return False, "No binary path configured"
+            time.sleep(1)
+            return True, f"{name} restarted"
+
+        elif action == "stop":
+            show_overlay("Stopping agent...", "")
+            if pgrep:
+                pid = process_running(pgrep)
+                if pid:
+                    os.kill(int(pid), 15)
+                    time.sleep(2)
+                    show_overlay("Agent stopped", "", "ok")
+                else:
+                    show_overlay("Agent stopped", "Already stopped", "skip")
+            else:
+                show_overlay("Stop failed", "No pgrep pattern configured", "fail")
+                time.sleep(2)
+                return False, "No pgrep pattern configured"
+            time.sleep(1)
+            return True, f"{name} stopped"
+
+        elif action == "launch":
+            show_overlay("Launching agent (infer)...", "")
+            if binary:
+                subprocess.Popen(
+                    [binary, "--model", "local/Qwen3.6-27B-FP8"],
+                    start_new_session=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL)
+                time.sleep(3)
+                new_pid = process_running(pgrep or "")
+                if new_pid:
+                    show_overlay("Agent launched", f"PID {new_pid}", "ok")
+                else:
+                    show_overlay("Launch partial", "Started but process not found", "fail")
+                    time.sleep(2)
+                    return False, "Process not found after launch"
+            else:
+                show_overlay("Launch failed", "No binary path configured", "fail")
+                time.sleep(2)
+                return False, "No binary path configured"
+            time.sleep(1)
+            return True, f"{name} launched"
+
+        elif action == "info":
+            show_overlay(f"Agent: {name}", "", "running")
+            a_ok = agent.get("running")
+            if a_ok:
+                info_lines = [
+                    f"Status: running",
+                    f"PID: {agent.get('pid', '?')}",
+                    f"Binary: {binary or 'N/A'}",
+                ]
+            else:
+                info_lines = [
+                    f"Status: stopped",
+                    f"Binary: {binary or 'N/A'}",
+                    f"Installed: {'Yes' if (binary and os.path.isfile(binary)) else 'Unknown'}",
+                ]
+            info_text = "  ".join(info_lines)
+            show_overlay("Agent Info", info_text[:50], "ok")
+            time.sleep(3)
+            return True, info_text
+
+    except subprocess.TimeoutExpired:
+        show_overlay("Timeout", "Action timed out", "fail")
+        time.sleep(2)
+        return False, "Timeout"
+    except Exception as e:
+        show_overlay("Error", str(e)[:50], "fail")
+        time.sleep(2)
+        return False, str(e)
+
+    return True, "Complete"
 
 
 def execute_node_action(node, action, stdscr):
@@ -1312,6 +1635,39 @@ def execute_node_action(node, action, stdscr):
                     return False, r.stderr[:100]
                 time.sleep(1)
                 return True, "GPU reset successfully"
+
+        elif action == "restart_all":
+            show_overlay("Restarting all agents...", "")
+            restarted = 0
+            for a_name, pgrep, binary in AGENTS:
+                pid = process_running(pgrep)
+                if pid:
+                    os.kill(int(pid), 15)
+                    time.sleep(1)
+                if binary:
+                    subprocess.Popen(
+                        [binary, "--model", "local/Qwen3.6-27B-FP8"],
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                    restarted += 1
+            time.sleep(3)
+            show_overlay(f"Restarted {restarted} agents", "", "ok")
+            time.sleep(1)
+            return True, f"Restarted {restarted} agents"
+
+        elif action == "kill_all":
+            show_overlay("Stopping all agents...", "")
+            stopped = 0
+            for a_name, pgrep, binary in AGENTS:
+                pid = process_running(pgrep)
+                if pid:
+                    os.kill(int(pid), 15)
+                    stopped += 1
+                    time.sleep(1)
+            show_overlay(f"Stopped {stopped} agents", "", "ok")
+            time.sleep(1)
+            return True, f"Stopped {stopped} agents"
 
         elif action == "offload":
             show_overlay("Offloading model...", "")
