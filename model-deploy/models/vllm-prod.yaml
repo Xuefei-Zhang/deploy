@@ -21,7 +21,8 @@ model:
   # Can differ from display_name if aliasing is needed
   served_name: Qwen3.6-27B-FP8
   # PGrep pattern to identify the process (substring of the command line)
-  pgrep_pattern: "models/Qwen3.6-27B-FP8"
+  # Engine-anchored: excludes the sglang deployment of the same dir.
+  pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 "
 
 # ── Service identity ────────────────────────────────────────
 

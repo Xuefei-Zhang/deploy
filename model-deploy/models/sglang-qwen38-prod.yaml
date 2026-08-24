@@ -19,7 +19,8 @@ model:
   display_name: Qwen3.8-27B
   path: /home/xuefeiz2/models/Qwen3.8-27B
   served_name: Qwen3.6-27B-FP8  # Fixed alias — all Agents request this name
-  pgrep_pattern: "models/Qwen3.8-27B"
+  # Engine-anchored: sglang uses --model-path; trailing space excludes -FP8 sibling.
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B "
 
 # ── Service identity ────────────────────────────────────────
 

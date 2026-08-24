@@ -17,7 +17,8 @@ model:
   path: /home/xuefeiz2/models/Qwen3.5-9B
   # Own name — this model is NOT behind the Qwen3.6-27B-FP8 alias
   served_name: Qwen3.5-9B
-  pgrep_pattern: "models/Qwen3.5-9B"
+  # Trailing space: must NOT match frozen sibling Qwen3.5-9B-DeepSeek-V4-Flash.
+  pgrep_pattern: "models/Qwen3.5-9B "
 
 # ── Service identity ────────────────────────────────────────
 

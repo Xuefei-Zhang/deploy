@@ -1,0 +1,15 @@
+[Unit]
+Description=SGLang Qwen3.6-27B-FP8 (1TP)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=OTEL_SERVICE_NAME=sglang-server
+ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/sglang-prod
+
+[Install]
+WantedBy=default.target
