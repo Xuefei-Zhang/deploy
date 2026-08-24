@@ -2,6 +2,9 @@
 
 ## 合并前已记录的事实
 - 回滚目标 commit: aee52b9 (feat: add SGLang deployment artifacts)
+- 合并 commit: 461c6b5 (refactor: deploy-2026 5-phase refactor merge)
+- 合并后 pgrep 修复: e5ecc42 (fix: anchor SGLang/vllm-prod pgrep patterns)
+- 当前 HEAD: e5ecc42
 - 备份 tag: revert-to-pre-refactor -> 指向 aee52b9
 - 回滚脚本: ~/deploy/ROLLBACK-REFACTOR.sh (chmod +x, 可直接运行)
 
