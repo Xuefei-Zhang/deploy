@@ -75,6 +75,8 @@ def build_context(profile: dict) -> dict:
         ctx["vllm"] = vllm
     elif engine_type == "llama-server":
         ctx["llama_server"] = profile.get("llama_server", {})
+    elif engine_type == "sglang":
+        ctx["sglang"] = profile.get("sglang", {})
     return ctx
 
 def render_artifact(profile: dict, path_func, template_name):
