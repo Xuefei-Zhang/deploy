@@ -76,13 +76,13 @@ vLLM 直连发的字段叫 `reasoning`，而 Qwen3.8 chat template 回传历史�
 | **DeepSeek Harness (dsh)** | 15721 (OpenAI) | 32768 | ✅（读 `reasoning_content`） | `~/.dsh/settings.yaml` 已正确 |
 | **Jcode（本 agent）** | 15721 (OpenAI) | 由 CLI 控制 | ✅ | `~/.config/jcode/openai-compatible.env` |
 | **aider** (`a` alias) | ~~9070 直连~~ → **已改 15721** | 不发 | ~~❌~~ → ✅ | 见 §4.3，顺带修了 gpt-4o 子模型 404 |
-| **OpenCode** | 9070 直连 | 8192→**32768** | ⚠️ 存疑（见下） | 二进制读 `"reasoning_content"`(604 次)，vLLM 发 `reasoning`，预计被丢 |
+| **OpenCode** | ~~9070 直连~~ → **15721 代理** | ~~8192~~ → **32768** | ~~⚠️~~ → ✅ | 2026-08-26 已切代理，实测捕获到 `reasoning_content`+`thinking_blocks`，thinking 可见 |
 
-**OpenCode 注**：实测请求成功（8192 预算下正常返回），但 thinking 可见性无法用
-捕获代理直接确认（它只记录字段名，不记录客户端是否渲染）。二进制字符串分析显示
-它解析 HTTP 字段用的是 `"reasoning_content"`，与 vLLM 直连的 `reasoning` 不匹配，
-**预计 thinking 被丢弃**。要修需把它切到代理路径（本次只按需求调了 token 上限，
-链路未动）。
+**OpenCode 注**（2026-08-26 已解决）：原 9070 直连路径下，OpenCode 的 AI SDK
+解析 `"reasoning_content"`，与 vLLM 直连发的 `reasoning` 不匹配，thinking 被丢弃。
+已把 `baseURL` 切到 `http://127.0.0.1:15721/v1`（key `sk-litellm-proxy`），
+并用捕获代理实测：请求走 `/v1/chat/completions`、返回 `reasoning_content` +
+`thinking_blocks`、主请求 max_tokens=32768，thinking 确认可见。
 
 **G-Code**：本机未找到对应实体（无二进制、无配置、无 alias、文档无引用）。
 llm_agent 目录下最接近的是 `guidance`/`guidellm` 研究目录。如果指的是某个具体
@@ -111,7 +111,9 @@ llm_agent 目录下最接近的是 `guidance`/`guidellm` 研究目录。如果�
   用 `_` 前缀禁用）
 
 ### 4.4 OpenCode：`~/.config/opencode/opencode.json`
-`limit.output` 8192 → **32768**（链路保持 9070 直连未动）
+- `limit.output` 8192 → **32768**
+- `baseURL` `http://localhost:9070/v1` → **`http://127.0.0.1:15721/v1`**（key
+  `sk-litellm-proxy`），2026-08-26 补切：thinking 从丢弃变为可见（见 §3 注）
 
 ### 4.5 Codex：`~/.codex/config.toml`
 加 `model_context_window = 262144`（消除 "Model metadata not found, defaulting to
@@ -127,9 +129,8 @@ fallback" 警告 + 正确上下文预算）。max output 由代理 32768 兜底
 - **thinking 吃 max_tokens 预算**的问题仍在（3.8 模板固有行为）：xhigh 思考可消耗
   8k+ token，预算小的客户端（改前 OMP 8192 / OpenCode 8192 / LiteLLM 兜底 16384）
   会出现"想了一堆、正文为 0"。本次通过统一提到 32768 缓解，没有关 thinking。
-- **OpenCode thinking 可见性**：预计被字段名问题丢弃（§3 注），修法 = 切代理路径。
-- **9070 直连多轮 thinking 丢失**（§2.3）：vLLM 字段名问题，需要 vLLM 侧支持
-  `reasoning_content` 或客户端侧做别名映射。
+- **9070 直连多轮 thinking 丢失**（§2.3）：vLLM 字段名问题。已无 agent 直连 9070
+  （aider、OpenCode 均已切代理），此问题不再有实际影响；仅影响未来新加的直连客户端。
 - **G-Code**：待用户确认指什么。
 
 ## 6. 复测工具
