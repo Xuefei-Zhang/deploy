@@ -44,6 +44,7 @@ deploy/
 ├── vllm-next/               # Next-gen vLLM experiment (FROZEN)
 ├── vllm-nightly/            # VLLM nightly build testing (FROZEN)
 ├── vllm-grafana/            # Prometheus + Grafana monitoring
+├── a2a/                   # A2A (agent-to-agent) workers: grok:41241, claude:41242 (systemd user services)
 ├── e2e_streaming/           # E2E streaming test package (python -m e2e_streaming)
 ├── scripts/                 # Loop harness, watchdog, test-model, agent e2e
 ├── common/                  # Shared utilities (port9070-guard.sh, desired-state.sh)
@@ -621,5 +622,28 @@ Before spawning any Agent, both the runner wrapper and local harness run `model-
 - **Escalation**: Async — never blocks waiting for user response
 
 ---
+## A2A Workers (Agent2Agent Protocol)
+
+Grok 和 Claude Code 被包成本机 A2A v1.0 server（JSON-RPC over HTTP），供其他程序以标准 agent-to-agent 方式委托任务。模型链路不变（各自 CLI 走自己的本地模型）。
+
+|服务|Agent|端口|端点|
+|---|---|---|---|
+|`a2a-grok.service`|Grok CLI|41241|`http://127.0.0.1:41241/a2a/jsonrpc`|
+|`a2a-claude.service`|Claude Code CLI|41242|`http://127.0.0.1:41242/a2a/jsonrpc`|
+
+```bash
+# 查看 agent card（能力发现）
+curl -s http://127.0.0.1:41241/.well-known/agent-card.json
+
+# 发一个任务（纯标准库 client，无需 SDK）
+python3 a2a/a2a_client.py http://127.0.0.1:41241 "任务文本" --timeout 300
+```
+
+- 实现：`a2a/worker.py`（a2a-sdk 1.1.2，独立 venv `a2a/.venv`）；任务 = CLI 一次性 prompt（`-p`），stdout 作为 task artifact 返回；单任务超时 800s（`AGENT_WORKER_TIMEOUT`）。
+- 协议要点：v1.0 请求必须带 `A2A-Version: 1.0` 头；JSON-RPC 方法名为 PascalCase（`SendMessage`/`GetTask`）；message 需要 `message_id`。
+- 端口 41241/41242 为 A2A 专属，勿与其他服务复用；不碰 9070/15721。
+
+---
+
 
 ## Git

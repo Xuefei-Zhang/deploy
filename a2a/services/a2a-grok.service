@@ -1,0 +1,16 @@
+[Unit]
+Description=A2A worker — Grok CLI (port 41241)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PATH=/home/xuefeiz2/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=AGENT_WORKER_TIMEOUT=800
+ExecStart=/home/xuefeiz2/deploy/a2a/.venv/bin/python /home/xuefeiz2/deploy/a2a/worker.py grok 41241
+Restart=on-failure
+RestartSec=30
+WorkingDirectory=/home/xuefeiz2/deploy
+
+[Install]
+WantedBy=default.target
