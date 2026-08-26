@@ -61,7 +61,12 @@ LiteLLM 的转换层把 `reasoning` → `reasoning_content`（并合成 `thinkin
 vLLM 直连发的字段叫 `reasoning`，而 Qwen3.8 chat template 回传历史时读的是
 `message.reasoning_content`。走 9070 直连的多轮会话，assistant 的 thinking
 在下一轮会被模板当成空 → **历史 thinking 丢失**，影响多轮连贯性。
-走代理路径无此问题（字段名被归一化了）。
+
+**2026-08-26 实证**：
+- 走代理路径回传 `reasoning_content` 历史 → 多轮记忆保持（"代号蓝鹰" 第二问
+  答对），**代理链路下无此问题**。
+- 走 9070 直连的客户端理论上会触发丢失，但当前已无 agent 直连 9070
+  （aider、OpenCode 均已切代理），无实际影响。
 
 ---
 
@@ -129,6 +134,9 @@ fallback" 警告 + 正确上下文预算）。max output 由代理 32768 兜底
 - **thinking 吃 max_tokens 预算**的问题仍在（3.8 模板固有行为）：xhigh 思考可消耗
   8k+ token，预算小的客户端（改前 OMP 8192 / OpenCode 8192 / LiteLLM 兜底 16384）
   会出现"想了一堆、正文为 0"。本次通过统一提到 32768 缓解，没有关 thinking。
+  **2026-08-26 复现实证**：budget=128 时 `finish_reason=length`，
+  `reasoning_tokens=128, text_tokens=0`，可见输出 0 字符（空回答，失败模式坐实）；
+  budget=32768 时正常（5518 可见 token + 278 reasoning token）。
 - **9070 直连多轮 thinking 丢失**（§2.3）：vLLM 字段名问题。已无 agent 直连 9070
   （aider、OpenCode 均已切代理），此问题不再有实际影响；仅影响未来新加的直连客户端。
 - **G-Code**：待用户确认指什么。
