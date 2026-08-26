@@ -1,0 +1,54 @@
+{
+  "model": "Qwen3.6-27B-FP8",
+  "engine": "vLLM 0.21.0",
+  "backend": "TRITON_ATTN",
+  "gpu": "RTX PRO 6000",
+  "timestamp": "2026-08-26 11:17:52",
+  "benchmark": {
+    "tiny_64": {
+      "max_tokens": 64,
+      "ttft_avg": 0.0318,
+      "ttft_min": 0.0314,
+      "ttft_max": 0.0321,
+      "gen_rate_avg": 50.55,
+      "gen_rate_min": 50.53,
+      "gen_rate_max": 50.57
+    },
+    "small_256": {
+      "max_tokens": 256,
+      "ttft_avg": 0.0311,
+      "ttft_min": 0.0308,
+      "ttft_max": 0.0313,
+      "gen_rate_avg": 50.88,
+      "gen_rate_min": 50.87,
+      "gen_rate_max": 50.89
+    },
+    "medium_1024": {
+      "max_tokens": 1024,
+      "ttft_avg": 0.0429,
+      "ttft_min": 0.0429,
+      "ttft_max": 0.0429,
+      "gen_rate_avg": 50.87,
+      "gen_rate_min": 50.86,
+      "gen_rate_max": 50.87
+    },
+    "large_2048": {
+      "max_tokens": 2048,
+      "ttft_avg": 0.0435,
+      "ttft_min": 0.0429,
+      "ttft_max": 0.0441,
+      "gen_rate_avg": 50.81,
+      "gen_rate_min": 50.8,
+      "gen_rate_max": 50.82
+    },
+    "xlarge_4096": {
+      "max_tokens": 4096,
+      "ttft_avg": 0.0496,
+      "ttft_min": 0.0433,
+      "ttft_max": 0.056,
+      "gen_rate_avg": 50.7,
+      "gen_rate_min": 50.69,
+      "gen_rate_max": 50.71
+    }
+  }
+}
