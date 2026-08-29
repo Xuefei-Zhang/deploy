@@ -19,6 +19,8 @@ from .config import (
     ANTHROPIC_MODEL,
     OPENAI_MODEL,
     TEST_TIMEOUT,
+    CONNECT_TIMEOUT,
+    AGENT_TIMEOUT,
 )
 from .sse import (
     parse_anthropic_sse,
@@ -35,6 +37,8 @@ __all__ = [
     "ANTHROPIC_MODEL",
     "OPENAI_MODEL",
     "TEST_TIMEOUT",
+    "CONNECT_TIMEOUT",
+    "AGENT_TIMEOUT",
     "parse_anthropic_sse",
     "parse_openai_sse",
     "analyze_anthropic_stream",
