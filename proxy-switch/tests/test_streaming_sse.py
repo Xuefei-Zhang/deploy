@@ -99,7 +99,9 @@ class TestAnthropicStreaming:
                         {"role": "system", "content": "You are helpful."},
                         {"role": "user", "content": "Say hi."},
                     ],
-                    "max_tokens": 10,
+                    # 200: thinking models emit a thinking block before text;
+                    # a 10-token budget is fully consumed by thinking.
+                    "max_tokens": 200,
                     "stream": False,
                 },
                 headers=ANTHROPIC_HEADERS,
@@ -109,8 +111,10 @@ class TestAnthropicStreaming:
                 f"Got {resp.status_code}: {resp.text[:200]}"
             )
             data = resp.json()
-            content = data.get("content", [{}])[0]
-            assert content.get("type") == "text", "Expected text response"
+            blocks = data.get("content", [])
+            assert any(b.get("type") == "text" for b in blocks), (
+                f"Expected a text block, got {[b.get('type') for b in blocks]}"
+            )
 
     def test_system_as_list_of_content_blocks(self):
         """System parameter as a list of content blocks should not crash."""
@@ -124,7 +128,9 @@ class TestAnthropicStreaming:
                         {"type": "text", "text": "Be concise."},
                     ],
                     "messages": [{"role": "user", "content": "Say hi."}],
-                    "max_tokens": 10,
+                    # 200: thinking models emit a thinking block before text;
+                    # a 10-token budget is fully consumed by thinking.
+                    "max_tokens": 200,
                     "stream": False,
                 },
                 headers=ANTHROPIC_HEADERS,
@@ -133,8 +139,10 @@ class TestAnthropicStreaming:
                 f"System as list should work. Got {resp.status_code}: {resp.text[:200]}"
             )
             data = resp.json()
-            content = data.get("content", [{}])[0]
-            assert content.get("type") == "text"
+            blocks = data.get("content", [])
+            assert any(b.get("type") == "text" for b in blocks), (
+                f"Expected a text block, got {[b.get('type') for b in blocks]}"
+            )
 
     def test_system_as_list_with_system_in_array(self):
         """System as list + system messages in array should both be handled."""
@@ -203,7 +211,9 @@ class TestOpenAIStreaming:
                         {"role": "system", "content": "Reply in one word."},
                         {"role": "user", "content": "Hello"},
                     ],
-                    "max_tokens": 10,
+                    # 200: thinking models emit reasoning_content first;
+                    # a 10-token budget can leave content empty.
+                    "max_tokens": 200,
                     "stream": False,
                 },
                 headers=OPENAI_HEADERS,
@@ -211,7 +221,9 @@ class TestOpenAIStreaming:
             assert resp.status_code == 200
             data = resp.json()
             assert data.get("object") == "chat.completion"
-            content = data.get("choices", [{}])[0].get("message", {}).get("content", "")
+            content = (
+                data.get("choices", [{}])[0].get("message", {}).get("content") or ""
+            )
             assert len(content) > 0, "Expected non-empty content"
 
     def test_openai_streaming(self):
@@ -270,12 +282,16 @@ class TestMultiTurn:
                             ],
                         },
                     ],
-                    "max_tokens": 100,
+                    # 300: thinking models emit a thinking block before text;
+                    # a small budget can be fully consumed by thinking.
+                    "max_tokens": 300,
                     "stream": False,
                 },
                 headers=ANTHROPIC_HEADERS,
             )
             assert resp.status_code == 200, f"Got {resp.status_code}: {resp.text[:200]}"
             data = resp.json()
-            content = data.get("content", [{}])[0]
-            assert content.get("type") == "text"
+            blocks = data.get("content", [])
+            assert any(b.get("type") == "text" for b in blocks), (
+                f"Expected a text block, got {[b.get('type') for b in blocks]}"
+            )

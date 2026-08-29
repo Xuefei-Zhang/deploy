@@ -36,8 +36,12 @@ def _get(url: str, headers: dict = None) -> dict:
         return json.loads(resp.read().decode())
 
 
-def _post_chat(url: str, model: str, message: str = "Say hello", max_tokens: int = 10) -> dict:
-    """POST to chat/completions endpoint."""
+def _post_chat(url: str, model: str, message: str = "Say hello", max_tokens: int = 500) -> dict:
+    """POST to chat/completions endpoint.
+
+    max_tokens=500 (was 10): thinking models consume the token budget on
+    reasoning before producing content; 10 can leave message.content empty.
+    """
     data = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": message}],
