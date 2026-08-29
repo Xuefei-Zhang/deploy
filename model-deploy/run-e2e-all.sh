@@ -123,8 +123,10 @@ except:
     print('unknown')
 " 2>/dev/null || echo "unknown")
 
-        # Try to find the systemd service
-        for service in vllm-fp8 nvfp4 qwopus; do
+        # Try to find the systemd service.
+        # vllm-qwen38-fp8 is the current production (serves Qwen3.8-27B-FP8 as
+        # "Qwen3.6-27B-FP8"); list it first so detection picks it for restore.
+        for service in vllm-qwen38-fp8 vllm-fp8 nvfp4 qwopus; do
             if systemctl --user is-active "$service" >/dev/null 2>&1; then
                 PRODUCTION_SERVICE="$service"
                 break

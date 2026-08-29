@@ -110,3 +110,9 @@ After fix: `gh issue comment 27 --body "test" && gh issue close 27` should succe
 - **详情**: model-ready-check.sh 返回非零退出码
 - **处理**: 记录 escalation，跳过
 - **重试**: 下一轮自动重试
+
+## 2026-08-27T02:24:38Z
+- **类型**: 模型就绪检查失败
+- **详情**: model-ready-check.sh 返回非零退出码
+- **处理**: 记录 escalation，跳过
+- **重试**: 下一轮自动重试

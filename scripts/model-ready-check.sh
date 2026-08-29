@@ -17,6 +17,10 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")"/.. && pwd)"
 BACKEND_PORT=9070
 PROXY_PORT=15721
+# 9070 开机默认模型 (单占用者)。换默认模型时只需改这里。
+# 2026-08-27: vllm_fp8 -> qwen38_fp8 (Qwen3.8-27B-FP8 成为开机默认,
+# 对外 served name 仍为 Qwen3.6-27B-FP8)
+DEFAULT_MODEL_CLI="${DEFAULT_MODEL_CLI:-qwen38_fp8}"
 CHECK_ONLY=false
 
 while [[ $# -gt 0 ]]; do
@@ -88,10 +92,10 @@ fi
 log "Model stack not ready — attempting two-phase restore..."
 
 # Phase 1: Offload + restart vLLM (this also triggers register_litellm for proxy)
-log "Phase 1: Restarting vLLM..."
-vllm_fp8 stop 2>/dev/null || true
+log "Phase 1: Restarting $DEFAULT_MODEL_CLI..."
+"$DEFAULT_MODEL_CLI" stop 2>/dev/null || true
 sleep 5
-vllm_fp8 start 2>/dev/null || true
+"$DEFAULT_MODEL_CLI" start 2>/dev/null || true
 
 # Wait for vLLM to become healthy (up to 120s)
 log "Waiting for vLLM on port $BACKEND_PORT (max 120s)..."
@@ -109,7 +113,7 @@ for i in $(seq 1 24); do
 done
 
 # Phase 2: Verify proxy independently
-# Note: vllm_fp8 start calls register_litellm but it's non-fatal, so proxy may still be down
+# Note: $DEFAULT_MODEL_CLI start calls register_litellm but it's non-fatal, so proxy may still be down
 log "Phase 2: Verifying proxy on port $PROXY_PORT..."
 for i in $(seq 1 12); do
     sleep 5

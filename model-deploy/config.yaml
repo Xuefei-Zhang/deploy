@@ -212,3 +212,31 @@ profiles:
       mamba-full-memory-ratio: 0.8
       mamba-radix-cache-strategy: extra_buffer_lazy
       mamba-ssm-dtype: float32
+
+  # ── 8. Qwen3.8-27B-NVFP4 (SGLang, NVFP4, hybrid GDN) ─────
+  #    Unsloth compressed-tensors NVFP4 export. SM120 validated:
+  #    flashinfer attention backend + flashinfer 0.6.17 SM120 FP4 GEMM fix.
+  #    Based on: docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B
+  #    hw=rtx6000, quant=nvfp4-fp4-head, nodes=single, spec=none
+  sglang-qwen38-nvfp4-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B-NVFP4
+    port: 9070
+    systemd_service: sglang-qwen38-nvfp4
+    start_script: ~/deploy/sglang-qwen38-nvfp4-prod/sglang_qwen38_nvfp4
+    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B-NVFP4"
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.75
+      context-length: 262144
+      attention-backend: flashinfer
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 2048
+      mamba-full-memory-ratio: 0.8
+      mamba-radix-cache-strategy: extra_buffer_lazy
+      mamba-ssm-dtype: float32

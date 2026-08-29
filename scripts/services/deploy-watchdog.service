@@ -1,7 +1,12 @@
 [Unit]
 Description=Deploy Topology Watchdog — Auto-recovery for vLLM and LiteLLM
-After=vllm-fp8.service
-Wants=vllm-fp8.service
+# 2026-08-27: 不再 Wants=/After= 具体模型单元。Wants=vllm-fp8 会在开机时连带
+# 拉起 vllm-fp8（即使它本身 disabled），与开机默认模型 vllm-qwen38-fp8 抢
+# 端口 9070（2026-08-27 13:08 开机竞争实锤：两个 27B-FP8 同时加载，
+# vllm-fp8 后绑定失败 exit 1）。watchdog 的职责是"恢复"，不是"启动"——
+# 模型单元自己负责开机自启，watchdog 只负责掉下来之后拉起来。
+# 与 cc-switch-proxy.service 2026-08-27 的同类修复保持一致。
+After=network-online.target
 
 [Service]
 Type=simple

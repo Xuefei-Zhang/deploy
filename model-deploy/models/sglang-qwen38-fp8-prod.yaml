@@ -60,6 +60,19 @@ sglang:
   mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
   mamba_ssm_dtype: float32  # From model config.json
   enable_metrics: true
+  # ── 编译/内存控制 (2026-08-27: 32GB RAM 受限环境, 与 NVFP4 profile 一致) ──
+  # CUDA graph capture 阶段 Triton 并发编译会 +25GB 不可回收 → 32GB RAM 打爆
+  # 系统挂死（sglang-qwen38-nvfp4 实测）。禁用后内核运行时按需 JIT（有磁盘缓存）。
+  disable_prefill_cuda_graph: true
+  disable_decode_cuda_graph: true
+  disable_flashinfer_autotune: true
+  # 首次请求触发 FlashInfer 内核编译（单线程，可达 5min+），默认 watchdog=300s
+  # 会误判卡死自杀。调大到 900s；内核编译缓存落盘后实际不需要这么久。
+  watchdog_timeout: 900
+  # 2026-08-27 控制实验：与 sglang-qwen38-nvfp4 的 thinking-off 条件对齐，
+  # 使两 profile 除量化权重外配置完全一致（区分"引擎问题" vs "量化损伤"）。
+  # 实验结束后如无保留必要则移除本行。
+  default_chat_template_kwargs: '{"enable_thinking": false}'
 
 # ── LiteLLM proxy ──────────────────────────────────────────
 

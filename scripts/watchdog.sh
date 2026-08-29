@@ -26,6 +26,10 @@ PROXY_PORT=15721
 CHECK_INTERVAL=30
 MAX_RESTARTS=3
 RESTART_DELAY=30
+# 开机宽限期（秒）：系统启动后这段时间内，若目标模型单元还在 activating
+# （加载 27B 权重需要 60-120s+），watchdog 只等待、不 stop+start，
+# 避免与正在加载的模型抢 9070 / 抢 GPU 显存。
+BOOT_GRACE=300
 DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
 CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
@@ -71,8 +75,11 @@ set_desired_state() {
 }
 
 get_desired_model() {
-    # Which model CLI to restore. Defaults to vllm_fp8 (production) when the
+    # Which model CLI to restore. Defaults to the boot-default model when the
     # recorded file is missing or holds an unknown name.
+    # 2026-08-27: vllm_fp8 -> qwen38_fp8 (Qwen3.8-27B-FP8 成为开机默认,
+    # 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致; 换默认模型时两处都要改)
+    local DEFAULT_MODEL="qwen38_fp8"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
         local m
         m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
@@ -83,7 +90,7 @@ get_desired_model() {
             fi
         done
     fi
-    echo "vllm_fp8"
+    echo "$DEFAULT_MODEL"
 }
 
 # ── Current-Model Detection (self-learning) ──
@@ -95,19 +102,38 @@ detect_current_model() {
     local pid cmdline engine model_path
     pid=$(ss -tlnp 2>/dev/null | grep ":${BACKEND_PORT} " | grep -oP 'pid=\K[0-9]+' | head -1 || true)
     if [[ -z "$pid" ]]; then
-        return 1
-    fi
-    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-
-    # Determine engine
-    if echo "$cmdline" | grep -q "sglang serve\|sglang\.entrypoints"; then
-        engine="sglang"
-    elif echo "$cmdline" | grep -q "vllm serve\|vllm\.entrypoints"; then
-        engine="vllm"
-    elif echo "$cmdline" | grep -q "llama-server"; then
-        engine="llama"
+        # Fallback: 在 systemd user service 环境 (ProtectSystem=strict) 下
+        # ss 无法扫描 /proc/*/fd 解析 socket 归属, pid 列缺失。
+        # 改用: API /v1/models 的 root 字段 (模型路径) + pgrep 判引擎。
+        local root
+        root=$(curl -s -m 5 "http://localhost:${BACKEND_PORT}/v1/models" 2>/dev/null \
+               | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0].get('root') or '')" 2>/dev/null || true)
+        if [[ -z "$root" ]]; then
+            return 1
+        fi
+        if pgrep -f "sglang serve" >/dev/null 2>&1; then
+            engine="sglang"
+        elif pgrep -f "vllm serve" >/dev/null 2>&1; then
+            engine="vllm"
+        elif pgrep -f "llama-server" >/dev/null 2>&1; then
+            engine="llama"
+        else
+            return 1
+        fi
+        cmdline="$root"
     else
-        return 1
+        cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
+
+        # Determine engine
+        if echo "$cmdline" | grep -q "sglang serve\|sglang\.entrypoints"; then
+            engine="sglang"
+        elif echo "$cmdline" | grep -q "vllm serve\|vllm\.entrypoints"; then
+            engine="vllm"
+        elif echo "$cmdline" | grep -q "llama-server"; then
+            engine="llama"
+        else
+            return 1
+        fi
     fi
 
     # Match model path (most specific first!)
@@ -129,9 +155,12 @@ detect_current_model() {
 record_current_model() {
     # Refresh the recorded model while the backend is healthy, so the watchdog
     # always restores whatever was actually running (last-healthy-wins).
+    # 2026-08-27: 文件缺失时也必须写入 —— 旧逻辑只在"与当前记录不同"时写,
+    # 但文件缺失时 get_desired_model 返回默认值, 若默认值恰好等于在跑模型,
+    # 文件永远写不进去, 重启后 watchdog 只能靠硬编码默认值恢复。
     local m
     if m=$(detect_current_model); then
-        if [[ "$(get_desired_model)" != "$m" ]]; then
+        if [[ ! -f "$CURRENT_MODEL_FILE" ]] || [[ "$(get_desired_model)" != "$m" ]]; then
             echo "$m" > "$CURRENT_MODEL_FILE"
             log "Current model recorded: $m"
         fi
@@ -162,13 +191,48 @@ sys.exit(0 if r.get('healthy', False) else 1)
 
 # ── Recovery Actions ──
 
+# 开机宽限期内（模型服务还在加载权重时）不主动干预。
+# 2026-08-27 开机竞争: /tmp/.deploy-current-model 重启后被清空 → 默认模型
+# 回落 vllm_fp8 → watchdog 在 qwen38 还在加载时 stop+start 了 vllm_fp8，
+# 两个 27B 同时在 GPU 上加载抢 9070。
+boot_grace_active() {
+    # 系统启动至今的秒数 < BOOT_GRACE 即处于宽限期
+    local uptime_s
+    uptime_s=$(cut -d' ' -f1 /proc/uptime)
+    uptime_s="${uptime_s%%.*}"   # /proc/uptime 是浮点, 取整数部分
+    [[ "$uptime_s" =~ ^[0-9]+$ ]] || return 1
+    [[ "$uptime_s" -lt "$BOOT_GRACE" ]]
+}
+
+any_model_activating() {
+    # 任一已知模型单元正在 activating（加载权重中）。
+    # 注意 CLI 名与单元名不一一对应，这里直接枚举单元名。
+    local unit st
+    for unit in vllm-fp8 vllm-qwen38-fp8 sglang-qwen38-nvfp4; do
+        st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
+        [[ "$st" == "activating" ]] && return 0
+    done
+    return 1
+}
+
 restart_vllm() {
     local model
     model=$(get_desired_model)
+    # 宽限期内: 任一模型单元还在加载时只等待, 不 stop+start
+    if boot_grace_active && any_model_activating; then
+        log "Boot grace: model unit still loading — waiting instead of restart"
+        return 0
+    fi
     log "Attempting vLLM restart (model=$model)..."
+    # CLI stop 会把 desired-state 写成 "stopped"（CLI 的契约）。
+    # 恢复路径必须显式改回 "running"，否则 start 失败后 watchdog 会
+    # 一直 "skipping recovery" 自我毒害（2026-08-27 13:12 日志实锤）。
+    set_desired_state "running"
     "$model" stop 2>/dev/null || true
+    set_desired_state "running"
     sleep 5
     "$model" start 2>/dev/null || {
+        set_desired_state "running"
         log "ERROR: vLLM start failed (model=$model)"
         return 1
     }

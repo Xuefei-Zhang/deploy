@@ -39,4 +39,9 @@ sglang serve \
   --mamba-full-memory-ratio 0.8 \
   --mamba-radix-cache-strategy extra_buffer_lazy \
   --mamba-ssm-dtype float32 \
+  --disable-prefill-cuda-graph \
+  --disable-decode-cuda-graph \
+  --disable-flashinfer-autotune \
+  --watchdog-timeout 900 \
+  --default-chat-template-kwargs '{"enable_thinking": false}' \
   --enable-metrics
