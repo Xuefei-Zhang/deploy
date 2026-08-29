@@ -1,0 +1,79 @@
+# langfuse-prod/docker-compose.yml
+# Self-hosted Langfuse for LLM agent observability
+# Port 3001 — web UI + API
+#
+# Usage:
+#   cd ~/deploy/langfuse-prod
+#   docker compose up -d
+#   docker compose logs -f langfuse   # watch startup
+#
+# First-time setup:
+#   1. Open http://localhost:3001
+#   2. Create admin account
+#   3. Create project → get API keys (pk-... / sk-...)
+#   4. Set LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY in .env
+#   5. Restart LiteLLM proxy
+
+services:
+  langfuse-db:
+    image: postgres:17-alpine
+    container_name: langfuse-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: langfuse
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse-deploy-pw
+    volumes:
+      - langfuse-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  langfuse-redis:
+    image: redis:8-alpine
+    container_name: langfuse-redis
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  langfuse:
+    image: langfuse/langfuse:latest
+    container_name: langfuse
+    restart: unless-stopped
+    depends_on:
+      langfuse-db:
+        condition: service_healthy
+      langfuse-redis:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      # ── Database ──────────────────────────────────────────
+      DATABASE_URL: postgresql://langfuse:langfuse-deploy-pw@langfuse-db:5432/langfuse
+      # ── Redis ─────────────────────────────────────────────
+      REDIS_HOST: langfuse-redis
+      REDIS_PORT: 6379
+      # ── Auth ──────────────────────────────────────────────
+      # Generate with: openssl rand -base64 32
+      LANGFUSE_NEXT_AUTH_SECRET: "c2FsdC1sYW5nZnVzZS1kZXBsb3ktc2VjcmV0LWtleS0yMDI2"
+      LANGFUSE_NEXT_AUTH_URL: "http://localhost:3001"
+      # ── Init (first boot only — creates org + project) ────
+      LANGFUSE_INIT_ORG_ID: "deploy-org"
+      LANGFUSE_INIT_ORG_NAME: "deploy"
+      LANGFUSE_INIT_PROJECT_NAME: "deploy-llm"
+      # ── Self-hosted mode ──────────────────────────────────
+      LANGFUSE_SELF_HOSTED: "true"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/api/public/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+volumes:
+  langfuse-db-data:
