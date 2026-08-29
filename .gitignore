@@ -54,3 +54,9 @@ proxy-switch/sse-dedup-proxy.py
 .loopx/
 .codex/
 logs/
+.aider*
+
+# Agent tooling metadata
+.agents/
+.omo/
+skills-lock.json
