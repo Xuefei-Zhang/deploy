@@ -31,3 +31,26 @@ A vLLM scheduler flag (`--async-scheduling`) that overlaps scheduling with execu
 
 **Restore target**:
 The model profile that was running on port 9070 before a test began, and which must be running and routing-verified after the test ends.
+
+**Production default model**:
+The model deployment that boots by default on port 9070 and serves all agents. Currently the Qwen3.8-27B-FP8 deployment (unit `vllm-qwen38-fp8`). Identified by its deployment unit, not by model file — if the default is re-pointed, this term follows.
+_Avoid_: "the model" (ambiguous — 14 deployments exist), "Qwen3.6-27B" (that is the serving alias, not the weights)
+
+**Serving alias**:
+`Qwen3.6-27B-FP8` — the single fixed public model name in the LiteLLM proxy template. It always means "whatever model is currently loaded on 9070", independent of the actual weights (e.g. it currently fronts Qwen3.8-27B-FP8 weights). Agents call the alias; they never call weight names.
+
+### CI & Testing
+
+**默认测试 (Default test tier)**:
+The non-invasive tier in ci.yml that runs on every push/PR to main and on manual dispatch. Two jobs: `validate` (drift gate, syntax checks, pure-unit tests, on a cloud runner) and `prod-chain` (observes the live LiteLLM/vLLM chain via smoke + SSE + e2e_streaming; never swaps models; when production is down it skips with a warning instead of failing).
+_Avoid_: "smoke CI" (that is a test inside the tier, not the tier), "block" (legacy wording, do not use)
+
+**常规集 (Regular set)**:
+The profile set the daily model-ci schedule (04:00 UTC) runs invasively and serially. Currently exactly qwen38-fp8-prod + vllm-prod.
+_Avoid_: conflating with the full matrix or with the default test tier
+
+**全矩阵 (Full matrix)**:
+The manually triggered model-ci run (workflow_dispatch, input profiles=all) covering every ci_status=active profile plus the watch profiles, whose failures are non-blocking.
+
+**Watch profile**:
+A profile marked ci_status=watch in model-deploy/models/*.yaml — known unstable (may crash the host or hang the agent after deploy). Included in the full matrix, but its failure does not fail the run. Currently qwen35-9b-prod and qwen25-14b-1m-prod.
