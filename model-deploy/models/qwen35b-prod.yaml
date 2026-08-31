@@ -6,6 +6,9 @@ id: qwen35b-prod
 folder: qwen35b-prod
 description: llama.cpp with Qwen3.6-35B-A3B-GGUF, no proxy layer (direct connection)
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: disabled   # OOM-excluded (35B > 48GB GPU)
+
 model:
   display_name: Qwen3.6-35B-A3B-GGUF
   path: /home/xuefeiz2/models/Qwen3.6-35B-A3B-GGUF/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf

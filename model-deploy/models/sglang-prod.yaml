@@ -11,6 +11,9 @@ id: sglang-prod
 folder: sglang-prod
 description: SGLang with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: active
+
 # ── Model identity ──────────────────────────────────────────
 
 model:

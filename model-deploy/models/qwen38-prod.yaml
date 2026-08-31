@@ -13,6 +13,9 @@ id: qwen38-prod
 folder: qwen38-prod
 description: vLLM with Qwen3.8-27B (BF16, multimodal), alias Qwen3.6-27B-FP8
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: disabled   # BF16 — intentionally off, must never run
+
 # ── Model identity ──────────────────────────────────────────
 
 model:

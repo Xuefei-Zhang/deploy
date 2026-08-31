@@ -10,6 +10,9 @@ id: qwen35-9b-prod
 folder: qwen35-9b-prod
 description: vLLM with Qwen3.5-9B (BF16, multimodal), own served name
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: watch   # known unstable
+
 # ── Model identity ──────────────────────────────────────────
 
 model:

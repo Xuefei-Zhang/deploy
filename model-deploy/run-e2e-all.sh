@@ -5,20 +5,33 @@
 # Cycles through model profiles, deploying each to port 9070,
 # running the full proxy test suite, and generating per-model reports.
 #
-# Fail-fast: stops on first failure.
+# CI tiering — profile selection is read DIRECTLY from
+# model-deploy/models/*.yaml (ci_status: active | watch | disabled,
+# ci_regular: true). No j2 template plumbing is involved.
+#
+#   Selection source : first positional argument, else $PROFILES env var.
+#   Selection values :
+#       (empty/omitted) -> the regular set (ci_regular: true)
+#       "all"           -> every profile with ci_status in {active, watch}
+#       comma list      -> exactly those profiles, in the given order
+#   Selecting a profile whose ci_status is "disabled" is an error (exit 2).
+#
+# Exit code is determined ONLY by ci_status=active profiles:
+#   - an active profile failing/timing out  -> non-zero exit (fail-fast).
+#   - a watch profile failing/timing out    -> logged as non-blocking
+#     ("watch: <profile> FAILED (non-blocking, known-unstable)"), the run
+#     continues, and the overall exit stays 0 if all active profiles passed.
+#
+# --list: print the resolved profile list (with statuses) and exit 0 WITHOUT
+#   touching GPU, vLLM, or any service. This is the only read-only mode.
 # ──────────────────────────────────────────────────────────────
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 DEPLOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+MODELS_DIR="${SCRIPT_DIR}/models"
 REPORT_DIR="/tmp/e2e-reports"
 LOG_FILE="/tmp/e2e-orchestrator.log"
-
-# Profiles to test (lightest to heaviest)
-# Note: qwen35b-prod removed — OOM on this machine (35B model > 48GB GPU)
-PROFILES=(
-    "qwopus-prod"
-)
 
 # Timeout per profile (10 minutes = 600 seconds)
 PROFILE_TIMEOUT=600
@@ -49,6 +62,145 @@ log_warn() {
 
 log_info() {
     log "${BLUE}▸ $*${NC}"
+}
+
+# ──────────────────────────────────────────────────────────────
+# Profile resolution (CI tiering)
+#
+# Reads ci_status/ci_regular straight out of model-deploy/models/*.yaml via
+# python3 + yaml. On success populates RESOLVED_PROFILES / RESOLVED_STATUS /
+# RESOLVED_REGULAR (parallel arrays, in run order). Exits 2 on an invalid
+# selection (disabled profile, unknown profile, or nothing to select).
+# ──────────────────────────────────────────────────────────────
+RESOLVED_PROFILES=()
+RESOLVED_STATUS=()
+RESOLVED_REGULAR=()
+
+resolve_profiles() {
+    local mode="$1" select_arg="$2"
+    local out rc
+    set +e
+    out="$(python3 - "$mode" "$select_arg" "$MODELS_DIR" <<'PY'
+import sys
+from pathlib import Path
+import yaml
+
+mode, select_arg, models_dir = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+
+def fail(msg):
+    sys.stderr.write(msg + "\n")
+    sys.exit(2)
+
+profiles = {}
+for yml in sorted(models_dir.glob("*.yaml")):
+    try:
+        data = yaml.safe_load(yml.read_text())
+    except Exception as e:
+        fail("Failed to parse %s: %s" % (yml.name, e))
+    if not isinstance(data, dict) or "id" not in data:
+        continue
+    profiles[data["id"]] = {
+        "status": data.get("ci_status"),
+        "regular": bool(data.get("ci_regular", False)),
+    }
+
+avail = ", ".join(sorted(profiles))
+
+if mode == "explicit":
+    names = [n.strip() for n in select_arg.split(",") if n.strip()]
+    if not names:
+        fail("Error: empty profile list (got: %r)" % select_arg)
+    ordered = []
+    for n in names:
+        if n not in profiles:
+            fail("Error: profile '%s' not found. Available: %s" % (n, avail))
+        if profiles[n]["status"] == "disabled":
+            fail("Error: profile '%s' has ci_status: disabled - it must never run. "
+                 "Remove it from the selection." % n)
+        ordered.append(n)
+elif mode == "all":
+    # active + watch: every explicitly-runnable profile. Profiles without a
+    # ci_status (e.g. the frozen/untracked nvfp4 profile) are excluded.
+    ordered = sorted(
+        (p for p in profiles if profiles[p]["status"] in ("active", "watch")),
+        key=lambda p: (0 if profiles[p]["status"] == "active" else 1, p),
+    )
+elif mode == "regular":
+    ordered = sorted(p for p in profiles if profiles[p]["regular"])
+else:
+    fail("internal: bad mode %r" % mode)
+
+if not ordered:
+    fail("No profiles selected for mode '%s' (check ci_status/ci_regular in %s)"
+         % (mode, models_dir))
+
+for p in ordered:
+    print("%s\t%s\t%s" % (p, profiles[p]["status"] or "none",
+                          "1" if profiles[p]["regular"] else "0"))
+PY
+)"
+    rc=$?
+    set -euo pipefail
+    if [ "$rc" -ne 0 ]; then
+        # python already printed the specific error to stderr
+        exit "$rc"
+    fi
+
+    RESOLVED_PROFILES=()
+    RESOLVED_STATUS=()
+    RESOLVED_REGULAR=()
+    local name status regular
+    while IFS=$'\t' read -r name status regular; do
+        [ -z "$name" ] && continue
+        RESOLVED_PROFILES+=("$name")
+        RESOLVED_STATUS+=("$status")
+        RESOLVED_REGULAR+=("$regular")
+    done <<< "$out"
+}
+
+# Print the resolved plan for the full run. Called after detect_production,
+# so it reports what will be restored at the end.
+print_plan() {
+    log_info "=== Resolved CI plan ==="
+    log_info "Profiles to test (in order):"
+    local i n st reg tag
+    for i in "${!RESOLVED_PROFILES[@]}"; do
+        n="${RESOLVED_PROFILES[$i]}"; st="${RESOLVED_STATUS[$i]}"; reg="${RESOLVED_REGULAR[$i]}"
+        tag=""; [ "$reg" = "1" ] && tag=" (regular)"
+        log_info "  $((i+1)). ${n} [ci_status=${st}${tag}]"
+    done
+    log_info "Will restore at end: service=${PRODUCTION_SERVICE:-<none>}  model=${PRODUCTION_MODEL:-<none>}"
+}
+
+# --list: print the resolved selection and exit 0. Strictly read-only: no GPU,
+# vLLM, or service is touched, and no log/report files are written.
+print_list() {
+    printf 'Resolved profile selection\n'
+    printf '  mode:   %s\n' "$MODE"
+    printf '  source: %s\n' "$SELECT_SOURCE"
+    printf '\n'
+    printf '  %-28s  %-10s  %s\n' "PROFILE" "ci_status" "regular"
+    local i n st reg
+    for i in "${!RESOLVED_PROFILES[@]}"; do
+        n="${RESOLVED_PROFILES[$i]}"; st="${RESOLVED_STATUS[$i]}"; reg="${RESOLVED_REGULAR[$i]}"
+        printf '  %-28s  %-10s  %s\n' "$n" "$st" "$([ "$reg" = "1" ] && echo yes || echo no)"
+    done
+    printf '\n  %d profile(s). Read-only --list: no GPU/vLLM/service touched; production restore target is probed at run time.\n' "${#RESOLVED_PROFILES[@]}"
+}
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") [profile-selection] [--list]
+
+Arguments:
+  profile-selection   comma-separated list, "all", or omit (-> regular set).
+                      Taken from the first positional argument, else \$PROFILES.
+  --list              print the resolved profile list + statuses and exit 0.
+                      Read-only: touches no GPU/vLLM/service.
+
+Exit code reflects ONLY ci_status=active profiles; watch failures are
+non-blocking. Selecting a ci_status:disabled profile exits 2.
+EOF
 }
 
 # ──────────────────────────────────────────────────────────────
@@ -240,6 +392,60 @@ run_profile() {
 # Main
 # ──────────────────────────────────────────────────────────────
 main() {
+    local arg
+    local POSITIONAL="" LIST_MODE=0
+    for arg in "$@"; do
+        case "$arg" in
+            --list)
+                LIST_MODE=1
+                ;;
+            -h|--help)
+                usage
+                exit 0
+                ;;
+            --*)
+                echo "Error: unknown option: $arg" >&2
+                usage >&2
+                exit 2
+                ;;
+            *)
+                if [ -z "$POSITIONAL" ]; then
+                    POSITIONAL="$arg"
+                else
+                    echo "Error: unexpected extra argument: $arg (expected at most one profile selection)" >&2
+                    usage >&2
+                    exit 2
+                fi
+                ;;
+        esac
+    done
+
+    # Selection source: first positional argument, else $PROFILES env var.
+    local SELECT_ARG SELECT_SOURCE MODE
+    if [ -n "$POSITIONAL" ]; then
+        SELECT_ARG="$POSITIONAL"; SELECT_SOURCE="positional argument"
+    elif [ -n "${PROFILES:-}" ]; then
+        SELECT_ARG="$PROFILES"; SELECT_SOURCE="PROFILES env var"
+    else
+        SELECT_ARG=""; SELECT_SOURCE="(none -> default regular set)"
+    fi
+
+    if [ -z "$SELECT_ARG" ]; then
+        MODE="regular"
+    elif [ "$SELECT_ARG" = "all" ]; then
+        MODE="all"
+    else
+        MODE="explicit"
+    fi
+
+    resolve_profiles "$MODE" "$SELECT_ARG"
+
+    if [ "$LIST_MODE" -eq 1 ]; then
+        print_list
+        exit 0
+    fi
+
+    # ── Full run ──────────────────────────────────────────────
     echo "╔══════════════════════════════════════════════════════════╗"
     echo "║          E2E Full Serial Deployment Pipeline             ║"
     echo "╚══════════════════════════════════════════════════════════╝"
@@ -247,7 +453,7 @@ main() {
 
     log_info "Deploy directory: ${DEPLOY_DIR}"
     log_info "Report directory: ${REPORT_DIR}"
-    log_info "Profiles to test: ${PROFILES[*]}"
+    log_info "Profiles to test: ${RESOLVED_PROFILES[*]}"
     log_info "Timeout per profile: ${PROFILE_TIMEOUT}s"
     echo ""
 
@@ -258,10 +464,11 @@ main() {
     # Initialize log
     echo "" > "$LOG_FILE"
 
-    local exit_code=0
-
     # Phase 1: Detect production
     detect_production
+
+    # Print the resolved plan (profiles + statuses + restore target)
+    print_plan
 
     # Phase 2: Offload
     offload_production || {
@@ -269,15 +476,32 @@ main() {
         exit 1
     }
 
-    # Phase 3: Run profiles (fail-fast)
-    for profile in "${PROFILES[@]}"; do
-        if ! run_profile "$profile"; then
-            log_error "Pipeline failed at profile: ${profile}"
-            exit_code=1
-            break  # Fail-fast
+    # Phase 3: Run profiles (tier-aware; fail-fast on active failure)
+    local ACTIVE_FAIL=0 WATCH_FAIL=0
+    local i profile st rc
+    for i in "${!RESOLVED_PROFILES[@]}"; do
+        profile="${RESOLVED_PROFILES[$i]}"
+        st="${RESOLVED_STATUS[$i]}"
+        rc=0
+        run_profile "$profile" || rc=$?
+
+        if [ "$st" = "watch" ]; then
+            if [ $rc -ne 0 ]; then
+                log_warn "watch: ${profile} FAILED (non-blocking, known-unstable)"
+                WATCH_FAIL=1
+            else
+                log_success "watch: ${profile} passed"
+            fi
+        else
+            # active (or un-tiered): blocking — a failure fails the run
+            if [ $rc -ne 0 ]; then
+                log_error "Active profile ${profile} FAILED — marking run as failed"
+                ACTIVE_FAIL=1
+                break  # Fail-fast (preserved from the original pipeline)
+            fi
         fi
 
-        # GPU reset between profiles
+        # GPU reset between profiles (as in the original)
         gpu_reset
     done
 
@@ -287,15 +511,21 @@ main() {
     # Summary
     echo ""
     log_info "=== Pipeline Summary ==="
-    if [ $exit_code -eq 0 ]; then
-        log_success "All profiles passed!"
+    if [ $ACTIVE_FAIL -eq 0 ]; then
+        log_success "All active profiles passed!"
     else
-        log_error "Pipeline failed"
+        log_error "Run failed: one or more active profiles failed"
+    fi
+    if [ $WATCH_FAIL -ne 0 ]; then
+        log_warn "Watch profile(s) failed (non-blocking, known-unstable)"
     fi
     log_info "Reports saved to: ${REPORT_DIR}"
     log_info "Log file: ${LOG_FILE}"
 
-    exit $exit_code
+    if [ $ACTIVE_FAIL -ne 0 ]; then
+        exit 1
+    fi
+    exit 0
 }
 
 # Run main

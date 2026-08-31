@@ -12,6 +12,10 @@ id: qwen38-fp8-prod
 folder: qwen38-fp8-prod
 description: vLLM with Qwen3.8-27B-FP8 (multimodal), alias Qwen3.6-27B-FP8
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: active
+ci_regular: true
+
 # ── Model identity ──────────────────────────────────────────
 
 model:

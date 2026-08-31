@@ -11,6 +11,10 @@ id: vllm-prod
 folder: vllm-prod
 description: vLLM with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: active
+ci_regular: true
+
 # ── Model identity ──────────────────────────────────────────
 
 model:

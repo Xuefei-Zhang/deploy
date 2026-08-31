@@ -13,6 +13,9 @@ id: sglang-qwen38-prod
 folder: sglang-qwen38-prod
 description: SGLang with Qwen3.8-27B (BF16, hybrid GDN), cc-switch proxy (15721) + LiteLLM mode switch
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: disabled   # BF16 — intentionally off, must never run
+
 # ── Model identity ──────────────────────────────────────────
 
 model:
