@@ -1,5 +1,5 @@
 [Unit]
-Description=vLLM Qwen3.6-27B-FP8 (TRITON_ATTN)
+Description=vLLM Qwen3.8-27B-FP8 (TRITON_ATTN)
 After=network-online.target nvidia-driver.service
 Wants=network-online.target
 

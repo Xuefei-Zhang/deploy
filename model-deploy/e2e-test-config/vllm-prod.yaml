@@ -2,7 +2,7 @@
 # vllm-prod — e2e test config (generated from model.yaml, do not edit)
 # ──────────────────────────────────────────────────────────────
 name: vllm-prod
-description: vLLM with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+description: vLLM with Qwen3.8-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
 
 hardware:
   min_gpu_memory_gb: 28
@@ -17,23 +17,24 @@ hardware:
 
 deploy:
   engine: vllm
-  model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+  model_path: /home/xuefeiz2/models/Qwen3.8-27B-FP8
   port: 9070
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen3.6-27B-FP8
-  chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
+  chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
   proxy:
     enabled: true
     type: litellm
   args:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
-    gpu-memory-utilization: 0.7
+    gpu-memory-utilization: 0.85
     max-model-len: 262144
     kv-cache-dtype: fp8
     quantization: fp8
     enable-auto-tool-choice: true
     tool-call-parser: qwen3_coder
+    reasoning-parser: qwen3
     enable-chunked-prefill: true
     enable-prefix-caching: true
     max-num-seqs: 8
@@ -112,11 +113,11 @@ offload:
   stop_systemd_service: vllm-fp8
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 "
+  force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-fp8
-  stop_force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 "
+  stop_force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
   restore_systemd_service: vllm-fp8
   restore_wait_seconds: 180
