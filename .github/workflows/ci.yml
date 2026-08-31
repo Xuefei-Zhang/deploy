@@ -1,0 +1,216 @@
+# ──────────────────────────────────────────────────────────────
+# CI (default test) — NON-invasive.
+#
+# Observes the live production chain (vLLM :9070 + LiteLLM :15721).
+# It never swaps models, never offloads, never restarts anything.
+# If production is down (e.g. mid-swap during a model-ci.yml
+# window), the prod-chain job prints a warning and passes.
+#
+# Invasive model swap/restore CI lives in model-ci.yml.
+# Failure notifications are gated on the repo variable CI_NOTIFY
+# (unset/anything-but-'true' = no issue is created).
+# ──────────────────────────────────────────────────────────────
+
+name: CI (default test)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  # ─── Job 1: validate (cloud, no GPU, no live endpoints) ─────
+  validate:
+    name: Validate (drift + syntax + pure-unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: pip install 'pytest>=8.0,<9' pyyaml jinja2 aiohttp
+
+      - name: Drift gate (generated artifacts must match models/*.yaml)
+        run: python3 model-deploy/generate-artifacts.py --check
+
+      - name: Shell syntax check (run-e2e-all.sh)
+        run: bash -n model-deploy/run-e2e-all.sh
+
+      - name: Profile selection contract (--list, strictly read-only)
+        run: |
+          bash model-deploy/run-e2e-all.sh --list
+          PROFILES=all bash model-deploy/run-e2e-all.sh --list
+
+      - name: Python syntax check (e2e_streaming modules)
+        run: |
+          python3 -m py_compile \
+            e2e_streaming/__init__.py \
+            e2e_streaming/__main__.py \
+            e2e_streaming/config.py \
+            e2e_streaming/sse.py \
+            e2e_streaming/tests/__init__.py \
+            e2e_streaming/tests/test_anthropic.py \
+            e2e_streaming/tests/test_openai.py \
+            e2e_streaming/tests/test_multi_agent.py \
+            e2e_streaming/tests/test_scenarios.py \
+            e2e_streaming/tests/test_jcode.py \
+            e2e_streaming/tests/test_diagnostic.py
+          echo "✅ e2e_streaming modules compile"
+
+      - name: Run pure-unit tests (never touch 9070/15721)
+        run: |
+          cd proxy-switch
+          python3 -m pytest \
+            tests/test_backend_detect.py \
+            tests/test_generate_litellm_config.py \
+            tests/test_generate_regression.py \
+            tests/test_load_profile.py \
+            tests/test_model_mapping.py \
+            tests/test_resolve_model.py \
+            tests/test_health_check.py \
+            tests/test_litellm_lifecycle.py \
+            tests/test_cc_switch_proxy.py \
+            tests/test_sub_agent_test.py \
+            -v --tb=short
+
+  # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
+  prod-chain:
+    name: Prod chain (live, observe-only)
+    runs-on: [self-hosted, gpu, linux]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe production chain
+        run: |
+          vllm_ok=0
+          proxy_ok=0
+          curl -sf --max-time 10 http://127.0.0.1:9070/v1/models > /dev/null && vllm_ok=1
+          curl -sf --max-time 10 -H "Authorization: Bearer sk-litellm-proxy" http://127.0.0.1:15721/v1/models > /dev/null && proxy_ok=1
+          if [ "$vllm_ok" = "1" ] && [ "$proxy_ok" = "1" ]; then
+            echo "✅ Production chain up (vLLM :9070, LiteLLM :15721)"
+            echo "PROD_UP=true" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ production chain down - skipping prod-chain (non-failure)"
+            echo "   vLLM 127.0.0.1:9070     -> $([ "$vllm_ok" = 1 ] && echo up || echo DOWN)"
+            echo "   LiteLLM 127.0.0.1:15721 -> $([ "$proxy_ok" = 1 ] && echo up || echo DOWN)"
+            echo "   (production may be mid-swap during a model-ci window)"
+          fi
+
+      - name: Set up Python venv
+        if: env.PROD_UP == 'true'
+        run: |
+          python3 -m venv .venv-ci
+          echo "${{ github.workspace }}/.venv-ci/bin" >> $GITHUB_PATH
+
+      - name: Install dependencies
+        if: env.PROD_UP == 'true'
+        run: pip install pytest pyyaml openai httpx
+
+      - name: Run live proxy smoke tests
+        if: env.PROD_UP == 'true'
+        run: |
+          cd proxy-switch
+          python3 -m pytest tests/test_smoke.py -v --tb=short
+
+      - name: Run SSE streaming integrity tests
+        if: env.PROD_UP == 'true'
+        run: |
+          cd proxy-switch
+          PYTHONPATH="${{ github.workspace }}/proxy-switch:$PYTHONPATH" \
+          python3 -m pytest tests/test_streaming_sse.py -v --tb=short
+
+      - name: Run chain link tests (e2e_streaming)
+        if: env.PROD_UP == 'true'
+        run: |
+          PYTHONPATH="${{ github.workspace }}:$PYTHONPATH" \
+          python3 -m e2e_streaming --json /tmp/chain-test-report.json
+
+      - name: Upload chain test report
+        if: always() && hashFiles('/tmp/chain-test-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-test-report
+          path: /tmp/chain-test-report.json
+
+  # ─── Job 3: notify (issue on failure, gated on CI_NOTIFY) ───
+  notify:
+    name: Notify on failure
+    needs: [validate, prod-chain]
+    if: failure() && vars.CI_NOTIFY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create failure issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { execSync } = require('child_process');
+
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const apiBase = `https://api.github.com/repos/${context.repo.owner}/${context.repo.repo}`;
+            const token = process.env.GITHUB_TOKEN;
+
+            let failedJobs = [];
+            let logSnippet = '(log fetch unavailable)';
+            try {
+              const res = await github.rest.actions.listJobsForWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.runId,
+                filter: 'failure',
+              });
+              const failed = res.data.jobs || [];
+              failedJobs = failed.map((j) => j.name);
+              const first = failed[0];
+              if (first) {
+                const cmd =
+                  `curl -sfL --max-time 60 -H "Authorization: Bearer ${token}" ` +
+                  `"${apiBase}/actions/jobs/${first.id}/logs" -o /tmp/faillogs.zip ` +
+                  '&& unzip -p /tmp/faillogs.zip > /tmp/faillog.txt ' +
+                  '&& if grep -q ::error /tmp/faillog.txt; then ' +
+                  'grep -m1 -B5 -A35 ::error /tmp/faillog.txt | head -50; ' +
+                  'else tail -40 /tmp/faillog.txt; fi > /tmp/failsnippet.txt';
+                execSync(cmd, { timeout: 120000 });
+                logSnippet = fs.readFileSync('/tmp/failsnippet.txt', 'utf8').trim();
+              }
+            } catch (e) {
+              console.log(`job-log fetch failed (best effort): ${e.message}`);
+            }
+
+            const title = `[ci] ci.yml failed: ${failedJobs.join(', ') || 'unknown job'}`;
+            const body = [
+              'CI run failed.',
+              '',
+              `**Run:** ${runUrl}`,
+              `**Branch:** \`${context.ref}\``,
+              `**SHA:** \`${context.sha}\``,
+              `**Failed jobs:** ${failedJobs.length ? failedJobs.map((j) => `\`${j}\``).join(', ') : '(could not list)'}`,
+              '',
+              '### Failing log excerpt (~40 lines, best effort)',
+              '```',
+              logSnippet || '(empty)',
+              '```',
+            ].join('\n');
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['proxy-ci', 'failure'],
+            });
