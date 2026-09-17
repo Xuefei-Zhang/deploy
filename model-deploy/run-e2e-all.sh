@@ -323,33 +323,60 @@ offload_production() {
 # ──────────────────────────────────────────────────────────────
 # Phase 4: Restore production
 # ──────────────────────────────────────────────────────────────
+# RESTORE_OK tracks whether production was restored (or did not need
+# restoring). AGENTS.md Phase 3: regardless of test outcome the system
+# MUST be restored and VERIFIED; an unverified restore fails the run
+# even when all tests passed ("all green but broken" guard).
+RESTORE_OK=true
+
 restore_production() {
     log_info "=== Phase 4: Restoring production model ==="
+    RESTORE_OK=true
 
     if [ -n "$PRODUCTION_SERVICE" ]; then
         log_info "Starting service: ${PRODUCTION_SERVICE}"
-        systemctl --user start "$PRODUCTION_SERVICE" 2>/dev/null || {
-            log_warn "Failed to start service ${PRODUCTION_SERVICE}"
-            return 0  # Don't fail the whole pipeline for this
-        }
+        if ! systemctl --user start "$PRODUCTION_SERVICE" 2>/dev/null; then
+            log_error "Failed to start service ${PRODUCTION_SERVICE}"
+            RESTORE_OK=false
+            return 1
+        fi
 
-        log_info "Waiting for production model to be ready..."
-        local timeout=180
+        log_info "Waiting for production model to be ready (max 180s)..."
         local start=$(date +%s)
         while true; do
             if curl -sf http://localhost:9070/v1/models >/dev/null 2>&1; then
-                log_success "Production model restored"
-                return 0
+                # Verify the RESTORED model is the one we offloaded
+                # (AGENTS.md Phase 3.4: verify restored model is healthy).
+                local restored
+                restored=$(curl -sf http://localhost:9070/v1/models 2>/dev/null | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    print(data['data'][0].get('id', 'unknown') if data.get('data') else 'unknown')
+except Exception:
+    print('unknown')
+" 2>/dev/null || echo "unknown")
+                if [ "$restored" = "$PRODUCTION_MODEL" ]; then
+                    log_success "Production model restored and verified: ${PRODUCTION_MODEL}"
+                    return 0
+                fi
+                log_error "Port 9070 is up but serves '${restored}', expected '${PRODUCTION_MODEL}'"
+                RESTORE_OK=false
+                return 1
             fi
-            if [ $(( $(date +%s) - start )) -gt $timeout ]; then
-                log_warn "Production model not ready after ${timeout}s"
-                return 0
+            if [ $(( $(date +%s) - start )) -gt 180 ]; then
+                log_error "Production model not ready after 180s"
+                RESTORE_OK=false
+                return 1
             fi
             sleep 5
         done
     else
         log_info "No production service to restore"
+        log_warn "NOTE: production was down before the run; 9070 is left as-is. Verify manually."
+        RESTORE_OK=false
     fi
+    return 0
 }
 
 # ──────────────────────────────────────────────────────────────
@@ -519,10 +546,16 @@ main() {
     if [ $WATCH_FAIL -ne 0 ]; then
         log_warn "Watch profile(s) failed (non-blocking, known-unstable)"
     fi
+    if [ "$RESTORE_OK" != true ]; then
+        log_error "RESTORE FAILED — production was not restored/verified. The machine may be left in a broken state; check 9070 NOW."
+    fi
     log_info "Reports saved to: ${REPORT_DIR}"
     log_info "Log file: ${LOG_FILE}"
 
     if [ $ACTIVE_FAIL -ne 0 ]; then
+        exit 1
+    fi
+    if [ "$RESTORE_OK" != true ]; then
         exit 1
     fi
     exit 0
