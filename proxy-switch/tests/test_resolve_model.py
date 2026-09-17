@@ -21,9 +21,8 @@ def _mock_proxy_module(monkeypatch):
     # Patch the detect call
     def fake_detect(port=9070, timeout=5):
         return mock_backend
-    monkeypatch.setattr("builtins.__import__", lambda name, *args, **kw: type(sys)(name))
 
-    # Simpler: patch the module directly
+    # Patch the module directly via sys.modules
     import types
     fake_detect_mod = types.ModuleType("backend_detect")
     fake_detect_mod.detect = fake_detect
@@ -72,10 +71,13 @@ class TestResolveModel:
 
     def test_model_map_contains_all_aliases(self, proxy_module):
         # Sanity: the MODEL_MAP is not empty and has all the Claude aliases
-        assert len(proxy_module.MODEL_MAP) >= 7
-        assert "claude-opus-4-8" in proxy_module.MODEL_MAP
-        assert "claude-sonnet-4-6" in proxy_module.MODEL_MAP
-        assert "claude-haiku-4-5" in proxy_module.MODEL_MAP
+        # (MODEL_MAP lives in core.model_mapping, not on the proxy module)
+        model_map = proxy_module.model_mapping.MODEL_MAP
+        assert len(model_map) >= 7
+        assert "claude-opus-4-8" in model_map
+        assert "claude-sonnet-4-6" in model_map
+        assert "claude-haiku-4-5" in model_map
 
     def test_default_model_equals_backend_model(self, proxy_module):
-        assert proxy_module.DEFAULT_MODEL == "test-backend-model.gguf"
+        # DEFAULT_MODEL lives in core.model_mapping (proxy module only re-exports resolve_model)
+        assert proxy_module.model_mapping.DEFAULT_MODEL == "test-backend-model.gguf"
