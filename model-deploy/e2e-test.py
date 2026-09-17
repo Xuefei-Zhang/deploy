@@ -529,6 +529,34 @@ def build_vllm_command(config: DeployConfig) -> list[str]:
     return cmd
 
 
+def build_freetoken_command(config: DeployConfig) -> list[str]:
+    """构建 FreeToken ft serve 命令"""
+    cmd = [
+        "ft", "serve", config.model_path,
+        "--host", "0.0.0.0",
+        "--port", str(config.port),
+    ]
+
+    # 处理 args dict 中的每个参数
+    args = config.args
+    for key, value in args.items():
+        flag = f"--{key}"
+        if isinstance(value, bool):
+            if value:
+                cmd.append(flag)
+        elif isinstance(value, (int, float)):
+            cmd.extend([flag, str(value)])
+        elif isinstance(value, str):
+            cmd.extend([flag, value])
+        elif isinstance(value, dict):
+            cmd.extend([flag, json.dumps(value)])
+
+    if config.served_model_name:
+        cmd.extend(["--served-model-name", config.served_model_name])
+
+    return cmd
+
+
 def build_llama_command(config: DeployConfig) -> list[str]:
     """构建 llama-server 命令"""
     llama_server = shutil.which("llama-server")
@@ -563,6 +591,8 @@ def build_deploy_command(config: DeployConfig) -> list[str]:
         return build_llama_command(config)
     elif config.engine == "vllm":
         return build_vllm_command(config)
+    elif config.engine == "freetoken":
+        return build_freetoken_command(config)
     else:
         raise ValueError(f"Unknown engine: {config.engine}")
 
@@ -586,6 +616,12 @@ def start_model(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
     env = _source_venv(config.venv) if config.venv else os.environ.copy()
     if config.engine == "vllm":
         env["VLLM_USE_PRECOMPILED_FUSED_MOE"] = "1"
+    if config.engine == "freetoken" and config.venv:
+        # CUDA JIT needs libnvrtc-builtins.so.13.0 from the venv
+        env["LD_LIBRARY_PATH"] = os.path.join(
+            os.path.expanduser(config.venv),
+            "lib/python3.12/site-packages/nvidia/cu13/lib",
+        ) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
 
     log_path = Path(f"/tmp/e2e-test-{config.engine}-{config.port}.log")
     try:
@@ -1122,7 +1158,15 @@ def restore_production(config: ProfileConfig) -> Optional[str]:
     print(f"[FAIL-SAFE] 恢复生产服务: {fs.restore_systemd_service}")
 
     # 1. 确保测试模型已被停止
-    force_kill_processes(f"vllm serve.*{config.deploy.model_path}")
+    _kill_patterns = {
+        "vllm": f"vllm serve.*{config.deploy.model_path}",
+        "freetoken": f"ft serve.*{config.deploy.model_path}",
+        "sglang": f"sglang serve.*{config.deploy.model_path}",
+    }
+    force_kill_patterns = _kill_patterns.get(
+        config.deploy.engine, config.deploy.model_path
+    )
+    force_kill_processes(force_kill_patterns)
     time.sleep(1)
 
     # 2. 等待端口释放

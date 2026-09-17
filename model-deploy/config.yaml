@@ -240,3 +240,23 @@ profiles:
       mamba-full-memory-ratio: 0.8
       mamba-radix-cache-strategy: extra_buffer_lazy
       mamba-ssm-dtype: float32
+
+  # ── 9. Qwen3.8-27B-FP8 (FreeToken, FP8) ──
+  freetoken-prod:
+    engine: freetoken
+    model: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+    port: 9070
+    systemd_service: freetoken-ft
+    start_script: ~/deploy/freetoken-prod/freetoken_ft
+    pgrep_pattern: "ft serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8"
+    venv: ~/deploy/freetoken-prod/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      memory-ratio: 0.85
+      max-seq-len-override: 262144
+      max-running-requests: 8
+      max-prefill-length: 8192
+      cache-type: radix
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      moe-strategy: auto

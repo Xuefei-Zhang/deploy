@@ -56,6 +56,20 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
   echo "WARN: torch version $TORCH_VER does not match cu130"
 fi
 # ─────────────────────────────────────────────────────────────
+{% elif engine.type == 'freetoken' %}
+# ─── 环境自检 ──────────────────────────────────────────────
+FT_VER=$(python -c "import freetoken; print(freetoken.__version__)" 2>/dev/null || echo "0.0.0")
+TORCH_VER=$(python -c "import torch; print(torch.__version__)" 2>/dev/null || echo "0.0.0")
+
+if [ "$FT_VER" = "0.0.0" ]; then
+  echo "FATAL: freetoken is not installed"
+  exit 1
+fi
+
+if ! echo "$TORCH_VER" | grep -q "cu130"; then
+  echo "WARN: torch version $TORCH_VER does not match cu130"
+fi
+# ─────────────────────────────────────────────────────────────
 {% endif %}
 
 echo "Starting {{ model.display_name }}..."
@@ -136,4 +150,22 @@ sglang serve \
 {% endif %}{% if sglang.default_chat_template_kwargs %}  --default-chat-template-kwargs '{{ sglang.default_chat_template_kwargs }}' \
 {% endif %}{% if sglang.enable_metrics %}  --enable-metrics
 {% else %}{% endif %}
+{% elif engine.type == 'freetoken' %}
+guard_port9070 "{{ id }}" || exit 1
+ft serve \
+  --model-path "{{ model.path }}" \
+  --host {{ network.host }} \
+  --port {{ network.port }} \
+  --served-model-name {{ model.served_name }} \
+{% if freetoken.memory_ratio %}  --memory-ratio {{ freetoken.memory_ratio }} \
+{% endif %}{% if freetoken.max_seq_len_override %}  --max-seq-len-override {{ freetoken.max_seq_len_override }} \
+{% endif %}{% if freetoken.max_running_requests %}  --max-running-requests {{ freetoken.max_running_requests }} \
+{% endif %}{% if freetoken.max_prefill_length %}  --max-prefill-length {{ freetoken.max_prefill_length }} \
+{% endif %}{% if freetoken.cache_type %}  --cache-type {{ freetoken.cache_type }} \
+{% endif %}{% if freetoken.tool_call_parser %}  --tool-call-parser {{ freetoken.tool_call_parser }} \
+{% endif %}{% if freetoken.reasoning_parser %}  --reasoning-parser {{ freetoken.reasoning_parser }} \
+{% endif %}{% if freetoken.moe_strategy %}{% if freetoken.attention_backend %}  --moe-strategy {{ freetoken.moe_strategy }} \
+{% else %}  --moe-strategy {{ freetoken.moe_strategy }}
+{% endif %}{% endif %}{% if freetoken.attention_backend %}  --attention-backend {{ freetoken.attention_backend }}
+{% endif %}
 {% endif %}

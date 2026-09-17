@@ -37,6 +37,17 @@ hardware:
       hint: "Install sglang: pip install sglang"
     - command: nvidia-smi
       check: "nvidia-smi --help"
+{% elif engine.type == 'freetoken' %}
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: ft
+      check: "ft --version"
+      hint: "Install: uv pip install 'freetoken[accel]'"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
 {% endif %}
 
 deploy:
@@ -52,6 +63,8 @@ deploy:
 {% elif engine.type == 'llama-server' %}
   llama_build_dir: {{ engine.llama_build_dir }}
 {% elif engine.type == 'sglang' %}
+  served_model_name: {{ model.served_name }}
+{% elif engine.type == 'freetoken' %}
   served_model_name: {{ model.served_name }}
 {% endif %}
   proxy:
@@ -118,6 +131,15 @@ deploy:
 {% if sglang.max_running_requests %}
     max-running-requests: {{ sglang.max_running_requests }}
 {% endif %}
+{% elif engine.type == 'freetoken' %}
+    memory-ratio: {{ freetoken.memory_ratio }}
+    max-seq-len-override: {{ freetoken.max_seq_len_override }}
+    max-running-requests: {{ freetoken.max_running_requests }}
+    max-prefill-length: {{ freetoken.max_prefill_length }}
+    cache-type: {{ freetoken.cache_type }}
+    tool-call-parser: {{ freetoken.tool_call_parser }}
+    reasoning-parser: {{ freetoken.reasoning_parser }}
+    moe-strategy: {{ freetoken.moe_strategy }}
 {% endif %}
   timeout_seconds: {{ startup.timeout_seconds }}
 
@@ -199,13 +221,13 @@ offload:
   stop_systemd_service: {{ service.name }}
   wait_seconds: {{ offload.wait_seconds }}
   verify_port_freed: true
-  force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+  force_kill_pattern: "{% if engine.type == 'freetoken' %}{{ model.pgrep_pattern }}{% else %}{{ engine.type }}.*{{ model.pgrep_pattern }}{% endif %}"
 
 {% if fail_safe.enabled %}
 fail_safe:
   enabled: true
   stop_systemd_service: {{ fail_safe.restore_service }}
-  stop_force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+  stop_force_kill_pattern: "{% if engine.type == 'freetoken' %}{{ model.pgrep_pattern }}{% else %}{{ engine.type }}.*{{ model.pgrep_pattern }}{% endif %}"
   restore_systemd_service: {{ fail_safe.restore_service }}
   restore_wait_seconds: {{ fail_safe.restore_wait_seconds }}
 {% endif %}

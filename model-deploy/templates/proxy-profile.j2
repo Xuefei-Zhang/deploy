@@ -3,7 +3,7 @@
   "engine": "{{ engine.type }}",
   "model": "{{ model.display_name }}",
   "model_path": "{{ model.path }}",
-  "model_type": "{{ 'directory' if engine.type in ['vllm', 'sglang'] else 'file' }}",
+  "model_type": "{{ 'directory' if engine.type in ['vllm', 'sglang', 'freetoken'] else 'file' }}",
   "port": {{ network.port }},
 {% if proxy.enabled %}
   "proxy_port": {{ proxy.port or 'null' }},

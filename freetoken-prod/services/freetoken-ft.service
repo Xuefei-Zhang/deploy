@@ -1,0 +1,14 @@
+[Unit]
+Description=freetoken Qwen3.8-27B-FP8
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=LD_LIBRARY_PATH=/home/xuefeiz2/deploy/freetoken-prod/.venv/lib/python3.12/site-packages/nvidia/cu13/lib
+ExecStart=/bin/bash /home/xuefeiz2/deploy/freetoken-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/freetoken-prod
+
+[Install]
+WantedBy=default.target

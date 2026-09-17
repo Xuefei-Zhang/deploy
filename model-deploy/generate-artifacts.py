@@ -79,6 +79,8 @@ def build_context(profile: dict) -> dict:
         ctx["llama_server"] = profile.get("llama_server", {})
     elif engine_type == "sglang":
         ctx["sglang"] = profile.get("sglang", {})
+    elif engine_type == "freetoken":
+        ctx["freetoken"] = profile.get("freetoken", {})
     return ctx
 
 def render_artifact(profile: dict, path_func, template_name):
@@ -132,6 +134,8 @@ def _approx_cmdline(p: dict) -> str:
         return f"sglang serve --model-path {m}"
     if eng == "llama-server":
         return f"llama-server --model {m}"
+    if eng == "freetoken":
+        return f"ft serve --model-path {m}"
     return m
 
 def check_pgrep_collisions(profiles: dict) -> list[str]:
