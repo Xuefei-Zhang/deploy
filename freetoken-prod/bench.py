@@ -50,13 +50,16 @@ def one_request(base_url: str, model: str, max_tokens: int) -> dict:
             choices = obj.get("choices") or []
             if choices:
                 delta = choices[0].get("delta") or {}
-                # Qwen3.x reasoning models stream thinking text in delta.reasoning,
-                # not delta.content — count both so TTFT/chunks are meaningful.
+                # Qwen3.x reasoning models stream thinking text outside
+                # delta.content — vLLM uses delta.reasoning, FreeToken uses
+                # delta.reasoning_content. Accept both so TTFT/chunks are
+                # comparable across engines.
+                reasoning = delta.get("reasoning") or delta.get("reasoning_content")
                 if delta.get("content"):
                     if ttft is None:
                         ttft = time.time() - t0
                     n_content += 1
-                elif delta.get("reasoning"):
+                elif reasoning:
                     if ttft is None:
                         ttft = time.time() - t0
                     n_reasoning += 1

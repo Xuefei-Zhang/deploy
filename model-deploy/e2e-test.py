@@ -1456,7 +1456,10 @@ def _run_e2e_inner(profile_name: str, config: ProfileConfig,
     """E2E 测试核心流程 (不带 fail-safe wrapper)。"""
     # 确定运行哪些步骤
     active_steps = steps
-    if skip_hardware:
+    if skip_hardware or no_deploy:
+        # no_deploy (live test): the model under test already occupies the
+        # GPU + port it is supposed to need, so the "resources free" check
+        # is self-contradictory. Skip it (symmetric with Step 3 below).
         active_steps.discard(1)
     if skip_offload or no_deploy:
         active_steps.discard(3)
