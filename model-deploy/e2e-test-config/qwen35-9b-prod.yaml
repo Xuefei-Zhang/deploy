@@ -76,7 +76,7 @@ offload:
 
 fail_safe:
   enabled: true
-  stop_systemd_service: vllm-fp8
+  stop_systemd_service: vllm-qwen38-fp8
   stop_force_kill_pattern: "vllm.*models/Qwen3.5-9B "
-  restore_systemd_service: vllm-fp8
+  restore_systemd_service: vllm-qwen38-fp8
   restore_wait_seconds: 180

@@ -1,0 +1,162 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-qwen38-nvfp4-prod: SGLang + Qwen3.8-27B-NVFP4 (hybrid GDN)
+#
+# NVFP4 variant of Qwen3.8-27B (Unsloth Dynamic V3.0 export,
+# compressed-tensors NVFP4 W4A4 + FP8 lm_head). Hybrid GDN
+# (linear attention) + full attention; mamba state pool tuning
+# matches the BF16/FP8 profiles.
+#
+# SM120 (RTX PRO 6000 Blackwell) notes:
+#  - --attention-backend flashinfer is the validated choice on
+#    SM120 (trtllm_mha is SM100-only). Requires flashinfer > 0.6.15.post1
+#    for MTP/FlashInfer; local flashinfer 0.6.17 has the SM120 FP4
+#    dense-GEMM fix (flashinfer#4253) and SM12x MoE FP4 accuracy fix.
+#  - Quantization is auto-detected from config.json
+#    (quant_method: compressed-tensors) — no --quantization flag.
+#
+# Based on: https://docs.sglang.io/cookbook/autoregressive/Qwen/Qwen3.8-27B
+# hw=rtx6000, quant=nvfp4-fp4-head, nodes=single, spec=none, ssmDtype=float32
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-qwen38-nvfp4-prod
+folder: sglang-qwen38-nvfp4-prod
+description: SGLang with Qwen3.8-27B-NVFP4 (hybrid GDN), alias Qwen3.6-27B-FP8
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B-NVFP4
+  path: /home/xuefeiz2/models/Qwen3.8-27B-NVFP4
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  # Engine-anchored: sglang uses --model-path; trailing space excludes -FP8 sibling.
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-NVFP4 "
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: sglang-qwen38-nvfp4
+  cli_name: sglang_qwen38_nvfp4
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: sglang
+  venv: ~/.venv
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    OTEL_SERVICE_NAME: sglang-qwen38-nvfp4
+    # 32GB RAM 受限环境：限制 BLAS/OpenMP 线程，降低 CPU 内存峰值
+    OMP_NUM_THREADS: "2"
+    MKL_NUM_THREADS: "2"
+    # 串行编译（默认 inductor 24 线程并发编译会爆内存）
+    MAX_JOBS: "1"
+  systemd_extra:
+    # 日志直接写磁盘（journald 在内存压力/硬关机时会丢）；
+    # 放在 deploy/logs/ 下（生成流程不会清理该目录）
+    StandardOutput: "append:/home/xuefeiz2/deploy/logs/sglang-qwen38-nvfp4/serve.log"
+    StandardError: "append:/home/xuefeiz2/deploy/logs/sglang-qwen38-nvfp4/serve.log"
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+  mem_fraction_static: 0.75  # NVFP4 weights ~23GB total — headroom to raise
+  context_length: 262144
+  attention_backend: flashinfer  # SM120 validated backend
+  tool_call_parser: qwen3_coder
+  reasoning_parser: qwen3
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
+  mamba_full_memory_ratio: 0.8  # Balanced: state pool vs KV cache
+  mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
+  mamba_ssm_dtype: float32  # From model config.json (cookbook ssmDtype=float32)
+  enable_metrics: true
+  # ── 编译/内存控制 (2026-08-27: 32GB RAM 受限环境) ──────────
+  # 实测（monitor.log 11:24:16）：CUDA graph capture 阶段 Triton 编译
+  # 29 秒内 +25.6GB 且不可回收 → 32GB RAM + 16GB swap 被打爆 → 系统挂死。
+  # 方案：完全禁用 CUDA graph capture（启动阶段零编译）。
+  # 内核改为运行时按需 JIT 编译（逐个编译、有磁盘缓存、内存可控）。
+  # 代价：首 token 延迟略高；后续可尝试单独重开 decode graph。
+  disable_prefill_cuda_graph: true
+  disable_decode_cuda_graph: true
+  # FlashInfer autotune 会在运行时搜索并编译大量 kernel 配置（内存爆炸）；
+  # 禁用后使用默认配置，编译量大幅减少。
+  disable_flashinfer_autotune: true
+  # 2026-08-27 (run 1 trace): NVFP4 量化模型在思考模式下退化 —— thinking 正常写
+  # ~90 字后，在生成闭合 think-tag 边界 token 时崩成 "】} } } } ..." 重复循环，
+  # 吃光 max_tokens，content 永远为空。导致 Aider 看到 "user user user" 死循环、
+  # Claude Code 挂起（32k token 垃圾生成）。关闭 thinking：模板在 prompt 里预置
+  # 空 think 块，模型直接作答，无需自己生成闭合 tag。
+  default_chat_template_kwargs: '{"enable_thinking": false}'
+  # 2026-08-27 (run 3 结论): 关闭 thinking 后短回复/多轮正常，但长生成（>~100 字）
+  # 与 tool-call 场景仍会周期性退化（重复循环、不发 tool_use）。repetition_penalty
+  # 1.05/1.10 探针均无效（循环单元改变但循环不消失）→ 根因是 NVFP4 W4A4 量化
+  # 权重损伤，部署层无法修复。该 profile 只适合短回复场景；Agent 长任务请用
+  # vllm-qwen38-fp8。证据: logs/nvfp4-test-runs/20260827-143857/
+  # 首次请求会触发 FlashInfer FP4 GEMM 内核编译（单线程，>5 分钟），
+  # 默认 watchdog=300s 会误判卡死并自杀（实测 12:13:42 崩溃）。
+  # 调大到 900s；内核编译缓存已落盘后实际不需要这么久。
+  watchdog_timeout: 900
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 300
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true

@@ -84,7 +84,7 @@ offload:
 
 fail_safe:
   enabled: true
-  restore_service: vllm-fp8
+  restore_service: vllm-qwen38-fp8
   restore_wait_seconds: 180
 
 # ── E2E test cases ─────────────────────────────────────────

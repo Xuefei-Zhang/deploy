@@ -77,7 +77,7 @@ offload:
 
 fail_safe:
   enabled: true
-  stop_systemd_service: vllm-fp8
+  stop_systemd_service: vllm-qwen38-fp8
   stop_force_kill_pattern: "vllm.*vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
-  restore_systemd_service: vllm-fp8
+  restore_systemd_service: vllm-qwen38-fp8
   restore_wait_seconds: 180
