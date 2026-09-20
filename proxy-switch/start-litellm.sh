@@ -109,7 +109,14 @@ if [[ ! -f "$CONFIG" ]]; then
     exit 1
 fi
 
-if ! command -v litellm &>/dev/null; then
+# Prefer the venv binary (has all deps, e.g. backoff); fall back to PATH.
+# Bare PATH litellm resolved to a system Python missing 'backoff' → crash on start.
+LITELLM_BIN=""
+if [[ -x "/home/xuefeiz2/.venv/bin/litellm" ]]; then
+    LITELLM_BIN="/home/xuefeiz2/.venv/bin/litellm"
+elif command -v litellm &>/dev/null; then
+    LITELLM_BIN="$(command -v litellm)"
+else
     error "litellm CLI not found. Install with: pip install litellm"
     exit 1
 fi
@@ -166,7 +173,7 @@ if [[ -f "/tmp/cc-switch-proxy.pid" ]]; then
     cp /tmp/cc-switch-proxy.pid "$BACKUP_PID_FILE"
 fi
 
-litellm \
+"$LITELLM_BIN" \
     --config "$CONFIG" \
     --port "$LITELLM_PORT" \
     --host 0.0.0.0 \

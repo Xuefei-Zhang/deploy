@@ -532,7 +532,35 @@ def build_vllm_command(config: DeployConfig) -> list[str]:
 def build_freetoken_command(config: DeployConfig) -> list[str]:
     """构建 FreeToken ft serve 命令"""
     cmd = [
-        "ft", "serve", config.model_path,
+        "ft", "serve", "--model-path", config.model_path,
+        "--host", "0.0.0.0",
+        "--port", str(config.port),
+    ]
+
+    # 处理 args dict 中的每个参数
+    args = config.args
+    for key, value in args.items():
+        flag = f"--{key}"
+        if isinstance(value, bool):
+            if value:
+                cmd.append(flag)
+        elif isinstance(value, (int, float)):
+            cmd.extend([flag, str(value)])
+        elif isinstance(value, str):
+            cmd.extend([flag, value])
+        elif isinstance(value, dict):
+            cmd.extend([flag, json.dumps(value)])
+
+    if config.served_model_name:
+        cmd.extend(["--served-model-name", config.served_model_name])
+
+    return cmd
+
+
+def build_sglang_command(config: DeployConfig) -> list[str]:
+    """构建 SGLang sglang serve 命令"""
+    cmd = [
+        "sglang", "serve", "--model-path", config.model_path,
         "--host", "0.0.0.0",
         "--port", str(config.port),
     ]
@@ -593,6 +621,8 @@ def build_deploy_command(config: DeployConfig) -> list[str]:
         return build_vllm_command(config)
     elif config.engine == "freetoken":
         return build_freetoken_command(config)
+    elif config.engine == "sglang":
+        return build_sglang_command(config)
     else:
         raise ValueError(f"Unknown engine: {config.engine}")
 
@@ -945,22 +975,18 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
             sub_results.append(TestResult(name="model-already-running", passed=True,
                                           details={"message": model_msg}, duration=elapsed))
 
-            # 2.2 Start proxy (managed lifecycle)
+            # 2.2 Proxy: readiness-only (--no-deploy never starts or kills the proxy)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
-                proxy_process, proxy_err = start_proxy(config.deploy)
-                if proxy_err:
-                    errors.append(f"Failed to start proxy: {proxy_err}")
+                proxy_port = proxy_cfg.get("port", 15721)
+                proxy_start = time.time()
+                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=15)
+                proxy_elapsed = time.time() - proxy_start
+                if proxy_ready:
+                    sub_results.append(TestResult(name="proxy-already-running", passed=True,
+                                                  details={"message": proxy_msg}, duration=proxy_elapsed))
                 else:
-                    proxy_port = proxy_cfg.get("port", 15721)
-                    proxy_start = time.time()
-                    proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
-                    if proxy_ready:
-                        proxy_elapsed = time.time() - proxy_start
-                        sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                      details={"message": f"proxy started: {proxy_msg}"}, duration=proxy_elapsed))
-                    else:
-                        errors.append(f"Proxy not responding: {proxy_msg}")
+                    errors.append(f"Proxy not responding on :{proxy_port} (start it before --no-deploy run): {proxy_msg}")
         else:
             # ── Deploy mode: start fresh ──
 
