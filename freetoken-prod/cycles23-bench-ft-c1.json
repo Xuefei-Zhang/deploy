@@ -1,0 +1,22 @@
+{
+  "base_url": "http://localhost:9070/v1",
+  "model": "Qwen3.6-27B-FP8",
+  "concurrency": 1,
+  "max_tokens_per_req": 256,
+  "per_request": [
+    {
+      "ttft_s": 0.081,
+      "total_s": 5.095,
+      "content_chunks": 48,
+      "reasoning_chunks": 206
+    }
+  ],
+  "agg": {
+    "ttft_p50_s": 0.081,
+    "wall_s": 5.095,
+    "total_content_chunks": 48,
+    "total_reasoning_chunks": 206,
+    "total_chunks": 254,
+    "throughput_chunks_per_s": 49.86
+  }
+}

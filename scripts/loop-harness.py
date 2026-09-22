@@ -361,6 +361,20 @@ def main():
                     f"{task['title']} — {e}"
                 )
 
+    # Step 5.5: TypeSafe shadow triage — judgment only, never changes behavior
+    if not args.dry:
+        try:
+            r = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "scripts" / "triage_judgments.py"), "--shadow"],
+                capture_output=True, text=True, timeout=180, cwd=str(REPO_ROOT),
+            )
+            for line in (r.stdout or "").strip().splitlines():
+                log(f"[shadow] {line}")
+            if r.returncode != 0 and (r.stderr or "").strip():
+                log(f"[shadow] stderr: {r.stderr.strip()[:500]}", "warn")
+        except Exception as e:
+            log(f"Shadow triage skipped: {e}", "warn")
+
     # Step 6: Update run log
     outcome = "success" if failed == 0 else "partial" if completed > 0 else "failed"
     update_run_log(outcome, completed, len(tasks))

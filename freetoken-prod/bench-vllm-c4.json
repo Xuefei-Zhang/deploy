@@ -5,36 +5,36 @@
   "max_tokens_per_req": 512,
   "per_request": [
     {
-      "ttft_s": 0.16,
-      "total_s": 7.119,
+      "ttft_s": 0.146,
+      "total_s": 5.417,
       "content_chunks": 97,
-      "reasoning_chunks": 214
+      "reasoning_chunks": 127
     },
     {
-      "ttft_s": 0.16,
-      "total_s": 7.118,
+      "ttft_s": 0.145,
+      "total_s": 5.417,
       "content_chunks": 97,
-      "reasoning_chunks": 214
+      "reasoning_chunks": 127
     },
     {
-      "ttft_s": 0.157,
-      "total_s": 6.739,
-      "content_chunks": 96,
-      "reasoning_chunks": 198
+      "ttft_s": 0.145,
+      "total_s": 5.416,
+      "content_chunks": 97,
+      "reasoning_chunks": 127
     },
     {
-      "ttft_s": 0.159,
-      "total_s": 7.117,
+      "ttft_s": 0.145,
+      "total_s": 5.416,
       "content_chunks": 97,
-      "reasoning_chunks": 214
+      "reasoning_chunks": 127
     }
   ],
   "agg": {
-    "ttft_p50_s": 0.16,
-    "wall_s": 7.119,
-    "total_content_chunks": 387,
-    "total_reasoning_chunks": 840,
-    "total_chunks": 1227,
-    "throughput_chunks_per_s": 172.36
+    "ttft_p50_s": 0.145,
+    "wall_s": 5.417,
+    "total_content_chunks": 388,
+    "total_reasoning_chunks": 508,
+    "total_chunks": 896,
+    "throughput_chunks_per_s": 165.39
   }
 }

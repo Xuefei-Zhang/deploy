@@ -81,6 +81,7 @@ Four buckets per Loop Engineering convention:
 - Agent timeout: 5 minutes per spawn
 - Append each run to `loop-run-log.md`
 - Kill switch: `loop-pause-all` label on any Issue
+- Shadow triage (TypeSafe): after each run, `scripts/triage_judgments.py --shadow` judges pending issues via `api.typesafe.ai` (the loop's only external call) and appends typed answers to `.loop/triage-answers.jsonl`. Judgment-only — never comments, never writes STATE.md, silent no-op without a key, CI notifications (`proxy-ci` label) short-circuit to noise without an API call
 
 ## Agent
 

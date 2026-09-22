@@ -1,2 +1,1 @@
-memory.used [MiB], memory.free [MiB]
-87466 MiB, 9785 MiB
+88512 MiB, 100 %, 434.74 W

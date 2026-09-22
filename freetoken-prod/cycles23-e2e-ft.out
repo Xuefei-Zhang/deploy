@@ -1,0 +1,32 @@
+============================================================
+  Step 2/3: E2E 测试
+============================================================
+  Result: ❌ FAIL (23.8s)
+    Error: Proxy not ready, skipping proxy API tests; Proxy not ready, skipping Anthropic API tests
+    ✅  model-already-running  (0.0s)
+    ✅  proxy-health-check  (0.0s)
+    ✅  basic-chat  (1.3s)
+    ✅  multi-turn  (1.0s)
+    ✅  tool-calling  (1.5s)
+
+
+════════════════════════════════════════════════════════════
+  E2E Test Report — freetoken-prod
+  2026-09-20T13:14:00.906527
+════════════════════════════════════════════════════════════
+  Overall: ❌ FAIL
+  Duration: 23.8s
+  Config: /home/xuefeiz2/deploy/model-deploy/e2e-test-config/freetoken-prod.yaml
+
+  Step 2: e2e_test  ❌  (23.8s)
+    Error: Proxy not ready, skipping proxy API tests; Proxy not ready, skipping Anthropic API tests
+    ✅  model-already-running  (0.0s)
+    ✅  proxy-health-check  (0.0s)
+    ✅  basic-chat  (1.3s)
+    ✅  multi-turn  (1.0s)
+    ✅  tool-calling  (1.5s)
+
+────────────────────────────────────────────────────────────
+  Tests: 5/5 passed
+════════════════════════════════════════════════════════════
+

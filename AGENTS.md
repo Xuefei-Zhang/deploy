@@ -13,6 +13,7 @@ This is a **local LLM inference infrastructure** project on a single machine:
 - **Machine**: Ubuntu 24.04 | Arrow Lake Ultra 9 285K | NVIDIA Blackwell RTX PRO 6000 (sm_120, CUDA 13.2)
 - **Models**: Qwen3.6-27B-FP8 (vLLM), Qwopus3.6-27B-v2-FP8 (vLLM), Qwen3.8-27B / -FP8 (vLLM + SGLang), Qwen3.6-35B-A3B-GGUF (llama.cpp), Qwen3.6-27B-NVFP4 (vLLM)
 - **All traffic on 127.0.0.1** — zero external network
+  - _Exception (2026-09-22): loop shadow triage (`scripts/triage_judgments.py`) may call `api.typesafe.ai` — the loop's only external call. Key at `~/.config/deploy/typesafe.key` (600, never commit); no key = silent no-op._
 
 ### Claude Code → Model Path
 

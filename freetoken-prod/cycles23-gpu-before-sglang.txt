@@ -1,0 +1,2 @@
+name, memory.total [MiB], memory.used [MiB], memory.free [MiB], utilization.gpu [%], power.draw [W], temperature.gpu
+NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 97887 MiB, 75216 MiB, 22035 MiB, 55 %, 119.68 W, 54
