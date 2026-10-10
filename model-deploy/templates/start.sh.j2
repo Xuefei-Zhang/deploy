@@ -86,7 +86,8 @@ vllm serve "{{ model.path }}" \
   --tensor-parallel-size {{ vllm.tensor_parallel_size }} \
   --served-model-name {{ model.served_name }} \
   --max-model-len {{ vllm.max_model_len }} \
-  --trust-remote-code \
+{% if vllm.hf_overrides %}  --hf-overrides '{{ vllm.hf_overrides | tojson }}' \
+{% endif %}  --trust-remote-code \
   --gpu-memory-utilization {{ vllm.gpu_memory_utilization }} \
 {% if vllm.kv_cache_dtype %}  --kv-cache-dtype {{ vllm.kv_cache_dtype }} \
 {% endif %}{% if vllm.quantization %}  --quantization {{ vllm.quantization }} \

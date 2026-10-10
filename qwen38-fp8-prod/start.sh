@@ -36,7 +36,8 @@ vllm serve "/home/xuefeiz2/models/Qwen3.8-27B-FP8" \
   --tokenizer-mode auto \
   --tensor-parallel-size 1 \
   --served-model-name Qwen3.6-27B-FP8 \
-  --max-model-len 262144 \
+  --max-model-len 1048576 \
+  --hf-overrides '{"text_config": {"rope_parameters": {"factor": 4.0, "original_max_position_embeddings": 262144, "rope_type": "yarn"}}}' \
   --trust-remote-code \
   --gpu-memory-utilization 0.85 \
   --kv-cache-dtype fp8 \

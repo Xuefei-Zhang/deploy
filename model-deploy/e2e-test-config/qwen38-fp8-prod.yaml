@@ -29,7 +29,8 @@ deploy:
     attention-backend: TRITON_ATTN
     tensor-parallel-size: 1
     gpu-memory-utilization: 0.85
-    max-model-len: 262144
+    max-model-len: 1048576
+    hf-overrides: {"text_config": {"rope_parameters": {"factor": 4.0, "original_max_position_embeddings": 262144, "rope_type": "yarn"}}}
     kv-cache-dtype: fp8
     quantization: fp8
     enable-auto-tool-choice: true

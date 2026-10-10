@@ -56,7 +56,20 @@ vllm:
   chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
   tokenizer_mode: auto
   tensor_parallel_size: 1
-  max_model_len: 262144
+  # 1M context via YaRN (factor 4.0 x native 262144 = 1048576).
+  max_model_len: 1048576
+  # Qwen3.8 is a hybrid GDN linear-attention + multimodal (mrope) model.
+  # Native rope lives in text_config.rope_parameters (rope_type: default).
+  # --hf-overrides merges (not replaces) into text_config, so mrope_section /
+  # mrope_interleaved / rope_theta / partial_rotary_factor are preserved.
+  # NOTE: --override-generation-config does NOT work for this — it only
+  # affects sampling params and silently drops rope_scaling.
+  hf_overrides:
+    text_config:
+      rope_parameters:
+        rope_type: yarn
+        factor: 4.0
+        original_max_position_embeddings: 262144
   gpu_memory_utilization: 0.85
   kv_cache_dtype: fp8
   quantization: fp8

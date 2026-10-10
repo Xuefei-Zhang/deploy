@@ -78,6 +78,9 @@ deploy:
     tensor-parallel-size: {{ vllm.tensor_parallel_size }}
     gpu-memory-utilization: {{ vllm.gpu_memory_utilization }}
     max-model-len: {{ vllm.max_model_len }}
+{% if vllm.hf_overrides %}
+    hf-overrides: {{ vllm.hf_overrides | tojson }}
+{% endif %}
     kv-cache-dtype: {{ vllm.kv_cache_dtype }}
 {% if vllm.quantization %}
     quantization: {{ vllm.quantization }}
