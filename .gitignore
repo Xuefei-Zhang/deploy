@@ -60,3 +60,5 @@ logs/
 .agents/
 .omo/
 skills-lock.json
+reports/perfcheck/ab-*.json
+reports/perfcheck/report-*.md
