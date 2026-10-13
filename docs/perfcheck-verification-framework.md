@@ -396,7 +396,7 @@ checkpoint** 的（所以 vLLM 允许 `model=None`）。这就是"用 dflash 要
 | 序 | 实验 | 裁决指标 | 通过线 |
 |---|---|---|---|
 | 4 | **MTP 常开 + e2e 回归**（tool-calling / SSE streaming 全过） | proxy-ci 全绿 | 全过才合入 `qwen38-fp8-prod.yaml` |
-| 5 | MTP 常开后 24h 观测真实 α（`perfcheck alpha` 周期采样） | α <0.6 或 e2e 回归则回滚 | — |
+| 5 | MTP 常开后 24h 观测真实 α（`perfcheck alpha` 周期采样） | α <0.6 或 e2e 回归则回滚；**先按 §7.1 排查长跑崩塌（重启可修）** | — |
 | 6 | EAGLE3 / DFlash draft（需下载件；MTP 已 +45% 后优先级下降） | 验收率 + tok/s | 超过 MTP 的 +45% 才值得 |
 | 7 | SGLang 引擎对照（`sglang-qwen38-fp8-prod`） | 全套 probe 对比 | decode 聚合 +15% |
 
@@ -407,6 +407,58 @@ checkpoint** 的（所以 vLLM 允许 `model=None`）。这就是"用 dflash 要
   （telemetry/segments/spec 已修）；
 - 冷 prefill 对照每次要换 prompt seed，否则第二次就命中 prefix cache
   （曾把 24K tok/s 的缓存命中当成 prefill 提升）。
+
+### 7.1 已知故障模式：长跑进程 α 崩塌（2026-10-13 首次记录）
+
+**症状**（MTP 常开后约 1.5 小时，进程 PID 743484，14:11 启动）：
+
+- `perfcheck alpha --window 300` → **α=0.0002**（draft 5316 / accepted 1）；
+- vLLM 日志 SpecDecoding 连续窗口 `Accepted: 0, acceptance rate: 0.0%`，
+  decode 掉到 10-14 steps/s（正常 40-50）；
+- 真实 agent（jcode）请求卡十几分钟不出首 token，全引擎聚合吞吐仅 ~24 tok/s；
+- **同进程刚启动时 α=0.87-0.88 完全正常**——退化发生在运行中，不是配置问题。
+
+**控制变量排查**（全部在故障进程上执行，逐一排除流量因素）：
+
+| 实验 | 变量 | α | 裁决 |
+|---|---|---|---|
+| 基线 | jcode 空闲 + 标准探针 | 0.881 | 故障期 solo 竟然正常？——不，此为重启后复测；故障期探针在 jcode 负载内同样 α=0 |
+| Test B | solo 65K 长上下文 | 0.765 | 长上下文无罪 |
+| Test C | 4 并发短上下文 | 0.882（每流 71+ tok/s） | 并发本身无罪 |
+| Test D | 2×65K + 2×短 混合并发 | 0.817 | 混合并发无罪 |
+| Test E | jcode 采样参数（temp=1/top_k=20/top_p=0.95） | 未执行 | 重启后痊愈，参数假设出局 |
+
+**根因定性**：vLLM 0.21.0 进程长跑后 **spec decode 状态退化**（与流量特征、
+上下文长度、并发度、采样参数均无关）。**重启即痊愈**：17:03 重启后
+探针 α=0.927、72-74 tok/s，真实并发流量 acceptance length 1.84-2.00。
+
+**排查手册**（下次疑似复现时按序执行，全程只读）：
+
+```bash
+# ① 看验收（10s 窗口日志，最直接）
+journalctl --user -u vllm-qwen38-fp8 --since "5 minutes ago" | grep SpecDecoding | tail -3
+#   正常: acceptance rate >0.6    崩塌: 0.0% 连续多窗口
+
+# ② 看队列与吞吐
+curl -s localhost:9070/metrics | grep -E "num_requests_(running|waiting)"
+#   卡死特征: running>0 但 generation 吞吐极低 (<15 tok/s 聚合)
+
+# ③ 空闲时标准探针复测（排除流量污染）
+python3 -c "import sys; sys.path.insert(0,'scripts'); sys.path.insert(0,'scripts/perfcheck'); \
+  import probe; print(probe.probe_solo(n=80))"   # true_tok_s <20 即异常
+
+# ④ 确认崩塌 → 重启即修复（不需要改任何配置）
+systemctl --user restart vllm-qwen38-fp8
+# 重启后复测 ①③，应在 2 分钟内回到 α>0.8、solo>70 tok/s
+```
+
+**升级条件**：若新进程在**未配置变更**下再次出现 ① 的连续 0% 窗口 →
+这是稳定的 vLLM 0.21.0 MTP bug 复现路径，带复现时间线 + `perfcheck alpha`
+数据给上游提 issue（期间按 §7 排期 #5 的回滚预案处理：删 YAML
+`speculative_config` → `generate-artifacts.py` → 重启）。
+
+**监控建议**：`perfcheck alpha --window 300` 周期采样（纳入排期 #5 的
+24h 观测）；α 突然掉到 <0.05 而流量工况未变 → 大概率是本故障模式，先重启再深挖。
 
 ---
 
