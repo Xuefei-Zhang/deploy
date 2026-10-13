@@ -96,6 +96,14 @@ vllm_fp8 report         # Today's token/cost/throughput summary
 vllm_fp8 full-report    # 7-day HTML report
 vllm_fp8 cleanup        # Delete old logs (>30d) and traces (>90d)
 
+# Performance verification (perfcheck, read-only; docs/perfcheck-verification-framework.md)
+perfcheck segments      # 断点分段: queue/prefill/decode 逐段速度+效率 (+--via-proxy/--sweep/--csv)
+perfcheck spec          # 投机解码经济学: 净收益=f(验收率α, 草稿步δ, N) + 谁需下载模型
+perfcheck methods       # 加速手段目录: 零下载(mtp/ngram_gpu/suffix) vs 需下载(dflash/eagle3)
+perfcheck alpha --window 60  # 实测验收率 α（投机解码唯一硬指标；Δdraft=0 即未开启）
+perfcheck report        # 全层报告 → reports/perfcheck/<ts>.md
+perfcheck ab-baseline / ab-compare   # A/B 基线与裁决（改动前后各跑一次）
+
 # Unified CLI
 deploy list                         # List all profiles
 deploy start --profile vllm-prod    # Start by profile

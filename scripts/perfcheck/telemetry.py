@@ -21,23 +21,32 @@ PORT = 9070
 BASE = f"http://127.0.0.1:{PORT}"
 
 
-def _fetch_metrics() -> dict[str, float]:
-    try:
-        with urllib.request.urlopen(f"{BASE}/metrics", timeout=15) as r:
-            text = r.read().decode()
-    except Exception:
-        return {}
+def _parse_metrics_text(text: str) -> dict[str, float]:
+    """Prometheus 文本 → {指标名: 值}（纯函数，单测直接喂文本）.
+
+    坑 1：值可能是科学计数法（2.17e+06）→ 字符类必须含 +；
+    坑 2：同名多标签指标（request_success_total{finished_reason=...}）按系列求和，
+    只留最后一个系列会把 length/stop 混丢（曾致 requests_total=0）。
+    """
     out = {}
     for line in text.splitlines():
         if line.startswith("#"):
             continue
-        m = re.match(r'^(\S+?)(?:\{[^}]*\})?\s+(-?[\deE.]+)$', line)
+        m = re.match(r'^(\S+?)(?:\{[^}]*\})?\s+([-+eE\d.]+)$', line)
         if m:
             try:
-                out[m.group(1)] = float(m.group(2))
+                out[m.group(1)] = out.get(m.group(1), 0.0) + float(m.group(2))
             except ValueError:
                 pass
     return out
+
+
+def _fetch_metrics() -> dict[str, float]:
+    try:
+        with urllib.request.urlopen(f"{BASE}/metrics", timeout=15) as r:
+            return _parse_metrics_text(r.read().decode())
+    except Exception:
+        return {}
 
 
 def snapshot() -> dict:
@@ -45,7 +54,7 @@ def snapshot() -> dict:
     m = _fetch_metrics()
     g = lambda k: m.get(k, 0.0)
     ttft_sum, ttft_cnt = g("vllm:time_to_first_token_seconds_sum"), g("vllm:time_to_first_token_seconds_count")
-    itl_sum, itl_cnt = g("vllm:time_per_output_token_seconds_sum"), g("vllm:time_per_output_token_seconds_count")
+    itl_sum, itl_cnt = g("vllm:inter_token_latency_seconds_sum"), g("vllm:inter_token_latency_seconds_count")
     e2e_sum, e2e_cnt = g("vllm:e2e_request_latency_seconds_sum"), g("vllm:e2e_request_latency_seconds_count")
     q_sum, q_cnt = g("vllm:request_queue_time_seconds_sum"), g("vllm:request_queue_time_seconds_count")
     p_sum, p_cnt = g("vllm:request_prefill_time_seconds_sum"), g("vllm:request_prefill_time_seconds_count")

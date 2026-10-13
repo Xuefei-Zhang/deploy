@@ -19,7 +19,11 @@ DeepSeek's draft-model *training* framework (DeepSpec repo, paper arXiv 2607.051
 _Avoid_: "Spark" (ambiguous — also the name of the DGX Spark hardware), "DFlash" (a different DeepSpec algorithm)
 
 **DFlash**:
-A separate draft-model speculative method that vLLM 0.21.0 does support (`method: "dflash"`, `qwen3_dflash.py`). Requires a separately-trained draft checkpoint; distinct from DSpark and from MTP.
+A separate draft-model speculative method that vLLM 0.21.0 does support (`method: "dflash"`, `qwen3_dflash.py`). Requires a separately-trained draft checkpoint (like eagle/eagle3, it builds a draft ModelConfig from the `model` path); distinct from DSpark and from MTP.
+
+**Zero-download speculative methods**:
+Speculative methods that need no draft weights at all: `mtp` (the head ships inside the target checkpoint, `mtp.safetensors`), `ngram_gpu` (GPU prompt-lookup over the prompt+generated tokens, `ngram_proposer_gpu.py`), and `suffix` (suffix-tree variant; needs the `arctic_inference` pip package, not a model). The download-requiring ones are dflash/eagle/eagle3/draft_model. Perfcheck catalogs this in `scripts/perfcheck/spec.py::METHODS`.
+_Avoid_: "free speculative decoding" (ambiguous about which dependency is free)
 
 **Acceptance rate**:
 `Δvllm:spec_decode_num_accepted_tokens / Δvllm:spec_decode_num_draft_tokens` from the vLLM `/metrics` endpoint. The single number that decides whether a speculative method is actually winning on a given model.
@@ -27,7 +31,7 @@ A separate draft-model speculative method that vLLM 0.21.0 does support (`method
 ### Deployment
 
 **async-scheduling**:
-A vLLM scheduler flag (`--async-scheduling`) that overlaps scheduling with execution. In vLLM 0.21.0 it is hard-incompatible with MTP speculative decoding (only EAGLE / NgramGPU / draft_model are allowed), so enabling MTP on a profile requires removing it.
+A vLLM scheduler flag (`--async-scheduling`) that overlaps scheduling with execution. In vLLM 0.21.0 the source has **no** MTP-vs-async-scheduling exclusion (`config/speculative.py` lists mtp and dflash inside `EagleModelTypes`; the earlier "hard-incompatible with MTP" claim in this glossary was stale and was corrected 2026-10-13 after source review). If a speculative experiment does fail to initialize, check the vLLM startup log for the spec-decode init line, not this entry.
 
 **Restore target**:
 The model profile that was running on port 9070 before a test began, and which must be running and routing-verified after the test ends.

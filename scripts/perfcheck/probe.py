@@ -63,7 +63,9 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
             if not choices:
                 continue
             ch = choices[0].get("delta", {})
-            if ch.get("content") or ch.get("reasoning"):
+            # 直连 vLLM 的 reasoning 字段叫 reasoning；过 LiteLLM(15721) 时
+            # 被转成 reasoning_content（content 为空）——两边都要计，否则漏 token
+            if ch.get("content") or ch.get("reasoning") or ch.get("reasoning_content"):
                 n_tok += 1
                 now = time.time()
                 if first is None:

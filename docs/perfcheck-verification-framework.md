@@ -1,8 +1,8 @@
 # perfcheck — LLM 部署性能校验系统框架
 
-> 日期: 2026-10-12
+> 日期: 2026-10-12（分段/投机经济学更新：2026-10-13）
 > 代码: `scripts/perfcheck/`（CLI: `perfcheck`，symlink 在 `~/.local/bin/`）
-> 本报告 = 框架设计 + 理论计算 + 加速手段调研 + MTP/DeepSpeed 的机制解释
+> 本报告 = 框架设计 + 理论计算 + 加速手段调研 + MTP/DFlash/DeepSpeed 的机制解释
 > 所有数字均来自本机实测或磁盘事实，来源逐条标注
 
 ---
@@ -14,8 +14,10 @@
 
 ```
 L4 verdict    裁决：实测÷理论=效率% ；A/B 基线对比=增益/中性/回退
-L3 telemetry  生产遥测：/metrics 实时 + ~/vllm-logs 历史 CSV（负载画像）
+L3 telemetry  生产遥测：/metrics 实时 + ~/vllm-logs 历史 CSV（负载画像/分段构成）
+L2b segments  断点分段：queue/prefill/decode 逐段速度+效率（含 proxy 开销分解）
 L2 probe      受控微基准：solo / 长ctx / 冷prefill / 并发 / GEMM 标定
+L1b spec      投机解码经济学：净收益=f(验收率α, 草稿步δ, N) + 方法下载事实
 L1 theory     物理上限：roofline（decode 带宽模型 / prefill 算力模型）
 L0 assets     磁盘事实：硬件规格 + 模型 config + 逐层权重字节/参数量
 ```
@@ -40,7 +42,14 @@ L0 assets     磁盘事实：硬件规格 + 模型 config + 逐层权重字节/�
 perfcheck assets          # L0 硬件+模型事实（含逐层参数量、MTP 头字节）
 perfcheck theory          # L1 roofline 上限（decode/prefill，多 ctx 工况）
 perfcheck probe           # L2 微基准（solo/长ctx/冷prefill/4并发）
+perfcheck segments        # L2b 断点分段：queue/prefill/decode 逐段速度+效率
+perfcheck segments --via-proxy   # 追加：直连 vs 过 LiteLLM(15721) 开销分解
+perfcheck segments --sweep 1,2,4,8 # 分段随并发的移动（批处理摊薄曲线）
+perfcheck segments --csv 2026-10-12 # 历史 CSV 分段构成（当日均值）
 perfcheck gemm            # L2 算力标定（BF16 GEMM，需 ~3GiB 空显存；结果缓存）
+perfcheck spec            # L1b 投机解码经济学：各方法净收益×验收率×是否需下载
+perfcheck methods         # 加速手段目录（源码事实：谁零下载、谁要下载）
+perfcheck alpha --window 60  # 实测验收率 α（投机解码唯一硬指标；兼验"是否真开着"）
 perfcheck telemetry       # L3 当前生产快照（TTFT/e2e/队列/prefix/spec 计数）
 perfcheck day 2026-10-12  # L3 当日负载画像（峰值并发/KV/GPU 利用率）
 perfcheck report          # 全层 → reports/perfcheck/report-<ts>.md
@@ -91,8 +100,9 @@ perfcheck ab-compare      # 改动后：对照裁决 + 存档
 
 **Prefill（compute-bound）**：`tok/s = 有效算力 ÷ FLOPs/token` =
 320 TFLOPS ÷ 48.7 GFLOP ≈ **6570 tok/s（含 O(ctx) attention 项的折扣后更低）**
-实测 batch=1 冷 prefill **3889 tok/s → 59%** ✅ 健康。
-说明 prefill 侧 kernel 质量没问题；TTFT 长尾来自排队（见 §3.4）。
+实测冷 prefill **3889 tok/s（8K chunk 样本）→ 59%** ✅ 健康；
+53K prompt 整段 TTFT 13.6s（chunked prefill 按 16K/步切块，属调度正常
+行为）。说明 prefill 侧 kernel 质量没问题；TTFT 长尾来自排队（见 §3.4）。
 
 ### 2.2 一句话结论（当前状态）
 
@@ -100,6 +110,41 @@ perfcheck ab-compare      # 改动后：对照裁决 + 存档
 solo 51 / 并发单请求 30–47 / 聚合 150–185 —— 全部在健康区间（64–84%
 效率），配置没有明显跑偏。** 与 10-08 分析报告（并发下 33 tok/s，未取到
 solo 样本）一致且补齐了 solo 基线。
+
+### 2.3 断点分段（`perfcheck segments`，2026-10-13 实测）
+
+把一次请求按 vLLM 自己的账切开（`/metrics` 计数器差分 + 客户端墙钟）：
+
+| 段 | 指标 | 本次实测 | 判读 |
+|---|---|---|---|
+| queue | `request_queue_time_seconds` 差分 | **0 ms**（running≤1 时） | 空窗无排队；它就是 10-08 报告 TTFT 长尾的病灶——只在并发时出现 |
+| prefill | `request_prefill_time` 差分 | 1024 token 冷前缀 **98ms → 10 300 tok/s** | 超过保守算力锚（320 TFLOPS 推算）→ 实际 FP8 算力 ≥500 TFLOPS，锚偏保守；**prefill 不是瓶颈** |
+| decode | `request_decode_time` 差分 | **19.4–25.3 ms/token（39–51 tok/s）** | 84% 带宽 roofline（OK）；**占 e2e 的 97%** |
+| TTFT | queue+prefill | 65–100 ms（空窗、冷前缀） | warm 前缀命中时 ~30ms（10-08 实测） |
+| proxy | e2e(过 15721) − e2e(直连) | **+9ms / 2s 请求（0.45%）**；TTFT +5ms | LiteLLM 转发成本可忽略；server decode 段两次测量一致（1.9284 vs 1.9285s）→ proxy 不改变 backend |
+
+并发扫描（`--sweep 1,2,4,8`，唯一文本 prompt）——权重读取被 batch 摊薄的
+直接证据：
+
+| batch | 聚合 tok/s | 单请求 tok/s | 单请求 ITL p50 | prefill 段 |
+|---|---|---|---|---|
+| 1 | 50.0 | 51.4 | 19.5 ms | 5537 tok/s |
+| 2 | 91.9 | 48.2 | 20.7 ms | 4543 tok/s |
+| 4 | 177.7 | 47.3 | 21.1 ms | 2592 tok/s |
+| 8 | 305.9 | 48.0 | 20.8 ms | 890 tok/s（与 decode 争算力） |
+
+**读法**：aggregate 近似线性涨（memory-bound decode 的批处理红利），
+单请求速度几乎不掉（batch≤8）；prefill 段在 batch=8 时掉到 890 tok/s
+（chunked prefill 与 decode 争 16384 token 预算）——这是 TTFT 长尾的机制。
+
+**噪声带实测**：同一天同一请求，solo 在 39.5↔51.4 tok/s 间波动
+（ITL p50 在两种状态下都极紧：25.3ms 或 19.5ms，无中间态）——SM/mem
+利用率不满（dmon 显示 mem 84%）说明步间有调度间隙，具体触发源未定位。
+**±14–28% 的状态性波动是本机最大噪声源**，所以 `perfcheck spec` 的 t0
+取 3 次中位，A/B 必须 N≥3。
+
+历史 CSV 分段（`segments --csv <date>`）：当日平均 e2e 的
+queue/prefill/decode 占比，用于回答"昨天的时间花在哪段"。
 
 ---
 
@@ -112,7 +157,7 @@ solo 样本）一致且补齐了 solo 基线。
 
 | 手段 | 机制 | 预期 | 本机适用性 |
 |---|---|---|---|
-| **投机解码（MTP/EAGLE）** | 每 1 步验证 N+1 个 token，摊薄每 token 成本 | 上限 ≈ `51×(1+α·(N))`，N=1、α=验收率 | MTP 头已在盘上，**零下载**；收益取决于 α（§4） |
+| **投机解码（MTP/EAGLE）** | 每 1 步验证 N+1 个 token，摊薄权重读取 | N=1: (1+α)·BW/(W+D)（α=1 时 +97%，见 §4）；N=3-5: 更高 | MTP 头已在盘上，**零下载**；收益取决于 α（§4 判据：α≥0.3 才值得 A/B） |
 | 量化更狠（NVFP4/INT4） | 权重字节减半 → 带宽减半 | 上限 51→~100 tok/s | **冻结区**（nvfp4-prod/），且精度风险，不排期 |
 | 减小 KV 读取 | FP8 KV（已开）；ctx 截断 | 128K→2K 仅 +12%，收益小 | 已到位 |
 | 并发治理 | 单请求速度 = f(邻居) | 33→51 tok/s（solo vs 3 并发） | **P0 零成本**，agent 并发 ≤2 |
@@ -140,78 +185,159 @@ spec_decode 验收率（`telemetry` 已内置该计数）。10-08 报告的"均�
 
 ---
 
-## 4. MTP 为什么"加上之后没什么变化"——机制拆解
+## 4. MTP 为什么"加上之后没什么变化"——机制拆解 + 实证协议
 
 先给事实（都可复核）：
 
 - MTP 头**已经在权重文件里**（`mtp.safetensors`，0.44 GiB，1 个完整 decoder
-  层 ≈ 372M 参数），vLLM 0.21 的 `qwen3_5_mtp` 方法支持它，**零下载**。
-- 在 vLLM 0.21 源码里，MTP 属于 `EagleModelTypes` 联合（`config/speculative.py`
-  L56-58），`async-scheduling` **兼容** MTP（早期项目 glossary 说"硬不兼容"
-  已过时，以源码为准）。
-- 所以"没变化"**不是**因为没生效（可通过 `vllm:spec_decode_num_draft_tokens`
-  是否增长验证），也**不是**因为配置冲突。原因在收益结构本身：
+  层 ≈ 372M 参数——含自己的 self_attn/mlp/fc，22 个张量），vLLM 0.21 的
+  `qwen3_5_mtp` 方法支持它，**零下载**。
+- **源码级核实（2026-10-13，`vllm/config/speculative.py`）**：
+  1. `method:"mtp"` 时 `self.model = self.target_model_config.model` ——
+     草稿=目标模型自身路径，镜像利用同一份 checkpoint；
+  2. `num_speculative_tokens>1` 会在同一 MTP 层上多次前向（源码 warning），
+     所以 MTP 的 N=1 是它的设计形态；
+  3. **async-scheduling 与 MTP 在 0.21.0 源码里没有互斥校验**
+     （CONTEXT.md 旧条目"硬不兼容"已过时，以源码为准；EagleModelTypes
+     联合里包含 mtp 与 dflash）。若实测冲突，先看启动日志的 spec decode
+     初始化行，而不是信旧文档。
+- **生产现状（`perfcheck alpha` 实测）**：`vllm:spec_decode_num_draft_tokens`
+  窗口差分 = 0 → **当前 9070 根本没有开投机解码**。任何"MTP 加了没变化"的
+  结论，第一遍都应该用这条排除"没开着"。
 
-### 4.1 收益上限（batch=1，memory-bound 区）——精确账
+### 4.0 三步实证协议（先查配置 → 再测 α → 后谈收益）
 
-设 N=1（每步猜 1 个草稿 token），α = 验收率。
-
+```bash
+# ① 开着吗？窗口内差分 spec_decode 计数器（空窗口=没开/没生效）
+perfcheck alpha --window 60
+# ② α 多少？让真实 agent 流量跑着，再跑一次上面这条 → Δaccepted/Δdraft
+# ③ 值不值？把 α 喂给成本模型：
+perfcheck spec --alpha <实测α>
 ```
-验收时（概率 α）：草稿 1 次前向(0.45 GiB) + target 验证 2 个位置(≈27.4 GiB，
-                   摊到 2 个输出 token) → 2 token 成本 ≈ 27.9 GiB
-拒绝时（概率 1-α）：草稿(0.45) + target 验证(≈27.4) → 1 token 成本 ≈ 27.9 GiB
 
-期望每 token 读取 = [α·27.9 + (1-α)·27.9] / (1+α)  GiB
-```
+### 4.1 每步成本模型（batch=1，memory-bound）
 
-| α | 期望 GiB/token | tok/s（×1792GB/s） | 相对 baseline 51 |
+用**实测步长**算（比 roofline 更贴地）：baseline 每步 t0 = 19.6 ms
+（51 tok/s），其中权重读 16.4 ms + 计算 0.15 ms + 固定开销 ~3 ms。
+
+投机解码每步 = **draft（N 步草稿，每步 δ）+ verify（target 一次 forward,
+M=1+N, 权重只读一遍 ≈ t0）→ 产出 1+a+…+aᴺ 个 token（a=验收率）**。
+净速度 = (1+a+…+aᴺ)·t0/(t0+N·δ) × baseline。
+
+δ（草稿单步）是**唯一测不到的输入**（没开 MTP 就没有实测），模型给双锚
+（`perfcheck spec` 两者都出）：
+
+| 锚 | δ 计算 | δ 值 | MTP (N=1) α* |
 |---|---|---|---|
-| 1.0（理想） | 14.16 | **64** | **+25%** |
-| 0.7 | 16.7 | 55 | +8% |
-| 0.5 | 19.1 | 48.5 | **+2.6%** |
-| 0.3 | 21.8 | 42.6 | −16%（变慢） |
+| bytes（乐观） | 0.44 GiB 权重读 ÷ 1792 GB/s = 0.27 ms + kernel 开销 1–4 ms | 1.3–4.3 ms | 0.05–0.17 |
+| fraction（经验） | 社区 vLLM 实测"草稿步 ≈ 0.3× target 步" | ≈6 ms | ≈0.31 |
 
-硬结论：
+| α（验收率） | MTP (N=1) δ=6ms 锚 | MTP δ=1.3ms 锚 | EAGLE (N=4) |
+|---|---|---|---|
+| 0.1 | −16% | −4% | −15% |
+| 0.3 | **~0%** | +24% | **+9%** |
+| 0.5 | +15% | +43% | **+48%** |
+| 0.7 | +30% | +62% | **+112%** |
+| 1.0 | +58%（纯带宽上限 +97%） | +90% | +354% |
 
-1. **MTP 的收益天花板（100% 验收）只有 +25%**，且收益随 α 线性塌缩；
-   α=0.5 时 +2.6% 正好落进噪声带（solo 38–51 tok/s 的并发抖动 ±20%），
-   **不测验收率根本分辨不出来**。
-2. α<0.33 时 MTP 是**负收益**（草稿+验证两次前向都白跑，却一个 token
-   没多产出）。MTP 头是 1 层、按 next-token 目标训练，对 agent 流量里
-   大量高熵位置（工具 JSON、代码、推理分支）α 不会高，这正是"加上没
-   变化甚至略慢"的形态。
-3. EAGLE3 走同一套账但 N=3-5 且草稿更准（社区实测 Qwen 同族 α 更高、
-   N≥3 后收益才 >+50%）——所以缺口在 EAGLE 不在 MTP。
+为什么 EAGLE 盈亏平衡更低、天花板更高：它用 **4 步草稿换 1 次 verify
+权重读取**（N+1=5 个候选摊薄同一遍 t0），而 MTP 只用 1 步草稿换 1 次
+verify（2 个候选摊薄）。代价是 EAGLE 草稿多跑 3 步（N·δ 更大），所以
+δ 越大 EAGLE 相对 MTP 越吃亏 —— 这就是两者在 α≈0.4 交叉的原因。
 
-### 4.2 现实中的三个折损
+**对"没变化"的推论**（更新原版）：MTP 在 δ 双锚下净收益 ∈ [0%, +24%]
+（α=0.3）——**要么小于并发噪声带（solo 38–51 tok/s 的 ±14–28% 状态性波动），
+要么就在带里，完全测不出**。所以"没变化"与物理预期自洽；但原版"α 必然
+≤0.3"的强推论降级为：**α 未知，先测**（§4.0 协议）。如果 α 真在 0.5 以上
+且 δ 偏 bytes 锚，MTP 应有 +43% —— 那时"没变化"反而说明"A/B 方法有问题"
+（没等空窗/没 N≥3/没看 spec 计数器），回到 §4.0 逐项排除。
 
-1. **验收率 α < 1**：MTP 头训练目标是"预测下一个 token"，在代码/工具调用/
-   推理这类低熵序列上 α 可以较高，但在自然语言里常只有 0.5-0.7。
-   α=0.5、N=1 → 期望收益 ~+12% → 51→57 tok/s，**淹没在并发波动里**
-   （solo 38-51 的天然抖动 ±20%）。
-2. **并发下更弱**：本机实际 running 常 1-8。batch>1 时 target 步的计算
-   占比上升（摊薄后 GEMM 变大），理论上投机收益应该变好；但 vLLM 的
-   MTP 实现在大 batch 下 draft/verify 的开销同步上升，且调度复杂度上去，
-   净收益进一步收窄。
-3. **测量方法**：若 A/B 时没看 `spec_decode_num_accepted/draft` 差分、
-   只看了"端到端感觉"，±5-10% 的变化在噪声里根本不可见。
-   （decode 是带宽瓶颈：每步 27.44 GiB 读取 ≈ 15.3 ms，而计算
-   48.7 GFLOP ÷ 320 TFLOPS 仅 ≈ 0.15 ms，占比 ~1% —— 投机省的是
-   计算时间，省的是零头，这就是它天花板低的物理根源。）
+### 4.2 "MTP 没变化"的机制结论
 
-**结论**：MTP 判"无变化"是**符合物理预期的**——它在本机的理论上限就是
-+2.6~25%（依赖验收率 α），而这个量级恰好落在本机最大噪声源
-（并发带宽争抢，solo 38–51 tok/s 波动 ±20%）的阴影里。要翻案必须：
-空窗期 solo + N≥3 次重复 + 同时读 `spec_decode_num_accepted/draft`
-三个计数器（`perfcheck telemetry` 已内置）。
+关键洞察：**决定投机解码有没有用的唯一变量是验收率 α**，而 α 由流量
+决定。MTP 盈亏平衡 α\* ≈ 0.31、EAGLE ≈ 0.23（§4.1），所以：
 
-**真正的大杠杆还是 §3 里那两条**：并发治理（33→51，+55%，零成本）和
-EAGLE3（外部 draft，N=3-5，理论上限 51→~80-100，需找/训 draft 模型，
-属 P1 实验项）。
+1. **实测"没变化" ⟹ 本机 agent 流量上 MTP 的 α 大概率 ≤ 0.3**。
+   1 层 MTP 头按 next-token 目标训练，对 agent 流量里的大量高熵位置
+   （工具 JSON、代码、推理分支、格式化输出）下一 token 难猜，α 上不去。
+2. **α ≤ 0.3 时 MTP 净收益 ≤ +9%，正好淹没在并发噪声（solo 38-51，
+   ±20%）里** —— "测了没变化"和"物理预期"完全自洽：不是配置错误、不是
+   没生效，是 α 在盈亏平衡附近，理论收益本来就 ≈0。
+3. **EAGLE 的盈亏平衡更低（0.23），不是无脑更好，但在 α 0.3-0.5 段
+   明显领先 MTP**（+9% vs ~0%、+48% vs +15%）；只有当 α < 0.23 时两者
+   都不划算。社区 1.9× 的横评是在自然语言流量（α 高）上做的，搬到高熵
+   agent 流量要打折 —— 所以"本机 MTP 无变化"**不能直接推出"EAGLE 也
+   无变化"**，但能推出"先测 α 再决定"。
+4. **正确动作是先测 α，再选手段**：开 MTP（零下载，头在盘上）→
+   读 `spec_decode_num_accepted/num_draft` 差分（`perfcheck telemetry`
+   已内置）→ 按 α 分流：
+   - α < 0.20：MTP、EAGLE 本机都不划算，结案，投入 prefill/并发治理
+   - 0.20 ≤ α < 0.35：MTP 勉强、EAGLE 有 +9~31% 空间 → 优先试 EAGLE
+   - α ≥ 0.35：MTP 就有 +15% 以上，EAGLE +48% 以上 → 上 EAGLE
+
+要复核"没变化"的严谨测法：空窗期 solo（排除邻居）+ N≥3 次重复取中位
++ 同时读 α 差分。`perfcheck ab-baseline`/`ab-compare` 已把这套固化。
 
 ---
 
-## 5. DeepSpeed 为什么"需要下载模型"、且在本机不适用
+## 5. DFlash 为什么"需要下载模型"；零下载能做什么
+
+### 5.1 结论先行（perfcheck methods，源码事实）
+
+| 方法 | 需下载? | 权重来源 | 本机可用性 |
+|---|---|---|---|
+| **mtp** | **否** | 目标模型自带 `mtp.safetensors`（0.44 GiB，1 层） | 零改动即可开 |
+| **ngram_gpu** | **否** | **无草稿权重**（prompt+已生成 token 内做 n-gram 匹配） | 零改动即可开 |
+| **suffix** | **否** | **无草稿权重**（后缀树推测） | 需 pip 装 `arctic_inference`（非模型） |
+| **dflash** | **是** | 单独训练的 draft checkpoint（EAGLEConfig 格式） | 必须有发布件/自己训 |
+| eagle3 / draft_model | 是 | 外部草稿头 / 小 draft 模型 | 同上 |
+
+### 5.2 DFlash 为什么必须下载——源码链路
+
+`vllm/config/speculative.py` 的 `__post_init__` 里三条事实：
+
+1. `draft_model_config` 只由 `model` 参数（checkpoint 路径/repo id）构造
+   （L623 附近：`if self.model is not None: self.draft_model_config = ModelConfig(model=self.model, ...)`）；
+2. `method:"dflash"` 走 `eagle/eagle3/dflash` 同一分支，要求
+   `draft_model_config.hf_config` 是 `EAGLEConfig`（否则包一个），并置
+   `parallel_drafting=True`（一次出 N 个候选）；
+3. `self.model is None` 且给了 `num_speculative_tokens` 时，**只有
+   mtp/ngram/suffix/draft_model 等少数方法会被自动补 model**
+   （mtp 指向目标自身），dflash 不在其中 → 直接
+   `ValueError: num_speculative_tokens was provided but without speculative model`。
+
+即：**DFlash 的草稿头是一个独立训练产物**（训练目标是拟合目标模型的
+hidden→token 轨迹，框架如 DSpark/DeepSpec），不在 Qwen3.8-27B-FP8 的
+权重里；想要它，只有两条路：下载作者为这个架构发布的 draft checkpoint，
+或自己用 DSpark 训一个。MTP 头则是模型厂商训练时**顺手放进同一份
+checkpoint** 的（所以 vLLM 允许 `model=None`）。这就是"用 dflash 要下载
+模型、用 MTP 不用"的根本区别。
+
+### 5.3 不下载、在原模型上的加速手段（按性价比排序）
+
+1. **MTP 头（零下载，已在盘上）**：`--speculative-config
+   '{"method":"mtp","num_speculative_tokens":1}'`。收益 = §4 模型，
+   先 `perfcheck alpha` 测 α 再决定留不留。**当前生产未开**。
+2. **ngram_gpu（零下载，零权重）**：prompt-lookup 投机——在
+   "prompt + 已生成"序列里找最近出现过的 n-gram，把它的后继作为草稿。
+   `vllm/v1/spec_decode/ngram_proposer_gpu.py` 是 GPU 向量化实现，
+   不读任何模型权重，草稿步成本≈纯 kernel 开销。**本机流量结构对它有利**：
+   prefix 命中率 89.5%、工具定义/system prompt 高度重复、agent 多轮同构，
+   n-gram 命中率通常不低——这是"结构性 α"而非"训练出来的 α"。
+   N=5 的盈亏平衡 α*≈0.23（δ≈1.5ms 假设）。
+3. **suffix decoding（零下载，需 pip arctic_inference）**：同上的树状
+   升级版，每步动态猜测长度，对重复模式更激进。
+4. **调度/运行时调参（零下载零风险起步）**：
+   `max-num-batched-tokens 16384→32768`（§2.3 已证实 batch=8 时 prefill
+   掉到 890 tok/s，是 16384 预算争抢）；`max-num-seqs 8→12`（batch 摊薄
+   还有空间，per-req 几乎不掉）；CUDA graphs/piecewise compile（vLLM 默认开）。
+5. **并发治理（P0 零成本）**：§2.3 显示 queue 段空窗为 0ms、并发即长尾；
+   agent 并发 ≤2 是当前杠杆最大的"优化"。
+
+**下载才有的**（对照）：EAGLE3/DFlash draft checkpoint（+N=4-6 的天花板，
+但要找/训，且 α 由草稿头质量决定）、独立小 draft 模型（δ 大，通常不划算）。
+
+### 5.4 DeepSpeed 为什么"需要下载模型"、且在本机不适用（保留结论）
 
 三个独立的事实：
 
@@ -246,15 +372,45 @@ EAGLE3（外部 draft，N=3-5，理论上限 51→~80-100，需找/训 draft 模
 `vllm-27b-blackwell-optimization-analysis-20261008.md` 是一次性诊断报告
 （分段归因 + 业界坐标 + P0/P1/P2 优先级矩阵），本文是它的**工具化落地**：
 当时"没取到 solo 基线"的缺口已由 `perfcheck probe` 补齐（solo 51 tok/s），
-"投机解码是最大单项缺口"的结论经 §4 修正为 **EAGLE 是缺口、MTP 大概率不是**
-（MTP 理论上限 +25% 且被噪声覆盖；EAGLE N=3-5 上限 +60~100%）。
-10-08 报告的 P0（并发治理 + 观测固化）中，观测固化部分由本框架承接。
+"投机解码是最大单项缺口"的结论经 §4 修正：**MTP 的收益被噪声带覆盖
+（需先测 α），零下载手段里 ngram_gpu 尚未试过**（§5.3），EAGLE3 仍是
+天花板最高但要下载件。10-08 报告的 P0（并发治理 + 观测固化）中，
+观测固化部分由本框架承接（segments/probe/day 三个命令）。
 
 ## 7. 后续 A/B 排期建议（每条 = 一次三阶段生命周期）
 
 | 序 | 实验 | 裁决指标 | 通过线 |
 |---|---|---|---|
-| 1 | EAGLE3 draft（找 Qwen3.8-27B 的公开 draft 权重） | 验收率 + solo/并发 tok/s | 验收率 >0.7 且 delta >+15% |
-| 2 | `max-num-batched-tokens` 16384→32768 | 冷 prefill tok/s + TTFT 排队 | prefill +10% 且 decode 不劣化 |
-| 3 | SGLang 引擎对照（`sglang-qwen38-fp8-prod` 已存在） | 全套 probe 对比 | decode 聚合 +15% |
-| — | MTP **不排期**，除非实验 1 失败（EAGLE 无公开权重） | | |
+| 1 | **MTP 开启**（零下载）：`models/vllm-prod.yaml` 加 `speculative_config` → `generate-artifacts.py` | `perfcheck alpha` 的 α + probe solo/并发 tok/s + e2e tool-calling 测试 | α>0.3 且 solo delta >+10% |
+| 2 | **ngram_gpu 开启**（零下载）：同样路径，method=ngram_gpu | 同上（结构化 α，预期比 MTP 高） | α>0.4 且 decode 聚合 +15% |
+| 3 | EAGLE3 / DFlash draft（找 Qwen3.8-27B 公开 draft 权重，需下载） | 验收率 + solo/并发 tok/s | 验收率 >0.7 且 delta >+15% |
+| 4 | `max-num-batched-tokens` 16384→32768 | 冷 prefill tok/s + TTFT 排队（§2.3 扫描给基线） | prefill +10% 且 decode 不劣化 |
+| 5 | SGLang 引擎对照（`sglang-qwen38-fp8-prod` 已存在） | 全套 probe 对比 | decode 聚合 +15% |
+| — | MTP/ngram 若实测 α 低于盈亏平衡（§4.1/§5.3）→ 关掉，记录进 loop-run-log | | |
+
+---
+
+## 8. 附录：MTP / ngram_gpu 启用配方（改 YAML SoT，不手改 start.sh）
+
+两个零下载手段都只差一个 CLI flag，但必须走 `models/*.yaml` +
+`generate-artifacts.py`（CI 漂移门禁 `--check`）。改动三处：
+
+1. `model-deploy/templates/start.sh.j2`（vllm 段，`--async-scheduling` 前）：
+   ```jinja
+   {% if vllm.speculative_config %}  --speculative-config '{{ vllm.speculative_config }}' \
+   {% endif %}
+   ```
+2. `model-deploy/models/vllm-prod.yaml` 的 `vllm:` 段加（MTP 实验）：
+   ```yaml
+   speculative_config: '{"method":"mtp","num_speculative_tokens":1}'
+   ```
+   ngram_gpu 实验换成：`'{"method":"ngram_gpu","num_speculative_tokens":5,"prompt_lookup_max":8}'`
+3. `python3 model-deploy/generate-artifacts.py --check` 通过后重启。
+
+**执行纪律**（AGENTS.md）：改完 = 占 9070 → Phase1 记录现状
+（`perfcheck ab-baseline`）→ Phase2 `timeout 300 ... start` → Phase3 恢复
+原模型并 `curl /v1/models` + proxy 路由验证 + `perfcheck ab-compare`。
+e2e tool-calling / SSE streaming 测试必须过（投机解码改输出节奏，
+Issue #11 的历史回归风险）。
+**验证生效的第一信号**：启动日志出现 spec decode 初始化行 +
+`perfcheck alpha` 的 draft_delta > 0。

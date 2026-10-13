@@ -62,8 +62,7 @@ def ab_compare(baseline: list[dict], candidate: list[dict],
             "delta_pct": round(delta, 2),
             "neutral_band_pct": neutral_band,
             "verdict": verdict,
-            "note": "NEUTRAL 的常见原因：验收率≈1 的 MTP 在 batch=1 纯带宽 "
-                    "路径上无收益；见 docs/perfcheck-verification-framework.md"}
+            "note": "NEUTRAL 的常见原因：投机解码净收益随验收率 α 塌缩（MTP N=1 的 α*≈δ/t0，本机 δ 双锚 0.05-0.31；EAGLE N=4 ≈0.23，δ=1.5ms 模型）；用 telemetry/spec 的 spec_decode 验收率判别，见 docs/perfcheck-verification-framework.md §4"}
 
 
 def render_markdown(title: str, sections: list[tuple[str, dict | list]],

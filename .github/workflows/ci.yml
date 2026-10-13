@@ -71,6 +71,20 @@ jobs:
             e2e_streaming/tests/test_diagnostic.py
           echo "✅ e2e_streaming modules compile"
 
+      - name: Python syntax check (perfcheck modules)
+        run: |
+          python3 -m py_compile \
+            scripts/perfcheck/__init__.py \
+            scripts/perfcheck/__main__.py \
+            scripts/perfcheck/assets.py \
+            scripts/perfcheck/theory.py \
+            scripts/perfcheck/probe.py \
+            scripts/perfcheck/segments.py \
+            scripts/perfcheck/spec.py \
+            scripts/perfcheck/telemetry.py \
+            scripts/perfcheck/verdict.py
+          echo "✅ perfcheck modules compile"
+
       - name: Run pure-unit tests (never touch 9070/15721)
         run: |
           cd proxy-switch
@@ -85,6 +99,14 @@ jobs:
             tests/test_litellm_lifecycle.py \
             tests/test_cc_switch_proxy.py \
             tests/test_sub_agent_test.py \
+            -v --tb=short
+
+      - name: Run perfcheck pure-unit tests (metrics parsing / spec economics)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest \
+            tests/test_perfcheck_segments.py \
+            tests/test_perfcheck_spec.py \
             -v --tb=short
 
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
