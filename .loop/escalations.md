@@ -128,3 +128,22 @@ After fix: `gh issue comment 27 --body "test" && gh issue close 27` should succe
 - **详情**: model-ready-check.sh 返回非零退出码
 - **处理**: 记录 escalation，跳过
 - **重试**: 下一轮自动重试
+
+## 2026-09-24T14:58:51Z
+- **类型**: 模型就绪检查失败
+- **详情**: model-ready-check.sh 返回非零退出码
+- **处理**: 记录 escalation，跳过
+- **重试**: 下一轮自动重试
+
+## 2026-10-10T08:03:12Z
+- **类型**: vLLM 自动恢复失败
+- **详情**: 连续 3 次重启失败
+- **处理**: 需要人工介入
+- **GPU 内存**: Failed to initialize NVML: Driver/library version mismatch
+unknownMB
+
+## 2026-10-12T01:43:42Z
+- **类型**: 模型就绪检查失败
+- **详情**: model-ready-check.sh 返回非零退出码
+- **处理**: 记录 escalation，跳过
+- **重试**: 下一轮自动重试
