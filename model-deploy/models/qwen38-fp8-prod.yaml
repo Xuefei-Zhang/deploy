@@ -84,6 +84,19 @@ vllm:
   # MTP 投机解码（2026-10-13 A/B 实测：solo +45% / 并发聚合 +22% / α=0.874，
   # 零下载——mtp.safetensors 在模型目录内）。详见
   # docs/perfcheck-verification-framework.md §4.2/§7。
+  #
+  # 已知事实（2026-10-13 实测）：--attention-backend 只作用于目标模型，草稿层不继承，
+  # 会自行挑 FLASHINFER（Blackwell 优先级最高，cuda.py:372）。FlashInfer 在 spec-decode
+  # 下仅支持 AttentionCGSupport.UNIFORM_SINGLE_TOKEN_DECODE，所以 vLLM 把
+  # cudagraph_mode 从 FULL_AND_PIECEWISE 降为 PIECEWISE（compilation.py:1390）。
+  #
+  # 但明确禁止给草稿层钉 "attention_backend":"TRITON_ATTN" 来“换回 FULL graph”：
+  # A/B 实测（同机同探针，热态 ITL p50）短上下文 36.6ms → 114.2ms（恶化 3.1×）、
+  # 156K 上下文 119.2ms → 138.4ms。FULL graph 确实回来了，但更慢——
+  # 说明单步开销不是 eager kernel launch，别再用这条路子优化。
+  # 真实瓶颈：engine 主线程单核 100%（随上下文 ~0.6ms/1K tokens），
+  # GPU 只用到 ~14% 带宽。长上下文 15 tok/s 与此一致，详见
+  # .scratch/longctx-probe.py（复现标尺）。
   speculative_config: '{"method":"mtp","num_speculative_tokens":1}'
   async_scheduling: true
 
