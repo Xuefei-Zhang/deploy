@@ -81,6 +81,10 @@ vllm:
   max_num_seqs: 8
   max_num_batched_tokens: 16384
   disable_custom_all_reduce: true
+  # MTP 投机解码（2026-10-13 A/B 实测：solo +45% / 并发聚合 +22% / α=0.874，
+  # 零下载——mtp.safetensors 在模型目录内）。详见
+  # docs/perfcheck-verification-framework.md §4.2/§7。
+  speculative_config: '{"method":"mtp","num_speculative_tokens":1}'
   async_scheduling: true
 
 # ── LiteLLM proxy ──────────────────────────────────────────
