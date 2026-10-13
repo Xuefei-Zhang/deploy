@@ -234,8 +234,8 @@ def measure_alpha(window_s: float = 30.0, interval_s: float = 2.0,
         for line in text.splitlines():
             if line.startswith("#"):
                 continue
-            for name in ("vllm:spec_decode_num_draft_tokens",
-                         "vllm:spec_decode_num_accepted_tokens"):
+            for name in ("vllm:spec_decode_num_draft_tokens_total",
+                         "vllm:spec_decode_num_accepted_tokens_total"):
                 if line.startswith(name):
                     try:
                         v = float(re.split(r'\s+', line)[-1])

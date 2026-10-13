@@ -28,13 +28,20 @@ KEY = "sk-vllm-local"
 
 
 def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = None):
-    """流式 chat，返回 (ttft, [每 delta 间隔 s], e2e).  计数 content+reasoning."""
+    """流式 chat，返回 (ttft, [每 delta 间隔 s], e2e, n_delta, usage).
+
+    计数 content+reasoning+reasoning_content（proxy 走 LiteLLM 时叫
+    reasoning_content）。**tok/s 不要用 delta 数除**：投机解码开启后
+    vLLM 会把多个 token 合并进一个 SSE chunk（实测 MTP 下 ~2 token/chunk），
+    delta 计数会低报 ~2×；真值用 usage.completion_tokens（见 _warm_tps）。
+    """
     body = json.dumps({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
         "temperature": 0,
         "stream": True,
+        "stream_options": {"include_usage": True},
         **(extra or {}),
     }).encode()
     req = urllib.request.Request(
@@ -47,6 +54,7 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
     prev = None
     deltas = []
     n_tok = 0
+    usage: dict = {}
     with urllib.request.urlopen(req, timeout=600) as r:
         for raw in r:
             line = raw.decode().strip()
@@ -59,12 +67,13 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
                 o = json.loads(d)
             except Exception:
                 continue
+            if o.get("usage"):
+                usage = o["usage"]
+                continue
             choices = o.get("choices") or []
             if not choices:
                 continue
             ch = choices[0].get("delta", {})
-            # 直连 vLLM 的 reasoning 字段叫 reasoning；过 LiteLLM(15721) 时
-            # 被转成 reasoning_content（content 为空）——两边都要计，否则漏 token
             if ch.get("content") or ch.get("reasoning") or ch.get("reasoning_content"):
                 n_tok += 1
                 now = time.time()
@@ -74,39 +83,56 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
                     deltas.append(now - prev)
                 prev = now
     ttft = (first - t0) if first else 0.0
-    return ttft, deltas, time.time() - t0, n_tok
+    return ttft, deltas, time.time() - t0, n_tok, usage
 
 
-def _warm_tps(deltas):
+def _warm_tps(deltas, usage: dict | None = None):
+    """warm decode tok/s（丢首个 delta，它混了调度/首 kernel）.
+
+    有 usage 时按"每 chunk 平均 token 数"校正——投机解码（MTP/ngram）下
+    vLLM 每 SSE chunk 可含多个 token，纯 delta 间隔会低报真实吞吐。
+    """
     if not deltas:
         return 0.0
     warm = deltas[1:] if len(deltas) > 1 else deltas
     if not warm:
         return 0.0
     avg = sum(warm) / len(warm)
-    return (1.0 / avg) if avg else 0.0
+    if not avg:
+        return 0.0
+    tok_per_chunk = 1.0
+    if usage:
+        total = usage.get("completion_tokens")
+        if total:
+            # (delta 数 + 首 chunk) ≈ chunk 总数
+            tok_per_chunk = total / (len(deltas) + 1)
+    return tok_per_chunk / avg
 
 
 def probe_solo(model: str = "Qwen3.6-27B-FP8", n: int = 220) -> dict:
-    ttft, deltas, e2e, cnt = _chat_stream(
+    ttft, deltas, e2e, cnt, usage = _chat_stream(
         model,
         "Write a Python function that returns the nth Fibonacci number "
         "iteratively, with a docstring. No explanation.",
         n,
     )
     return {"mode": "solo_decode", "n": cnt, "ttft_s": round(ttft, 3),
-            "warm_tok_s": round(_warm_tps(deltas), 1), "e2e_s": round(e2e, 2)}
+            "warm_tok_s": round(_warm_tps(deltas, usage), 1), "e2e_s": round(e2e, 2),
+            "completion_tokens": usage.get("completion_tokens"),
+            "true_tok_s": round(usage.get("completion_tokens", 0) / e2e, 1) if e2e else None}
 
 
 def probe_solo_long_ctx(model: str = "Qwen3.6-27B-FP8", n: int = 150, approx_ctx: int = 2500) -> dict:
     """长上下文 solo decode：验证 KV 读取成本是否随 ctx 增长（混合注意力下应几乎不涨）."""
     big = "The mitochondria is the powerhouse of the cell because it produces " \
           "ATP through oxidative phosphorylation. " * (approx_ctx // 4)
-    ttft, deltas, e2e, cnt = _chat_stream(
+    ttft, deltas, e2e, cnt, usage = _chat_stream(
         model, big + "\nNow write 120 words about why repetition aids memorization.", n)
     return {"mode": "solo_decode_long_ctx", "approx_ctx": len(big) // 4,
             "n": cnt, "ttft_s": round(ttft, 3),
-            "warm_tok_s": round(_warm_tps(deltas), 1), "e2e_s": round(e2e, 2)}
+            "warm_tok_s": round(_warm_tps(deltas, usage), 1), "e2e_s": round(e2e, 2),
+            "completion_tokens": usage.get("completion_tokens"),
+            "true_tok_s": round(usage.get("completion_tokens", 0) / e2e, 1) if e2e else None}
 
 
 def probe_cold_prefill(model: str = "Qwen3.6-27B-FP8", approx_tok: int = 8000) -> dict:
@@ -114,7 +140,7 @@ def probe_cold_prefill(model: str = "Qwen3.6-27B-FP8", approx_tok: int = 8000) -
            "produces ATP through oxidative phosphorylation. "
     # ~8000 tok ≈ 8000*4 = 32K chars
     big = unit * (approx_tok // 4)
-    ttft, deltas, e2e, cnt = _chat_stream(
+    ttft, deltas, e2e, cnt, usage = _chat_stream(
         model, big + "\nAnswer with the single digit 7.", 5)
     return {"mode": "cold_prefill", "approx_prompt_tok": len(big) // 4,
             "ttft_s": round(ttft, 3),
@@ -132,9 +158,9 @@ def probe_concurrent(model: str = "Qwen3.6-27B-FP8", batch: int = 4, n: int = 12
     wall = time.time() - t0
     per = []
     total = 0
-    for ttft, deltas, e2e, cnt in results:
-        tps = _warm_tps(deltas)
-        total += cnt
+    for ttft, deltas, e2e, cnt, usage in results:
+        tps = _warm_tps(deltas, usage)
+        total += usage.get("completion_tokens") or cnt
         per.append(round(tps, 1))
     return {"mode": "concurrent_decode", "batch": batch,
             "wall_s": round(wall, 2),

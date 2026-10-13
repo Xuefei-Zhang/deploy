@@ -99,6 +99,7 @@ vllm serve "{{ model.path }}" \
 {% endif %}  --max-num-seqs {{ vllm.max_num_seqs }} \
   --max-num-batched-tokens {{ vllm.max_num_batched_tokens }} \
 {% if vllm.disable_custom_all_reduce %}  --disable-custom-all-reduce \
+{% endif %}{% if vllm.speculative_config %}  --speculative-config '{{ vllm.speculative_config }}' \
 {% endif %}  --async-scheduling
 {% elif engine.type == 'llama-server' %}
 guard_port9070 "{{ id }}" || exit 1

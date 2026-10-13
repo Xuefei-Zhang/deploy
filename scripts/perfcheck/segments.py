@@ -79,8 +79,8 @@ TOTAL_COUNTERS = [
     "vllm:request_success_total",          # 带 finished_reason 标签 → 按系列求和
     "vllm:prompt_tokens_total",
     "vllm:generation_tokens_total",
-    "vllm:spec_decode_num_draft_tokens",
-    "vllm:spec_decode_num_accepted_tokens",
+    "vllm:spec_decode_num_draft_tokens_total",
+    "vllm:spec_decode_num_accepted_tokens_total",
     "vllm:prefix_cache_hits_total",
     "vllm:prefix_cache_queries_total",
 ]
@@ -315,8 +315,8 @@ def _finalize(before: dict, after: dict, cli: dict, *,
     d_gen = _diff(before, after, "vllm:generation_tokens_total")
     ph = _diff(before, after, "vllm:prefix_cache_hits_total")
     pq = _diff(before, after, "vllm:prefix_cache_queries_total")
-    sp_draft = _diff(before, after, "vllm:spec_decode_num_draft_tokens")
-    sp_acc = _diff(before, after, "vllm:spec_decode_num_accepted_tokens")
+    sp_draft = _diff(before, after, "vllm:spec_decode_num_draft_tokens_total")
+    sp_acc = _diff(before, after, "vllm:spec_decode_num_accepted_tokens_total")
 
     usage = cli.get("usage") or {}
     prompt_tok = int(usage.get("prompt_tokens") or d_prompt or 0)
@@ -414,17 +414,28 @@ def probe_decode(model: str, gen_tokens: int = 120, ctx_words: int = 200,
     row = _finalize(before, after, cli, cold=True, via_proxy=False,
                     waited=waited, idle_ok=ok, expected_reqs=1,
                     label="segmented_decode", roofline=roofline)
-    row["warm_tok_s"] = _warm_tps(cli["itl_s"])
+    row["warm_tok_s"] = _warm_tps(cli["itl_s"], cli.get("usage"))
     return row
 
 
-def _warm_tps(itl: list[float]) -> float | None:
-    """warm decode tok/s：丢第一个 delta（混了调度/首 kernel 抖动）."""
+def _warm_tps(itl: list[float], usage: dict | None = None) -> float | None:
+    """warm decode tok/s：丢第一个 delta（混了调度/首 kernel 抖动）.
+
+    有 usage 时按每 chunk 平均 token 数校正——投机解码下每 SSE chunk 可含
+    多个 token（实测 MTP ≈2/chunk），纯 delta 间隔会低报 ~2×。
+    """
     if not itl:
         return None
     warm = itl[1:] if len(itl) > 1 else itl
     avg = sum(warm) / len(warm)
-    return round(1.0 / avg, 1) if avg else None
+    if not avg:
+        return None
+    tok_per_chunk = 1.0
+    if usage:
+        total = usage.get("completion_tokens")
+        if total:
+            tok_per_chunk = total / (len(itl) + 1)
+    return round(tok_per_chunk / avg, 1)
 
 
 # ────────────────────────── 探针 3：并发扫描 ──────────────────────────
@@ -468,7 +479,7 @@ def concurrent_segmented(model: str, batch: int, ctx_words: int = 200,
         if btheory:
             eff = round(agg_tps / btheory * 100, 1)
     # 每请求 tok/s：warm（丢首 delta）
-    per_req = [r for r in (_warm_tps(x["itl_s"]) for x in results) if r]
+    per_req = [r for r in (_warm_tps(x["itl_s"], x.get("usage")) for x in results) if r]
     return {
         "mode": "concurrent_segmented",
         "batch": batch,

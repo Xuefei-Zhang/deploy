@@ -252,28 +252,31 @@ verify（2 个候选摊薄）。代价是 EAGLE 草稿多跑 3 步（N·δ 更�
 且 δ 偏 bytes 锚，MTP 应有 +43% —— 那时"没变化"反而说明"A/B 方法有问题"
 （没等空窗/没 N≥3/没看 spec 计数器），回到 §4.0 逐项排除。
 
-### 4.2 "MTP 没变化"的机制结论
+### 4.2 "MTP 没变化"的机制结论（2026-10-13 A/B 实测后重写）
 
 关键洞察：**决定投机解码有没有用的唯一变量是验收率 α**，而 α 由流量
-决定。MTP 盈亏平衡 α\* ≈ 0.31、EAGLE ≈ 0.23（§4.1），所以：
+决定。**实测（生产链 A/B，2026-10-13，`perfcheck spec` Test A）推翻了
+原版"α 必然 ≤0.3"的推断**：
 
-1. **实测"没变化" ⟹ 本机 agent 流量上 MTP 的 α 大概率 ≤ 0.3**。
-   1 层 MTP 头按 next-token 目标训练，对 agent 流量里的大量高熵位置
-   （工具 JSON、代码、推理分支、格式化输出）下一 token 难猜，α 上不去。
-2. **α ≤ 0.3 时 MTP 净收益 ≤ +9%，正好淹没在并发噪声（solo 38-51，
-   ±20%）里** —— "测了没变化"和"物理预期"完全自洽：不是配置错误、不是
-   没生效，是 α 在盈亏平衡附近，理论收益本来就 ≈0。
-3. **EAGLE 的盈亏平衡更低（0.23），不是无脑更好，但在 α 0.3-0.5 段
-   明显领先 MTP**（+9% vs ~0%、+48% vs +15%）；只有当 α < 0.23 时两者
-   都不划算。社区 1.9× 的横评是在自然语言流量（α 高）上做的，搬到高熵
-   agent 流量要打折 —— 所以"本机 MTP 无变化"**不能直接推出"EAGLE 也
-   无变化"**，但能推出"先测 α 再决定"。
-4. **正确动作是先测 α，再选手段**：开 MTP（零下载，头在盘上）→
-   读 `spec_decode_num_accepted/num_draft` 差分（`perfcheck telemetry`
-   已内置）→ 按 α 分流：
-   - α < 0.20：MTP、EAGLE 本机都不划算，结案，投入 prefill/并发治理
-   - 0.20 ≤ α < 0.35：MTP 勉强、EAGLE 有 +9~31% 空间 → 优先试 EAGLE
-   - α ≥ 0.35：MTP 就有 +15% 以上，EAGLE +48% 以上 → 上 EAGLE
+| 工况（空窗 idle、同 prompt、token 精确口径） | OFF | MTP ON | Δ |
+|---|---|---|---|
+| solo decode（150 token 生成） | 50.8 tok/s | **73.6 tok/s** | **+45%** |
+| 4 并发聚合吞吐 | 183.8 tok/s | **223.9 tok/s** | **+22%** |
+| 验收率 α（652 draft / 570 accepted） | — | **0.874** | — |
+| 草稿步成本 δ（反解） | — | ≈5.8 ms ≈0.29·t0 | 落在 §4.1 fraction 锚 |
+
+原版三个错误推断的更正：
+1. ~~"MTP 本机 α 大概率 ≤0.3"~~ → 实测 **α=0.87**。MTP 头对
+   Qwen3.8 自身的英文/代码输出预测很准，agent 流量没有想象中那么高熵。
+2. ~~"MTP 不排期"~~ → **MTP 是三个 A/B 里唯一显著正收益的手段**，
+   且零下载（头在盘上）。排期表见 §7。
+3. "没变化"的两个真实原因（都非物理预期）：
+   a. **没开着**：生产 cmdline 无 `--speculative-config`，`perfcheck alpha`
+      的 draft_delta=0 实锤（§4.0 协议第一步就能发现）；
+   b. **测量失真**：投机解码下 vLLM 把多个 token 合并进一个 SSE chunk
+      （实测 MTP ≈2 token/chunk），**按 delta 计数会低报 ~2×**——
+      这正是最早"MTP 加了没变化"的观测形态（delta 口径 39.7 vs
+      真值 78.2）。perfcheck 已改用 `usage.completion_tokens` 校正。
 
 要复核"没变化"的严谨测法：空窗期 solo（排除邻居）+ N≥3 次重复取中位
 + 同时读 α 差分。`perfcheck ab-baseline`/`ab-compare` 已把这套固化。
@@ -379,28 +382,47 @@ checkpoint** 的（所以 vLLM 允许 `model=None`）。这就是"用 dflash 要
 
 ## 7. 后续 A/B 排期建议（每条 = 一次三阶段生命周期）
 
+> **2026-10-13 实测更新：前三项已完成生产链 A/B**（空窗 idle、同 prompt、
+> token 精确口径、每轮完整停/起/恢复）：
+
+| # | 实验 | 结果 | 裁决 |
+|---|---|---|---|
+| 1 | **MTP 开启**（零下载） | solo 50.8→**73.6 tok/s（+45%）**；并发聚合 183.8→223.9（+22%）；α=**0.874** | ✅ **显著正收益，建议常开**（待 e2e tool-calling + SSE 回归后落盘） |
+| 2 | **ngram_gpu 开启**（零下载） | 重复构造负载 +63~207%（词表回显 50.6→155.2、JSON 续写 50.0→81.4）；非重复流量 α≈0 | ⚠️ **收益完全取决于流量重复度**；真实 agent 流量需长时实测 α 才能定。与 MTP 互斥（vLLM 单 spec 方法） |
+| 3 | **max-num-batched-tokens 16384→32768** | 冷 prefill 8110→8058 tok/s（-1%）；4 并发长 prompt TTFT/decode 无差异 | ❌ 中性，不改 |
+
+**剩余排期**：
+
 | 序 | 实验 | 裁决指标 | 通过线 |
 |---|---|---|---|
-| 1 | **MTP 开启**（零下载）：`models/vllm-prod.yaml` 加 `speculative_config` → `generate-artifacts.py` | `perfcheck alpha` 的 α + probe solo/并发 tok/s + e2e tool-calling 测试 | α>0.3 且 solo delta >+10% |
-| 2 | **ngram_gpu 开启**（零下载）：同样路径，method=ngram_gpu | 同上（结构化 α，预期比 MTP 高） | α>0.4 且 decode 聚合 +15% |
-| 3 | EAGLE3 / DFlash draft（找 Qwen3.8-27B 公开 draft 权重，需下载） | 验收率 + solo/并发 tok/s | 验收率 >0.7 且 delta >+15% |
-| 4 | `max-num-batched-tokens` 16384→32768 | 冷 prefill tok/s + TTFT 排队（§2.3 扫描给基线） | prefill +10% 且 decode 不劣化 |
-| 5 | SGLang 引擎对照（`sglang-qwen38-fp8-prod` 已存在） | 全套 probe 对比 | decode 聚合 +15% |
-| — | MTP/ngram 若实测 α 低于盈亏平衡（§4.1/§5.3）→ 关掉，记录进 loop-run-log | | |
+| 4 | **MTP 常开 + e2e 回归**（tool-calling / SSE streaming 全过） | proxy-ci 全绿 | 全过才合入 `qwen38-fp8-prod.yaml` |
+| 5 | MTP 常开后 24h 观测真实 α（`perfcheck alpha` 周期采样） | α <0.6 或 e2e 回归则回滚 | — |
+| 6 | EAGLE3 / DFlash draft（需下载件；MTP 已 +45% 后优先级下降） | 验收率 + tok/s | 超过 MTP 的 +45% 才值得 |
+| 7 | SGLang 引擎对照（`sglang-qwen38-fp8-prod`） | 全套 probe 对比 | decode 聚合 +15% |
+
+**方法论备忘**（本次 A/B 踩过的坑，已固化进框架）：
+- 投机解码下 SSE chunk 含多 token → tok/s 必须用 `usage.completion_tokens`
+  口径，delta 计数低报 ~2×（probe/segments 已修）；
+- spec 指标真名是 `..._num_draft_tokens_total` / `..._num_accepted_tokens_total`
+  （telemetry/segments/spec 已修）；
+- 冷 prefill 对照每次要换 prompt seed，否则第二次就命中 prefix cache
+  （曾把 24K tok/s 的缓存命中当成 prefill 提升）。
 
 ---
 
 ## 8. 附录：MTP / ngram_gpu 启用配方（改 YAML SoT，不手改 start.sh）
 
 两个零下载手段都只差一个 CLI flag，但必须走 `models/*.yaml` +
-`generate-artifacts.py`（CI 漂移门禁 `--check`）。改动三处：
+`generate-artifacts.py`（CI 漂移门禁 `--check`）。**生产 boot default 是
+`qwen38-fp8-prod`（单元 `vllm-qwen38-fp8`，1M YaRN 版），不是 vllm-prod。**
+改动三处：
 
 1. `model-deploy/templates/start.sh.j2`（vllm 段，`--async-scheduling` 前）：
    ```jinja
    {% if vllm.speculative_config %}  --speculative-config '{{ vllm.speculative_config }}' \
    {% endif %}
    ```
-2. `model-deploy/models/vllm-prod.yaml` 的 `vllm:` 段加（MTP 实验）：
+2. `model-deploy/models/qwen38-fp8-prod.yaml` 的 `vllm:` 段加（MTP 实验；vllm-prod.yaml 同法但非生产默认）：
    ```yaml
    speculative_config: '{"method":"mtp","num_speculative_tokens":1}'
    ```

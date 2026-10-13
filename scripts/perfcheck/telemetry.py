@@ -77,8 +77,8 @@ def snapshot() -> dict:
         "running": int(g("vllm:num_requests_running")),
         "waiting": int(g("vllm:num_requests_waiting")),
         # 投机解码：只在 --speculative-config 打开后才有非零值
-        "spec_draft_tokens": int(g("vllm:spec_decode_num_draft_tokens")),
-        "spec_accepted_tokens": int(g("vllm:spec_decode_num_accepted_tokens")),
+        "spec_draft_tokens": int(g("vllm:spec_decode_num_draft_tokens_total")),
+        "spec_accepted_tokens": int(g("vllm:spec_decode_num_accepted_tokens_total")),
     }
 
 
