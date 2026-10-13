@@ -20,6 +20,16 @@
   python3 -m perfcheck ab-baseline      # 存 A/B 基线（改动前跑）
   python3 -m perfcheck ab-compare       # 与基线对比裁决（改动后跑）
 
+标准档位（V0，推荐日常只用这三条）：
+
+  python3 -m perfcheck env              # 环境指纹 + REFUSE-TO-MEASURE 门（exit 3 = 拒不出数）
+  python3 -m perfcheck suite quick      # ~10 min：2K solo/4并发 + 170K 长上下文 + 正确性
+  python3 -m perfcheck suite full       # 1-2 h：全矩阵 + 并发扫描 + 过 proxy 的 agent 路径
+  python3 -m perfcheck suite sweep      # 换配置扫描（默认只出计划；执行需 --yes，会重启 9070）
+  python3 -m perfcheck baseline --promote <name>   # 把最近一次运行提升为不可变基线
+  python3 -m perfcheck baseline --list             # 列出已有基线
+  python3 -m perfcheck compare                     # 最近一次运行 vs 基线（含 STALE-BASELINE 判定）
+
 只读安全：除 gemm 会在 GPU 上跑一个小矩阵乘（不碰 vLLM 进程），
 所有命令都是"发小请求/读计数器/读文件"，不需要停模型。
 """
@@ -42,6 +52,10 @@ from perfcheck import telemetry as TL
 from perfcheck import verdict as V
 from perfcheck import segments as SG
 from perfcheck import spec as SP
+from perfcheck import env_gate as EG
+from perfcheck import records as RC
+from perfcheck import suite as SU
+from perfcheck import fixtures as FX
 
 MODEL_PATH = os.path.expanduser("~/models/Qwen3.8-27B-FP8")
 MODEL_NAME = "Qwen3.6-27B-FP8"
@@ -355,6 +369,76 @@ def cmd_ab_compare(_):
     print(f"saved → {p}")
 
 
+def cmd_env(args):
+    """环境指纹 + REFUSE-TO-MEASURE 门。exit 3 = 环境不达标，拒绝出数。"""
+    fp = EG.collect(sample_s=args.sample)
+    ev = EG.evaluate(fp)
+    out = {"env": fp, "gate": ev}
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    sys.exit(ev["exit_code"])
+
+
+def cmd_suite(args):
+    """标准档位：quick / full / sweep。"""
+    if args.tier == "sweep":
+        plan = SU.sweep_plan([])
+        print(json.dumps(plan, ensure_ascii=False, indent=1))
+        if not args.yes:
+            print("\n（计划模式：未触及 9070。要真跑必须显式加 --yes，"
+                  "并且先确认没有别人在用生产模型。）")
+            sys.exit(0)
+        print("ERROR: sweep 的执行路径尚未启用 —— V0 只交付计划与校验。"
+              "换配置扫描需要按 AGENTS.md 三阶段生命周期单独授权后再实现。")
+        sys.exit(2)
+    rec = SU.run_suite(tier=args.tier, fixture_name=args.fixture,
+                       do_promote=args.promote)
+    sys.exit(rec["exit_code"])
+
+
+def cmd_baseline(args):
+    """基线管理：--list 列表；--promote NAME 把最近一次运行提升为不可变基线。"""
+    if args.list:
+        names = RC.list_baselines()
+        print(json.dumps({"baselines": names,
+                          "dir": os.path.join(RC.BENCH_DIR, "baselines")},
+                         ensure_ascii=False, indent=1))
+        return
+    if not args.promote:
+        print("用法：<cmd> baseline --promote <name>  |  <cmd> baseline --list")
+        sys.exit(2)
+    runs = RC.load_runs(limit=1)
+    if not runs:
+        print("还没有任何 run record；先跑 suite quick")
+        sys.exit(1)
+    ok, info = RC.save_baseline(args.promote, runs[-1], force=args.force)
+    print(f"{'saved' if ok else 'REFUSED'}: {info}")
+    sys.exit(0 if ok else 1)
+
+
+def cmd_compare(args):
+    """最近一次运行 vs 基线：先比身份指纹，不一致判 STALE-BASELINE。"""
+    # 错误路径也输出 JSON：这条命令是要被管线和 CI 消费的，不能只在成功时才可解析。
+    runs = RC.load_runs(limit=1)
+    if not runs:
+        print(json.dumps({"verdict": "NO-DATA",
+                          "error": "还没有任何 run record；先跑 suite quick"},
+                         ensure_ascii=False, indent=1))
+        sys.exit(1)
+    base = RC.load_baseline(args.baseline)
+    if not base:
+        print(json.dumps({"verdict": "NO-BASELINE", "error": f"基线 '{args.baseline}' 不存在",
+                          "available": RC.list_baselines(),
+                          "hint": f"baseline --promote {args.baseline}"},
+                         ensure_ascii=False, indent=1))
+        sys.exit(1)
+    out = RC.compare(runs[-1], base)
+    out["baseline"] = args.baseline
+    out["run_id"] = runs[-1].get("run_id")
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    # 只有 NEUTRAL / GAIN 才是"有依据的通过"。拿不到数据的门不许 exit 0。
+    sys.exit(0 if out["verdict"] in ("NEUTRAL", "GAIN") else 1)
+
+
 def cmd_report(_):
     os.makedirs(REPORTS, exist_ok=True)
     hw, mo, inp, lp = build_inputs()
@@ -446,6 +530,24 @@ def main():
     sub.add_parser("ab-baseline").set_defaults(fn=cmd_ab_baseline)
     sub.add_parser("ab-compare").set_defaults(fn=cmd_ab_compare)
     sub.add_parser("report").set_defaults(fn=cmd_report)
+    # ── V0 标准档位 ──
+    se = sub.add_parser("env", help="环境指纹 + REFUSE-TO-MEASURE 门")
+    se.add_argument("--sample", type=float, default=2.0, help="采样窗口秒数")
+    se.set_defaults(fn=cmd_env)
+    su = sub.add_parser("suite", help="标准档位 quick/full/sweep")
+    su.add_argument("tier", choices=["quick", "full", "sweep"])
+    su.add_argument("--fixture", default=FX.DEFAULT_FIXTURE)
+    su.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
+    su.add_argument("--yes", action="store_true", help="sweep 执行授权（默认只出计划）")
+    su.set_defaults(fn=cmd_suite)
+    sb = sub.add_parser("baseline", help="基线管理（不可变）")
+    sb.add_argument("--promote", default=None)
+    sb.add_argument("--list", action="store_true")
+    sb.add_argument("--force", action="store_true")
+    sb.set_defaults(fn=cmd_baseline)
+    sc = sub.add_parser("compare", help="最近一次运行 vs 基线")
+    sc.add_argument("--baseline", default="default")
+    sc.set_defaults(fn=cmd_compare)
     args = ap.parse_args()
     args.fn(args)
 

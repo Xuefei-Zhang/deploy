@@ -1,0 +1,46 @@
+{
+ "name": "ctx170k",
+ "target_tokens": 170000,
+ "token_count": 167694,
+ "token_count_verified": true,
+ "tokenizer_evidence": {
+  "verified": true,
+  "token_count": 167694,
+  "tokenizer": "Qwen3.6-27B-FP8",
+  "method": "server /tokenize"
+ },
+ "chars": 399299,
+ "chars_per_token_actual": 2.381,
+ "text_sha256": "a3f6229499da49379b89e79f3d51bd51556367e50db75c52c759d1063d37aa78",
+ "corpus": [
+  {
+   "path": "AGENTS.md",
+   "sha256": "1282826e653da7c2"
+  },
+  {
+   "path": "GLOSSARY.md",
+   "sha256": "de160620b0114d4d"
+  },
+  {
+   "path": "docs/perfcheck-verification-framework.md",
+   "sha256": "d284541eb7518601"
+  },
+  {
+   "path": "docs/vllm-27b-blackwell-optimization-analysis-20261008.md",
+   "sha256": "72250c9558a87965"
+  }
+ ],
+ "calibration": {
+  "pass1": {
+   "target_tokens": 170000,
+   "measured": 289179,
+   "ratio_chars_per_token": 4.0,
+   "verified": true
+  },
+  "pass2": {
+   "ratio_chars_per_token": 2.351,
+   "rebuilt": true
+  }
+ },
+ "built_at": "2026-10-13T23:47:38"
+}

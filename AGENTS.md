@@ -104,12 +104,49 @@ perfcheck alpha --window 60  # 实测验收率 α（投机解码唯一硬指标�
 perfcheck report        # 全层报告 → reports/perfcheck/<ts>.md
 perfcheck ab-baseline / ab-compare   # A/B 基线与裁决（改动前后各跑一次）
 
+# 标准测试档位（V0；`deploy test` 是它的简单入口，见下方说明）
+perfcheck env           # 环境指纹 + REFUSE-TO-MEASURE 门（exit 3 = 环境脏，拒绝出数）
+perfcheck suite quick   # quick 档：2K solo/4并发 + 170K 长上下文 + 正确性（~10 min）
+perfcheck suite full    # full 档：全矩阵 + 并发扫描 + 过 15721 的 agent 路径（1-2 h）
+perfcheck suite sweep   # sweep 档：换配置扫描（默认只出计划；--yes 才重启 9070）
+perfcheck baseline --promote v0   # 把最近一次运行提升为不可变基线
+perfcheck baseline --list / perfcheck compare   # 基线列表 / 与基线对比裁决
+
 # Unified CLI
 deploy list                         # List all profiles
 deploy start --profile vllm-prod    # Start by profile
 deploy stop                         # Stop all services
 deploy status
+deploy test quick                   # 标准性能+正确性档位（= perfcheck suite quick）
+deploy test full                    # 全矩阵
+deploy test sweep                   # 换配置扫描（默认只出计划）
 ```
+
+---
+
+## 标准测试档位（V0）— `deploy test quick|full|sweep`
+
+**先看这一条：性能数字只在环境干净时产出。**
+
+```bash
+deploy test quick     # ~10 min，任何改动提交前必跑
+deploy test full      # 1-2 h，里程碑 / 夜间
+```
+
+退出码：**0 = PASS**（环境干净且全部通过）/ **3 = REFUSED**（环境脏，拒绝出速度数字；正确性格照跑）/ **1 = FAIL**（硬失败、答错、不出数据）。
+
+| 规则 | 说明 |
+|---|---|
+| 两个口径必须同时给 | `per_req_tok_s`（体感）与 `aggregate_tok_s`（容量），只给一个视为无效报告（ADR-0003） |
+| 环境脏就拒不出数 | GPU 上有外来 compute app / 活跃 swap I/O / 可用内存 <2GiB / 引擎未预热 → 硬阻断（ADR-0002） |
+| 正确性格不被环境阻断 | "接口不出数据 / 挂起"本身就是故障，邻居在不在都要抓 |
+| 基线带身份且不可变 | 指纹不一致判 `STALE-BASELINE`，不是 NEUTRAL；重启事件进同一记录流（ADR-0004） |
+| 记录位置 | `reports/bench/runs.jsonl`（只追加）+ `runs/<id>.json` + `baselines/<name>.json` |
+| A 档 fixture | `tests/fixtures/bench/ctx170k.txt`，**167 694 token 已用真 tokenizer 校验**，冻结不可手改 |
+
+**硬门**：单请求 180 s 无数据 = 硬失败；累计 2 次硬失败中止整轮；热态 TTFT p50 >60 s 判 SLOW-TTFT（冷 prefill 不计，170K 冷前缀实测 97–138 s 属正常）。
+
+设计依据见 `docs/adr/0002`–`0004`；`deploy test` 的详细入口仍是 `perfcheck suite`。
 
 ---
 

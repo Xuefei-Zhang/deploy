@@ -71,6 +71,13 @@ jobs:
             e2e_streaming/tests/test_diagnostic.py
           echo "✅ e2e_streaming modules compile"
 
+      # `model-deploy/deploy` 是使用者实际键入的入口（deploy test …），
+      # 在加上本文件的检查之前，没有任何 workflow 检查过它 —— 连语法都没有。
+      - name: Python syntax check (deploy CLI)
+        run: |
+          python3 -m py_compile model-deploy/deploy
+          echo "✅ deploy CLI compiles"
+
       - name: Python syntax check (perfcheck modules)
         run: |
           python3 -m py_compile \
@@ -82,7 +89,11 @@ jobs:
             scripts/perfcheck/segments.py \
             scripts/perfcheck/spec.py \
             scripts/perfcheck/telemetry.py \
-            scripts/perfcheck/verdict.py
+            scripts/perfcheck/verdict.py \
+            scripts/perfcheck/env_gate.py \
+            scripts/perfcheck/records.py \
+            scripts/perfcheck/fixtures.py \
+            scripts/perfcheck/suite.py
           echo "✅ perfcheck modules compile"
 
       - name: Run pure-unit tests (never touch 9070/15721)
@@ -109,6 +120,18 @@ jobs:
             tests/test_perfcheck_spec.py \
             -v --tb=short
 
+      # V0 标准档位（ADR-0002/0003/0004）的回归网：环境门、记录不可变、
+      # 档位编排、fixture 冻结。全部离线，绝不碰 9070/15721。
+      - name: Run V0 bench-framework tests (env gate / records / suite / fixtures)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest \
+            tests/test_perfcheck_env_gate.py \
+            tests/test_perfcheck_records.py \
+            tests/test_perfcheck_suite.py \
+            tests/test_deploy_test_cli.py \
+            -v --tb=short
+
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:
     name: Prod chain (live, observe-only)
@@ -116,6 +139,27 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+
+      # 环境门：只观测，不判定 CI 成败。
+      # 理由：GPU 上有外来进程不是**代码**缺陷（ADR-0002），把它变成红叉只会
+      # 训练大家忽略红叉。它的产物是记录（供事后归因），不是门禁。
+      - name: Environment gate (observation only)
+        continue-on-error: true
+        run: |
+          python3 scripts/perfcheck/env_gate.py > /tmp/env-gate.json || true
+          python3 -c "
+          import json
+          d = json.load(open('/tmp/env-gate.json'))
+          g, e = d['gate'], d['env']
+          print('env verdict :', g['verdict'], '| exit', g['exit_code'])
+          print('engine      :', (e.get('engine') or {}).get('pid'),
+                '| cfg', (e.get('engine') or {}).get('config_fingerprint'),
+                '| restarts today', e.get('restarts_today'))
+          for r in g['reasons']:
+              print('  BLOCK :', r)
+          for w in g['warnings']:
+              print('  warn  :', w)
+          "
 
       - name: Probe production chain
         run: |

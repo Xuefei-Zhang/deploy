@@ -27,13 +27,18 @@ BASE = f"http://127.0.0.1:{PORT}"
 KEY = "sk-vllm-local"
 
 
-def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = None):
+def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = None,
+                 timeout: float = 600.0):
     """流式 chat，返回 (ttft, [每 delta 间隔 s], e2e, n_delta, usage).
 
     计数 content+reasoning+reasoning_content（proxy 走 LiteLLM 时叫
     reasoning_content）。**tok/s 不要用 delta 数除**：投机解码开启后
     vLLM 会把多个 token 合并进一个 SSE chunk（实测 MTP 下 ~2 token/chunk），
     delta 计数会低报 ~2×；真值用 usage.completion_tokens（见 _warm_tps）。
+
+    timeout: 单请求硬超时（socket 级）。"挂起不吐数据"就是靠它变成一次
+    可判定的失败，而不是让测试挂到天荒地老（2026-10-13 的现场）。
+    usage 里额外塞 `_text`（content+reasoning 全文），供正确性判据使用。
     """
     body = json.dumps({
         "model": model,
@@ -54,8 +59,9 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
     prev = None
     deltas = []
     n_tok = 0
+    text_parts: list[str] = []
     usage: dict = {}
-    with urllib.request.urlopen(req, timeout=600) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         for raw in r:
             line = raw.decode().strip()
             if not line.startswith("data:"):
@@ -76,6 +82,8 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
             ch = choices[0].get("delta", {})
             if ch.get("content") or ch.get("reasoning") or ch.get("reasoning_content"):
                 n_tok += 1
+                text_parts.append("".join(str(ch.get(k) or "")
+                                          for k in ("content", "reasoning", "reasoning_content")))
                 now = time.time()
                 if first is None:
                     first = now
@@ -83,6 +91,8 @@ def _chat_stream(model: str, prompt: str, max_tokens: int, extra: dict | None = 
                     deltas.append(now - prev)
                 prev = now
     ttft = (first - t0) if first else 0.0
+    usage = dict(usage)
+    usage["_text"] = "".join(text_parts)
     return ttft, deltas, time.time() - t0, n_tok, usage
 
 

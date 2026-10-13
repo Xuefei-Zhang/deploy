@@ -488,3 +488,73 @@ e2e tool-calling / SSE streaming 测试必须过（投机解码改输出节奏�
 Issue #11 的历史回归风险）。
 **验证生效的第一信号**：启动日志出现 spec decode 初始化行 +
 `perfcheck alpha` 的 draft_delta > 0。
+
+---
+
+## 10. V0 标准档位（2026-10-13 新增）：从"能测"到"能信"
+
+前面 9 节解决的是"怎么测"；这一节解决的是"凭什么信"。触发点是同一天在同一台
+机器上分时量到 **21.8 / 69.3 / 11.7** 三个每请求吞吐，而没有任何记录能解释差异。
+
+### 10.1 三层新增
+
+| 层 | 模块 | 职责 |
+|---|---|---|
+| 环境门 | `env_gate.py` | 采集环境指纹；环境脏则 **REFUSE-TO-MEASURE**（exit 3），拒不出速度数字 |
+| 记录层 | `records.py` | run record 只追加；基线带身份且不可变；指纹不一致判 `STALE-BASELINE` |
+| 编排层 | `suite.py` | `quick` / `full` / `sweep` 三档；perf cell 受环境门约束，correctness cell 不受 |
+| 激励集 | `fixtures.py` | A 档冻结 fixture，**用真 tokenizer 校验**并记录来源指纹 |
+
+用法（`deploy test` 是其简写入口）：
+
+```bash
+deploy test quick        # = perfcheck suite quick，~10 min
+perfcheck env            # 只看环境；exit 3 = 拒绝出数
+perfcheck suite full
+perfcheck baseline --promote v0 && perfcheck compare
+```
+
+### 10.2 实测纪录（2026-10-13 夜间，本机）
+
+新增当夜就抓到三个真缺陷，全部有测试固定：
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| 1 | `_unit_of` 取 cgroup 链**第一个** `.service` | 匹配到 `user@1000.service`，"今天重启了几次"永远为 0 | 取最内层匹配 |
+| 2 | 重启计数用宽松的 `"Started "` | vLLM 自己的 `Started server process [10489]` 被误计，17 次数成 **32** 次 | 精确匹配 `Started <unit>` |
+| 3 | 正确性探针用 `max_tokens=32` 且开着 thinking | 配额全被思考吃掉，**一个字答案也不输出** → 假 WRONG-ANSWER（HANDOFF §9 的 `verify_routing` 假警报是同一个坑） | 关 thinking + 64 token |
+
+另有一条设计修正：**TTFT 门只对热态生效**。170K 冷前缀实测 TTFT **97.4–137.6 s**，
+属已知成本（HANDOFF §3 记录 156K 冷前缀可达 200s）；拿它当失败就是天天误报。
+
+### 10.3 环境门的第一次实战读数
+
+```
+verdict : CONTAMINATED (exit 3)
+BLOCK   : GPU 上有外来 compute app：.venv/bin/python(pid 2129004, 822 MiB),
+          /home/xuefeiz2/data/sinsoft/training/.venv/bin/python(pid 2193606, 3224 MiB)
+BLOCK   : 采样窗口内有活跃 swap I/O 1.396 MiB/s（swap 已占用 8.04 GiB）
+warn    : 该单元今天已被重启 17 次 —— 历史测量很可能来自不同进程
+warn    : 当前有 1.0 个请求在跑（控制工况需要空窗）
+```
+
+注意这两条 BLOCK 的含义：**生产 27B 与训练任务同时在这张卡上**。"训练开就 offload
+生产模型"是意图，不是当天的事实（当天至少两个不同的外来 pid 上过卡）。
+这条门一旦响，就等于告诉你：本次没有任何可用的性能结论——而且你就算出了数也不能用。
+
+### 10.4 记录格式（`reports/bench/`）
+
+```
+reports/bench/
+├── runs.jsonl               # 只追加的审计流
+├── runs/<run_id>.json       # 单条快照（含 record_sha256）
+└── baselines/<name>.json    # 不可变基线（重名默认拒绝）
+```
+
+一条 perf cell 的关键字段（口径见 `GLOSSARY.md`）：
+`per_req_tok_s` / `aggregate_tok_s` / `itl_p50_ms` / `itl_p95_ms` /
+`ttft_cold_s` / `ttft_warm_p50_s` / `alpha` / `ms_per_step` / `repeats` / `samples`。
+
+**两个吞吐口径缺一即数据无效**（ADR-0003）：本机实测同一窗口的聚合 p50 = 69.3、
+单请求 p50 = 21.8，而用户需求线是 12h/1M token = **23.15 tok/s**。历史上"他改好了 70"
+与"我体感不出头"的分歧，全部来自这两个数被同一个词指代。
