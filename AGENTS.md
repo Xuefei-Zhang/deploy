@@ -141,6 +141,7 @@ deploy test full      # 1-2 h，里程碑 / 夜间
 | 环境脏就拒不出数 | GPU 上有外来 compute app / 活跃 swap I/O / 可用内存 <2GiB / 引擎未预热 → 硬阻断（ADR-0002） |
 | 正确性格不被环境阻断 | "接口不出数据 / 挂起"本身就是故障，邻居在不在都要抓 |
 | 基线带身份且不可变 | 指纹不一致判 `STALE-BASELINE`，不是 NEUTRAL；重启事件进同一记录流（ADR-0004） |
+| 无数据不许判"通过" | 两侧都没有出过数的格 → `NO-DATA`（**不是 NEUTRAL** —— 后者在 `perfcheck compare` 里等于 exit 0）；REFUSED 的记录不得提升为基线，`--force` 也不行 |
 | 记录位置 | `reports/bench/runs.jsonl`（只追加）+ `runs/<id>.json` + `baselines/<name>.json` |
 | A 档 fixture | `tests/fixtures/bench/ctx170k.txt`，**167 694 token 已用真 tokenizer 校验**，冻结不可手改 |
 

@@ -81,6 +81,20 @@ class TestImmutableBaseline:
         R.save_baseline("v1", rec(), bench_dir=str(tmp_path))
         assert R.list_baselines(bench_dir=str(tmp_path)) == ["v0", "v1"]
 
+    def test_refuses_to_promote_a_refused_run(self, tmp_path):
+        """REFUSED 的记录里一个速度数字都没有，把它提升为基线就是给**假通过**铺路：
+        此后每次 compare 都是拿"没有数据"去比"没有数据"。
+
+        实测路径（2026-10-14）：脏环境期跑 `deploy test quick --promote v0`。
+        force=True 也不得绕过 —— 那不是"覆盖"，是制造一条无身份的基线。
+        """
+        refused = dict(rec(cells=[]), record_verdict="REFUSED", exit_code=3)
+        ok, info = R.save_baseline("bad", refused, bench_dir=str(tmp_path))
+        assert not ok and "REFUSED" in info
+        ok2, _ = R.save_baseline("bad", refused, force=True, bench_dir=str(tmp_path))
+        assert not ok2
+        assert R.list_baselines(bench_dir=str(tmp_path)) == []
+
     def test_list_ignores_non_json(self, tmp_path):
         (tmp_path / "baselines").mkdir()
         (tmp_path / "baselines" / "notes.txt").write_text("x")
@@ -135,6 +149,18 @@ class TestCompare:
         assert out["verdict"] == "NO-DATA"
         assert out["run_verdict"] == "REFUSED"
         assert any("REFUSED" in r and "环境" in r for r in out["reasons"])
+
+    def test_no_comparable_cells_on_either_side_is_no_data(self):
+        """两侧都没有可比格子时**不许判 NEUTRAL**。
+
+        NEUTRAL 在 cmd_compare 里等于 exit 0，所以"完全无数据"会被当成"通过"——
+        与那条命令自己的注释（"拿不到数据的门不许 exit 0"）直接矛盾。
+        """
+        empty = dict(rec(cells=[]), record_verdict="REFUSED", exit_code=3)
+        out = R.compare(empty, empty)
+        assert out["verdict"] == "NO-DATA"
+        assert out["cells"] == {}
+        assert out["reasons"]
 
     def test_missing_cell_is_no_data(self):
         out = R.compare(rec(), rec(cells=[{"cell": "other", "kind": "perf",

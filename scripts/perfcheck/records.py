@@ -85,7 +85,16 @@ def load_runs(bench_dir: str | None = None, limit: int | None = None) -> list[di
 
 def save_baseline(name: str, rec: dict, force: bool = False,
                   bench_dir: str | None = None) -> tuple[bool, str]:
-    """把一条 record 提升为基线。已存在则拒绝（不可变），返回 (是否写入, 路径/原因)。"""
+    """把一条 record 提升为基线。已存在则拒绝（不可变），返回 (是否写入, 路径/原因)。
+
+    REFUSED 的记录**一律拒绝**，连 force 也不行：它里面没有任何速度数字，
+    提升它等于制造一条无身份的基线 —— 之后每次 comparisonable 都是拿"没有数据"
+    比"没有数据"，而 compare() 的历史行为会把它报成 NEUTRAL（即 exit 0）。
+    路径很短：脏环境期跑一次 `deploy test quick --promote v0`。
+    """
+    if rec.get("record_verdict") == "REFUSED":
+        return False, ("基线必须带数字：该记录是 REFUSED（环境不达标，未产出任何速度数字）；"
+                       "在干净环境里重跑后再提升")
     d = os.path.join(bench_dir or BENCH_DIR, "baselines")
     os.makedirs(d, exist_ok=True)
     path = os.path.join(d, f"{name}.json")
@@ -173,9 +182,17 @@ def compare(run: dict, base: dict, metric: str = "per_req_tok_s",
     if run.get("record_verdict") == "REFUSED":
         # 不能只报一个干巴巴的 NO-DATA：得说清是"环境脏导致本次根本没出数"。
         reasons.append("本次运行是 REFUSED（环境不达标），没有可比较的速度数字")
-    overall = ("REGRESSION" if "REGRESSION" in verdicts else
+    if not cells:
+        # 两侧**一个可比格子都没有**。这里必须是 NO-DATA 而不是 NEUTRAL：
+        # 调用方（cmd_compare）把 NEUTRAL 当"有依据的通过"并 exit 0，于是
+        # "完全没有数据"会被静默当成"通过"——正是这条命令注释里禁止的事。
+        # 走得到的路径：两侧都是 REFUSED（如提升记录来自脏环境）。
+        reasons.append("两侧都没有出过数的 per cell，无可比对象；"
+                       "这不是「未变」，是「没有证据」")
+    overall = ("NO-DATA" if not cells else
+               "REGRESSION" if "REGRESSION" in verdicts else
                "GAIN" if "GAIN" in verdicts else
-               "NO-DATA" if verdicts and all(v == "NO-DATA" for v in verdicts) else
+               "NO-DATA" if all(v == "NO-DATA" for v in verdicts) else
                "NEUTRAL")
     return {"verdict": overall, "reasons": reasons, "metric": metric,
             "neutral_band_pct": neutral_band, "cells": cells,
