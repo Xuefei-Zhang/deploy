@@ -50,4 +50,5 @@ vllm serve "/home/xuefeiz2/models/Qwen3.8-27B-FP8" \
   --max-num-seqs 8 \
   --max-num-batched-tokens 16384 \
   --disable-custom-all-reduce \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":1}' \
   --async-scheduling
