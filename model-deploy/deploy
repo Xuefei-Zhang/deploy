@@ -3,6 +3,12 @@
 
 Delegates to legacy scripts for start/stop. Detects real state via
 pgrep patterns so both CLIs stay in sync.
+
+Includes the standard test tiers:
+
+    deploy test quick     ~10 min，改动前必跑（环境门 + 2K/170K + 正确性）
+    deploy test full      1-2 h，全矩阵 + 并发扫描 + agent 路径
+    deploy test sweep     换配置扫描（默认只出计划；--yes 才重启 9070）
 """
 
 import argparse
@@ -284,6 +290,35 @@ def cmd_list():
         marker = "[+]" if real.get(name) else "[-]"
         print(f"  {marker} {name:18s}  {engine:12s}  :{port}  {model}")
 
+def cmd_test(args):
+    """标准测试档位。委托给 perfcheck（唯一实现处），这里只做简单入口。
+
+    设计要点（用户要求）：`deploy test quick` 就该能跑，不需要记一堆参数。
+    perfcheck 那条详细入口依旧存在（`perfcheck suite --fixture ...` 等）。
+
+    退出码：0 = PASS / 3 = REFUSED（环境不达标，拒不出数）/ 1 = FAIL。
+    """
+    scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+    if not (scripts_dir / "perfcheck" / "suite.py").exists():
+        print(f"ERROR: perfcheck.suite not found under {scripts_dir}")
+        sys.exit(1)
+    cmd = [sys.executable, "-m", "perfcheck", "suite", args.tier]
+    if args.fixture:
+        cmd += ["--fixture", args.fixture]
+    if args.promote:
+        cmd += ["--promote", args.promote]
+    if args.yes:
+        cmd += ["--yes"]
+    # 先做一次环境体检，让用户一眼看到“为什么这次不出数”
+    # flush=True 是必须的：stdout 接到管道/文件时是块缓冲，而下面的子进程直接写
+    # 同一个 fd。不 flush 的话表头会落到整个输出末尾，和它标注的内容分家 ——
+    # 只有交互式终端（行缓冲）看起来才是对的。CI 与 `> log` 全是管道，所以必须显式冲。
+    print(f"== deploy test {args.tier} ==", flush=True)
+    subprocess.call([sys.executable, "-m", "perfcheck", "env"], cwd=str(scripts_dir))
+    print(flush=True)
+    return subprocess.call(cmd, cwd=str(scripts_dir))
+
+
 def cmd_init():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if CONFIG_PATH.exists():
@@ -300,6 +335,14 @@ def main():
     p_status.add_argument("--profile", "-p", default=None)
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
+    p_test = sub.add_parser(
+        "test", help="Standard perf/correctness suite (quick|full|sweep)")
+    p_test.add_argument("tier", nargs="?", default="quick",
+                        choices=["quick", "full", "sweep"])
+    p_test.add_argument("--fixture", default=None, help="A-tier fixture 名称")
+    p_test.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
+    p_test.add_argument("--yes", action="store_true",
+                        help="sweep 执行授权（默认只出计划）")
     args = parser.parse_args()
     if args.command == "start":
         cmd_start(args.profile)
@@ -311,6 +354,8 @@ def main():
         cmd_list()
     elif args.command == "init":
         cmd_init()
+    elif args.command == "test":
+        sys.exit(cmd_test(args) or 0)
 
 if __name__ == "__main__":
     main()
