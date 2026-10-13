@@ -1,0 +1,446 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>jcode 生命周期：每请求 TPS vs 上下文（9070 实测）</title>
+<style>
+:root { --paper:#F0EFEB; --ink:#1C1C1A; --mut:#6E6E68; --grid:#D8D6D0; --faint:#E7E5E0; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--paper); color:var(--ink);
+ font-family:Inter,-apple-system,"Segoe UI","Noto Sans CJK SC","PingFang SC",sans-serif;
+ font-size:15px; line-height:1.62; }
+.wrap { max-width:1080px; margin:0 auto; padding:56px 28px 96px; }
+h1 { font-size:33px; font-weight:700; line-height:1.28; margin:0 0 14px; letter-spacing:-.01em; }
+h2 { font-size:20px; font-weight:700; margin:0 0 6px; }
+.lede { font-size:16px; color:var(--mut); margin:0 0 32px; max-width:78ch; }
+.card { background:#F7F6F3; border-radius:24px; padding:26px 28px 22px; margin:0 0 22px; }
+.sub { font-size:12.5px; color:var(--mut); margin:0 0 16px; }
+.src { font-size:10.5px; letter-spacing:.09em; text-transform:uppercase; color:var(--mut); margin-top:14px; }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); gap:14px; margin:0 0 26px; }
+.kpi { background:#F7F6F3; border-radius:18px; padding:16px 18px; }
+.kpi .v { font-size:24px; font-weight:800; letter-spacing:-.02em; }
+.kpi .l { font-size:11.5px; color:var(--mut); margin-top:3px; }
+table { border-collapse:collapse; width:100%; font-size:13.5px; }
+th,td { text-align:left; padding:9px 10px; border-bottom:1px solid var(--grid); }
+th { font-size:11px; letter-spacing:.07em; text-transform:uppercase; color:var(--mut); font-weight:600; }
+td.n { font-variant-numeric:tabular-nums; font-weight:600; }
+.legend { display:flex; gap:18px; flex-wrap:wrap; font-size:12.5px; color:var(--mut); margin-top:12px; }
+.legend i { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:6px; vertical-align:-1px; }
+ul { margin:8px 0 0 18px; padding:0; } li { margin:5px 0; }
+code { background:var(--faint); padding:1.5px 6px; border-radius:5px; font-size:12.5px; }
+.warn { background:#F7F6F3; border-radius:18px; padding:18px 22px; margin:0 0 22px; }
+.foot { color:var(--mut); font-size:12px; margin-top:34px; }
+@media print { .card,.kpi { break-inside:avoid; } }
+</style></head>
+<body><div class="wrap">
+
+<h1>会话越长，每个 token 越贵：jcode 生命周期的 9070 吞吐曲线</h1>
+<p class="lede">
+  对 <code>vllm-qwen38-fp8</code>（Qwen3.8-27B-FP8，MTP 投机解码开启）做全程只读采样。
+  纵轴是<b>单个会话体感的 tok/s</b>，横轴是该会话<b>当时的上下文长度</b>。
+  结论：曲线不是平的——同一个模型在短上下文能跑 77 tok/s，在 60–100K 上下文只剩约 20 tok/s；
+  而并发能把总吞吐按请求数线性堆上去（4 并发聚合实测 281.8 tok/s）。这解释了
+  「为什么同一个服务，有时 70+、有时 15」。
+</p>
+
+<div class="kpis">
+  <div class="kpi"><div class="v">14 分钟</div><div class="l">采样窗口 17:29:50–17:43:34</div></div>
+  <div class="kpi"><div class="v">246</div><div class="l">有效样本（有流量）</div></div>
+  <div class="kpi"><div class="v">38K–107K</div><div class="l">每请求上下文范围</div></div>
+  <div class="kpi"><div class="v">19.6</div><div class="l">每请求 tok/s 中位</div></div>
+  <div class="kpi"><div class="v">45.9</div><div class="l">聚合 tok/s 中位</div></div>
+  <div class="kpi"><div class="v">α 0.86</div><div class="l">MTP 验收率中位</div></div>
+</div>
+
+<div class="card">
+  <h2>同一个模型，短上下文 77 tok/s，60–100K 上下文约 20 tok/s</h2>
+  <div class="sub">x = 每请求上下文长度 · y = 每请求 tok/s ·
+    实心点 = 采样时同卡有训练进程 · 空心点 = 同卡只有 vLLM ·
+    小灰点 = 早期样本（无同卡竞争字段）· 虚线 = 参考模型 (1+α)/(26ms + 0.6ms×每 1K ctx) ·
+    方块 = 受控标尺（单请求、连续 sweep）</div>
+  <svg viewBox="0 0 980 470" width="100%" role="img" aria-label="Per-request TPS versus per-request context length">
+<line x1="64" y1="414.0" x2="954" y2="414.0" stroke="#D8D6D0"/>
+<text x="54" y="417.5" font-size="10" fill="#6E6E68" text-anchor="end">0</text>
+<line x1="64" y1="365.5" x2="954" y2="365.5" stroke="#D8D6D0"/>
+<text x="54" y="369.0" font-size="10" fill="#6E6E68" text-anchor="end">10</text>
+<line x1="64" y1="317.0" x2="954" y2="317.0" stroke="#D8D6D0"/>
+<text x="54" y="320.5" font-size="10" fill="#6E6E68" text-anchor="end">20</text>
+<line x1="64" y1="268.5" x2="954" y2="268.5" stroke="#D8D6D0"/>
+<text x="54" y="272.0" font-size="10" fill="#6E6E68" text-anchor="end">30</text>
+<line x1="64" y1="220.0" x2="954" y2="220.0" stroke="#D8D6D0"/>
+<text x="54" y="223.5" font-size="10" fill="#6E6E68" text-anchor="end">40</text>
+<line x1="64" y1="171.5" x2="954" y2="171.5" stroke="#D8D6D0"/>
+<text x="54" y="175.0" font-size="10" fill="#6E6E68" text-anchor="end">50</text>
+<line x1="64" y1="123.0" x2="954" y2="123.0" stroke="#D8D6D0"/>
+<text x="54" y="126.5" font-size="10" fill="#6E6E68" text-anchor="end">60</text>
+<line x1="64" y1="74.5" x2="954" y2="74.5" stroke="#D8D6D0"/>
+<text x="54" y="78.0" font-size="10" fill="#6E6E68" text-anchor="end">70</text>
+<line x1="64" y1="26.0" x2="954" y2="26.0" stroke="#D8D6D0"/>
+<text x="54" y="29.5" font-size="10" fill="#6E6E68" text-anchor="end">80</text>
+<line x1="64.0" y1="26" x2="64.0" y2="414" stroke="#E7E5E0"/>
+<text x="64.0" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">0K</text>
+<line x1="175.2" y1="26" x2="175.2" y2="414" stroke="#E7E5E0"/>
+<text x="175.2" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">20K</text>
+<line x1="286.5" y1="26" x2="286.5" y2="414" stroke="#E7E5E0"/>
+<text x="286.5" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">40K</text>
+<line x1="397.8" y1="26" x2="397.8" y2="414" stroke="#E7E5E0"/>
+<text x="397.8" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">60K</text>
+<line x1="509.0" y1="26" x2="509.0" y2="414" stroke="#E7E5E0"/>
+<text x="509.0" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">80K</text>
+<line x1="620.2" y1="26" x2="620.2" y2="414" stroke="#E7E5E0"/>
+<text x="620.2" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">100K</text>
+<line x1="731.5" y1="26" x2="731.5" y2="414" stroke="#E7E5E0"/>
+<text x="731.5" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">120K</text>
+<line x1="842.8" y1="26" x2="842.8" y2="414" stroke="#E7E5E0"/>
+<text x="842.8" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">140K</text>
+<line x1="954.0" y1="26" x2="954.0" y2="414" stroke="#E7E5E0"/>
+<text x="954.0" y="430" font-size="10" fill="#6E6E68" text-anchor="middle">160K</text>
+<text x="954" y="448" font-size="10" fill="#6E6E68" text-anchor="end">每请求上下文长度 (tokens)</text>
+<text x="12" y="30" font-size="10" fill="#6E6E68">tok/s/请求</text>
+<polyline points="64.0,67.9 75.1,83.1 86.2,97.1 97.4,110.0 108.5,121.8 119.6,132.8 130.8,142.9 141.9,152.4 153.0,161.2 164.1,169.4 175.2,177.2 186.4,184.4 197.5,191.2 208.6,197.7 219.8,203.7 230.9,209.5 242.0,214.9 253.1,220.0 264.2,224.9 275.4,229.6 286.5,234.0 297.6,238.2 308.8,242.3 319.9,246.1 331.0,249.8 342.1,253.3 353.2,256.7 364.4,259.9 375.5,263.0 386.6,266.0 397.8,268.8 408.9,271.6 420.0,274.3 431.1,276.8 442.2,279.3 453.4,281.7 464.5,283.9 475.6,286.2 486.8,288.3 497.9,290.4 509.0,292.4 520.1,294.3 531.2,296.2 542.4,298.0 553.5,299.8 564.6,301.5 575.8,303.2 586.9,304.8 598.0,306.3 609.1,307.9 620.2,309.4 631.4,310.8 642.5,312.2 653.6,313.6 664.8,314.9 675.9,316.2 687.0,317.4 698.1,318.7 709.2,319.9 720.4,321.0 731.5,322.2 742.6,323.3 753.8,324.4 764.9,325.4 776.0,326.5 787.1,327.5 798.2,328.5 809.4,329.4 820.5,330.4 831.6,331.3 842.8,332.2 853.9,333.1 865.0,333.9 876.1,334.8 887.2,335.6 898.4,336.4 909.5,337.2 920.6,338.0 931.8,338.8 942.9,339.5 954.0,340.2" fill="none" stroke="#6E6E68" stroke-width="1.4" stroke-dasharray="5 4"/>
+<rect x="169.6" y="164.5" width="7.2" height="7.2" fill="#FFFFFF" stroke="#1C1C1A" stroke-width="1.4"><title>受控标尺（单请求、当时无训练）ctx=19628 ITL=36.6ms → 50.7 tok/s/请求</title></rect>
+<rect x="278.3" y="224.8" width="7.2" height="7.2" fill="#FFFFFF" stroke="#1C1C1A" stroke-width="1.4"><title>受控标尺（单请求、当时无训练）ctx=39178 ITL=48.5ms → 38.3 tok/s/请求</title></rect>
+<rect x="495.8" y="285.6" width="7.2" height="7.2" fill="#FFFFFF" stroke="#1C1C1A" stroke-width="1.4"><title>受控标尺（单请求、当时无训练）ctx=78280 ITL=72.1ms → 25.7 tok/s/请求</title></rect>
+<rect x="930.8" y="334.9" width="7.2" height="7.2" fill="#FFFFFF" stroke="#1C1C1A" stroke-width="1.4"><title>受控标尺（单请求、当时无训练）ctx=156484 ITL=119.2ms → 15.6 tok/s/请求</title></rect>
+<circle cx="621.6" cy="317.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:29:50 每请求ctx=100240 tps/请求=19.82 聚合=19.82 并发=1 α=0.9355 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="307.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:29:53 每请求ctx=100240 tps/请求=21.94 聚合=21.94 并发=1 α=0.8857 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="317.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:29:56 每请求ctx=100240 tps/请求=19.94 聚合=19.94 并发=1 α=0.9355 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="309.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:29:59 每请求ctx=100240 tps/请求=21.61 聚合=21.61 并发=1 α=0.9118 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="317.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:02 每请求ctx=100240 tps/请求=19.94 聚合=19.94 并发=1 α=0.9355 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="304.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:05 每请求ctx=100240 tps/请求=22.6 聚合=22.6 并发=1 α=0.9429 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="318.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:08 每请求ctx=100240 tps/请求=19.61 聚合=19.61 并发=1 α=0.9032 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="305.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:11 每请求ctx=100240 tps/请求=22.28 聚合=22.28 并发=1 α=0.9143 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="320.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:14 每请求ctx=100240 tps/请求=19.28 聚合=19.28 并发=1 α=0.9333 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="312.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:18 每请求ctx=100240 tps/请求=20.95 聚合=20.95 并发=1 α=0.8 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="621.6" cy="343.0" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:21 每请求ctx=100240 tps/请求=14.63 聚合=14.63 并发=1 α=0.8333 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="415.9" cy="413.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:27 每请求ctx=63266 tps/请求=0.17 聚合=0.33 并发=2 α=0.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="479.9" cy="412.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:36 每请求ctx=74769 tps/请求=0.33 聚合=0.66 并发=2 α=1.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="525.6" cy="413.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:45 每请求ctx=82986 tps/请求=0.17 聚合=0.33 并发=2 α=0.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="571.3" cy="413.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:30:57 每请求ctx=91202 tps/请求=0.17 聚合=0.33 并发=2 α=0.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="617.0" cy="412.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:09 每请求ctx=99419 tps/请求=0.33 聚合=0.66 并发=2 α=1.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="662.7" cy="412.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:21 每请求ctx=107635 tps/请求=0.33 聚合=0.66 并发=2 α=1.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="527.1" cy="412.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:30 每请求ctx=83260 tps/请求=0.22 聚合=0.66 并发=3 α=1.0 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="521.0" cy="388.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:36 每请求ctx=82164 tps/请求=5.21 聚合=15.62 并发=3 α=0.8 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="302.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:39 每请求ctx=57515 tps/请求=22.94 聚合=45.88 并发=2 α=0.7922 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="331.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:42 每请求ctx=57515 tps/请求=16.96 聚合=33.92 并发=2 α=0.7 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="316.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:45 每请求ctx=57515 tps/请求=20.11 聚合=40.23 并发=2 α=0.7794 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="334.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:48 每请求ctx=57515 tps/请求=16.46 聚合=32.92 并发=2 α=0.65 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="322.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:51 每请求ctx=57515 tps/请求=18.84 聚合=37.67 并发=2 α=0.6286 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="324.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:54 每请求ctx=57515 tps/请求=18.45 聚合=36.9 并发=2 α=0.7903 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="314.8" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:31:57 每请求ctx=57515 tps/请求=20.45 聚合=40.89 并发=2 α=0.8088 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="326.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:00 每请求ctx=57515 tps/请求=17.95 聚合=35.9 并发=2 α=0.8 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="310.0" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:03 每请求ctx=57515 tps/请求=21.45 聚合=42.89 并发=2 α=0.8429 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="322.1" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:06 每请求ctx=57515 tps/请求=18.95 聚合=37.9 并发=2 α=0.9 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="314.8" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:09 每请求ctx=57515 tps/请求=20.45 聚合=40.89 并发=2 α=0.8088 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="318.1" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:12 每请求ctx=57515 tps/请求=19.78 聚合=39.56 并发=2 α=0.9194 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="312.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:15 每请求ctx=57515 tps/请求=20.95 聚合=41.9 并发=2 α=0.8529 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="383.9" cy="321.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:18 每请求ctx=57515 tps/请求=19.12 聚合=38.23 并发=2 α=0.9167 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="388.5" cy="313.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:21 每请求ctx=58336 tps/请求=20.78 聚合=41.55 并发=2 α=0.8382 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="318.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:24 每请求ctx=59158 tps/请求=19.61 聚合=39.23 并发=2 α=0.9032 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="314.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:27 每请求ctx=59158 tps/请求=20.44 聚合=40.88 并发=2 α=0.8088 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="327.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:30 每请求ctx=59158 tps/请求=17.79 聚合=35.57 并发=2 α=0.7833 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="316.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:33 每请求ctx=59158 tps/请求=20.11 聚合=40.23 并发=2 α=0.7794 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="328.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:36 每请求ctx=59158 tps/请求=17.62 聚合=35.24 并发=2 α=0.7097 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="314.8" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:39 每请求ctx=59158 tps/请求=20.45 聚合=40.9 并发=2 α=0.8636 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="316.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:42 每请求ctx=59158 tps/请求=20.11 聚合=40.23 并发=2 α=0.8906 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="320.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:45 每请求ctx=59158 tps/请求=19.28 聚合=38.57 并发=2 α=0.7576 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="321.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:48 每请求ctx=59158 tps/请求=19.12 聚合=38.24 并发=2 α=0.8548 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="316.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:51 每请求ctx=59158 tps/请求=20.15 聚合=40.31 并发=2 α=0.6486 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="300.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:54 每请求ctx=59158 tps/请求=23.44 聚合=46.88 并发=2 α=0.8553 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="307.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:32:57 每请求ctx=59158 tps/请求=21.94 聚合=43.88 并发=2 α=0.7368 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="302.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:00 每请求ctx=59158 tps/请求=22.94 聚合=45.88 并发=2 α=0.7692 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="305.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:03 每请求ctx=59158 tps/请求=22.44 聚合=44.88 并发=2 α=0.7763 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="302.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:06 每请求ctx=59158 tps/请求=22.94 聚合=45.87 并发=2 α=0.8158 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="305.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:09 每请求ctx=59158 tps/请求=22.28 聚合=44.55 并发=2 α=0.7632 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="305.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:12 每请求ctx=59158 tps/请求=22.28 聚合=44.55 并发=2 α=0.7632 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="305.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:15 每请求ctx=59158 tps/请求=22.44 聚合=44.88 并发=2 α=0.7763 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="300.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:18 每请求ctx=59158 tps/请求=23.44 聚合=46.88 并发=2 α=0.8553 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="300.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:21 每请求ctx=59158 tps/请求=23.44 聚合=46.87 并发=2 α=0.8553 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="301.1" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:24 每请求ctx=59158 tps/请求=23.28 聚合=46.55 并发=2 α=0.8421 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="301.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:33:27 每请求ctx=59158 tps/请求=23.11 聚合=46.22 并发=2 α=0.8289 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="393.1" cy="298.0" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:29 每请求ctx=59158 tps/请求=23.92 聚合=47.84 并发=2 α=0.9079 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="397.6" cy="309.2" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:32 每请求ctx=59980 tps/请求=21.61 聚合=43.22 并发=2 α=0.6923 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="397.6" cy="305.9" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:35 每请求ctx=59980 tps/请求=22.28 聚合=44.55 并发=2 α=0.7895 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="397.6" cy="299.6" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:38 每请求ctx=59980 tps/请求=23.59 聚合=47.17 并发=2 α=0.8462 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="306.0" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:42 每请求ctx=60801 tps/请求=22.26 聚合=44.52 并发=2 α=0.7895 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="300.5" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:45 每请求ctx=60801 tps/请求=23.4 聚合=46.81 并发=2 α=0.8333 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="293.2" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:48 每请求ctx=60801 tps/请求=24.9 聚合=49.8 并发=2 α=1.0 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="298.1" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:51 每请求ctx=60801 tps/请求=23.89 聚合=47.78 并发=2 α=0.8718 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="298.0" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:54 每请求ctx=60801 tps/请求=23.92 聚合=47.83 并发=2 α=0.9211 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="299.8" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:33:57 每请求ctx=60801 tps/请求=23.55 聚合=47.1 并发=2 α=0.8947 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="298.9" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:34:00 每请求ctx=60801 tps/请求=23.74 聚合=47.48 并发=2 α=0.859 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="302.0" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:34:03 每请求ctx=60801 tps/请求=23.09 聚合=46.17 并发=2 α=0.8553 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="302.1" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:34:06 每请求ctx=60801 tps/请求=23.08 聚合=46.17 并发=2 α=0.8553 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="300.4" fill="#FFFFFF" stroke="#6E6E68" stroke-width="2" r="3.2"><title>17:34:09 每请求ctx=60801 tps/请求=23.42 聚合=46.83 并发=2 α=0.8816 ms/步=n/a 同卡其它=0MiB</title></circle>
+<circle cx="402.2" cy="297.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:34:12 每请求ctx=60801 tps/请求=24.06 聚合=48.12 并发=2 α=0.8846 ms/步=n/a 同卡其它=552MiB</title></circle>
+<circle cx="402.2" cy="306.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:34:15 每请求ctx=60801 tps/请求=22.26 聚合=44.52 并发=2 α=0.8889 ms/步=n/a 同卡其它=1024MiB</title></circle>
+<circle cx="402.2" cy="311.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:34:18 每请求ctx=60801 tps/请求=21.16 聚合=42.31 并发=2 α=0.9118 ms/步=n/a 同卡其它=3148MiB</title></circle>
+<circle cx="402.2" cy="313.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:34:21 每请求ctx=60801 tps/请求=20.79 聚合=41.59 并发=2 α=0.9242 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="309.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:24 每请求ctx=60801 tps/请求=21.59 聚合=43.18 并发=2 α=0.9118 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="320.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:27 每请求ctx=60801 tps/请求=19.28 聚合=38.56 并发=2 α=0.9333 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="311.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:30 每请求ctx=60801 tps/请求=21.11 聚合=42.22 并发=2 α=0.9242 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="327.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:33 每请求ctx=60801 tps/请求=17.79 聚合=35.58 并发=2 α=0.7833 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="311.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:36 每请求ctx=60801 tps/请求=21.11 聚合=42.22 并发=2 α=0.9242 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="324.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:39 每请求ctx=60801 tps/请求=18.45 聚合=36.9 并发=2 α=0.85 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="317.2" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:42 每请求ctx=60801 tps/请求=19.95 聚合=39.89 并发=2 α=0.8182 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="402.2" cy="320.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:45 每请求ctx=60801 tps/请求=19.29 聚合=38.57 并发=2 α=0.9333 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="406.8" cy="311.7" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:48 每请求ctx=61623 tps/请求=21.1 聚合=42.21 并发=2 α=0.8676 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="323.5" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:51 每请求ctx=62445 tps/请求=18.67 聚合=37.34 并发=2 α=0.9483 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="312.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:54 每请求ctx=62445 tps/请求=20.95 聚合=41.89 并发=2 α=0.8529 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="326.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:34:57 每请求ctx=62445 tps/请求=17.95 聚合=35.91 并发=2 α=0.8621 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="314.8" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:35:00 每请求ctx=62445 tps/请求=20.45 聚合=40.89 并发=2 α=0.8088 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="321.3" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:35:03 每请求ctx=62445 tps/请求=19.11 聚合=38.23 并发=2 α=0.9167 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="308.4" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:35:06 每请求ctx=62445 tps/请求=21.77 聚合=43.54 并发=2 α=0.9265 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="322.9" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:35:09 每请求ctx=62445 tps/请求=18.78 聚合=37.57 并发=2 α=0.9483 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="311.6" fill="#6E6E68" r="2.4" opacity="0.7"><title>17:35:12 每请求ctx=62445 tps/请求=21.11 聚合=42.22 并发=2 α=0.8676 ms/步=n/a 同卡其它=n/aMiB</title></circle>
+<circle cx="411.4" cy="329.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:16 每请求ctx=62445 tps/请求=17.5 聚合=35.01 并发=2 α=0.7833 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="311.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:19 每请求ctx=62445 tps/请求=21.12 聚合=42.24 并发=2 α=0.8971 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="320.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:22 每请求ctx=62445 tps/请求=19.31 聚合=38.62 并发=2 α=0.9667 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="316.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:25 每请求ctx=62445 tps/请求=20.13 聚合=40.26 并发=2 α=0.8088 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="325.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:28 每请求ctx=62445 tps/请求=18.17 聚合=36.34 并发=2 α=0.85 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="312.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:32 每请求ctx=62445 tps/请求=20.99 聚合=41.97 并发=2 α=0.8971 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:35 每请求ctx=62445 tps/请求=18.33 聚合=36.66 并发=2 α=0.8667 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="309.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:38 每请求ctx=62445 tps/请求=21.61 聚合=43.22 并发=2 α=0.9412 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="318.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:41 每请求ctx=62445 tps/请求=19.64 聚合=39.28 并发=2 α=1.0 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="316.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:44 每请求ctx=62445 tps/请求=20.14 聚合=40.28 并发=2 α=0.8636 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="323.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:47 每请求ctx=62445 tps/请求=18.66 聚合=37.32 并发=2 α=0.8387 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="317.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:50 每请求ctx=62445 tps/请求=19.82 聚合=39.64 并发=2 α=0.8333 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="332.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:53 每请求ctx=62445 tps/请求=16.85 聚合=33.7 并发=2 α=0.6613 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="327.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:56 每请求ctx=62445 tps/请求=17.85 聚合=35.7 并发=2 α=0.6515 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="329.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:35:59 每请求ctx=62445 tps/请求=17.33 聚合=34.67 并发=2 α=0.7667 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="320.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:02 每请求ctx=62445 tps/请求=19.33 聚合=38.65 并发=2 α=0.7879 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="325.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:05 每请求ctx=62445 tps/请求=18.16 聚合=36.31 并发=2 α=0.7903 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="415.9" cy="315.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:08 每请求ctx=63266 tps/请求=20.3 聚合=40.61 并发=2 α=0.8788 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="324.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:11 每请求ctx=64088 tps/请求=18.49 聚合=36.97 并发=2 α=0.8833 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="321.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:14 每请求ctx=64088 tps/请求=18.98 聚合=37.96 并发=2 α=0.7576 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="327.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:17 每请求ctx=64088 tps/请求=17.83 聚合=35.66 并发=2 α=0.7581 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="321.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:20 每请求ctx=64088 tps/请求=19.01 聚合=38.01 并发=2 α=0.7576 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:23 每请求ctx=64088 tps/请求=18.34 聚合=36.68 并发=2 α=0.8667 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="312.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:27 每请求ctx=64088 tps/请求=20.95 聚合=41.9 并发=2 α=0.9394 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:30 每请求ctx=64088 tps/请求=18.33 聚合=36.66 并发=2 α=0.8065 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="313.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:33 每请求ctx=64088 tps/请求=20.82 聚合=41.63 并发=2 α=0.9394 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="324.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:36 每请求ctx=64088 tps/请求=18.5 聚合=37.0 并发=2 α=0.8833 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="310.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:39 每请求ctx=64088 tps/请求=21.28 聚合=42.55 并发=2 α=0.9697 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="420.5" cy="324.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:42 每请求ctx=64088 tps/请求=18.46 聚合=36.92 并发=2 α=0.8833 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="343.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:45 每请求ctx=47107 tps/请求=14.51 聚合=43.52 并发=3 α=0.8857 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="323.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:48 每请求ctx=47107 tps/请求=18.66 聚合=55.97 并发=3 α=0.8387 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="317.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:51 每请求ctx=47107 tps/请求=19.86 聚合=59.58 并发=3 α=0.8384 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="327.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:54 每请求ctx=47107 tps/请求=17.9 聚合=53.69 并发=3 α=0.8222 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="315.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:36:57 每请求ctx=47107 tps/请求=20.31 聚合=60.92 并发=3 α=0.8788 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="327.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:00 每请求ctx=47107 tps/请求=17.91 聚合=53.72 并发=3 α=0.7634 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="317.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:03 每请求ctx=47107 tps/请求=19.88 聚合=59.63 并发=3 α=0.8958 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="324.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:06 每请求ctx=47107 tps/请求=18.54 聚合=55.62 并发=3 α=0.828 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="312.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:09 每请求ctx=47107 tps/请求=20.95 聚合=62.84 并发=3 α=0.9394 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="325.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:12 每请求ctx=47107 tps/请求=18.23 聚合=54.69 并发=3 α=0.8556 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="311.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:15 每请求ctx=47107 tps/请求=21.08 聚合=63.24 并发=3 α=0.9495 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="322.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:18 每请求ctx=47107 tps/请求=18.87 聚合=56.62 并发=3 α=0.8602 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="319.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:22 每请求ctx=47107 tps/请求=19.55 聚合=58.66 并发=3 α=0.8646 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="326.0" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:25 每请求ctx=47107 tps/请求=18.33 聚合=54.99 并发=3 α=0.8065 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="329.1" cy="320.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:28 每请求ctx=47655 tps/请求=19.31 聚合=57.94 并发=3 α=0.8438 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="329.1" cy="320.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:31 每请求ctx=47655 tps/请求=19.34 聚合=58.01 并发=3 α=0.9032 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="322.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:34 每请求ctx=50394 tps/请求=18.96 聚合=56.89 并发=3 α=0.7677 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="327.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:37 每请求ctx=48751 tps/请求=17.79 聚合=53.36 并发=3 α=0.8111 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="319.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:40 每请求ctx=48751 tps/请求=19.43 聚合=58.28 并发=3 α=0.798 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="327.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:43 每请求ctx=48751 tps/请求=17.8 聚合=53.4 并发=3 α=0.8111 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="314.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:46 每请求ctx=48751 tps/请求=20.44 聚合=61.31 并发=3 α=0.8889 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="327.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:49 每请求ctx=48751 tps/请求=17.81 聚合=53.43 并发=3 α=0.8111 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="320.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:52 每请求ctx=48751 tps/请求=19.27 聚合=57.81 并发=3 α=0.7879 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="328.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:55 每请求ctx=48751 tps/请求=17.55 聚合=52.66 并发=3 α=0.7889 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="322.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:37:58 每请求ctx=48751 tps/请求=18.78 聚合=56.33 并发=3 α=0.7374 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="327.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:01 每请求ctx=48751 tps/请求=17.8 聚合=53.4 并发=3 α=0.8111 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="321.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:04 每请求ctx=48751 tps/请求=19.0 聚合=56.99 并发=3 α=0.7576 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="326.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:07 每请求ctx=48751 tps/请求=18.0 聚合=54.01 并发=3 α=0.8333 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="317.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:10 每请求ctx=48751 tps/请求=19.86 聚合=59.59 并发=3 α=0.8384 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="322.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:13 每请求ctx=48751 tps/请求=18.87 聚合=56.62 并发=3 α=0.9222 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="315.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:16 每请求ctx=48751 tps/请求=20.31 聚合=60.94 并发=3 α=0.8788 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="323.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:20 每请求ctx=48751 tps/请求=18.67 聚合=56.0 并发=3 α=0.9 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="324.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:23 每请求ctx=48751 tps/请求=18.55 聚合=55.65 并发=3 α=0.7708 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="326.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:26 每请求ctx=48751 tps/请求=17.99 聚合=53.98 并发=3 α=0.7742 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="321.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:29 每请求ctx=48751 tps/请求=18.98 聚合=56.94 并发=3 α=0.8125 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="335.2" cy="324.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:38:32 每请求ctx=48751 tps/请求=18.49 聚合=55.48 并发=3 α=0.828 ms/步=n/a 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="324.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:02 每请求ctx=50394 tps/请求=18.46 聚合=55.37 并发=3 α=0.931 ms/步=104.6 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="315.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:05 每请求ctx=50394 tps/请求=20.38 聚合=61.14 并发=3 α=0.8889 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="324.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:08 每请求ctx=50394 tps/请求=18.42 聚合=55.25 并发=3 α=0.9425 ms/步=105.5 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="309.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:11 每请求ctx=50394 tps/请求=21.49 聚合=64.46 并发=3 α=0.9314 ms/步=89.9 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:14 每请求ctx=50394 tps/请求=18.32 聚合=54.96 并发=3 α=0.931 ms/步=105.4 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="312.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:17 每请求ctx=50394 tps/请求=20.95 聚合=62.84 并发=3 α=0.9394 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="325.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:20 每请求ctx=50394 tps/请求=18.31 聚合=54.93 并发=3 α=0.931 ms/步=105.5 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="315.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:23 每请求ctx=50394 tps/请求=20.29 聚合=60.86 并发=3 α=0.8788 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:26 每请求ctx=50394 tps/请求=18.32 聚合=54.97 并发=3 α=0.8667 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="318.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:29 每请求ctx=50394 tps/请求=19.63 聚合=58.89 并发=3 α=0.8182 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="344.3" cy="325.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:32 每请求ctx=50394 tps/请求=18.31 聚合=54.94 并发=3 α=0.931 ms/步=105.4 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="305.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:35 每请求ctx=60801 tps/请求=22.41 聚合=44.83 并发=2 α=0.9437 ms/步=89.9 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="324.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:38 每请求ctx=60801 tps/请求=18.48 聚合=36.97 并发=2 α=0.8833 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="310.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:41 每请求ctx=60801 tps/请求=21.25 聚合=42.49 并发=2 α=0.9118 ms/步=90.0 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="323.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:45 每请求ctx=60801 tps/请求=18.66 聚合=37.33 并发=2 α=0.9 ms/步=101.8 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="314.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:48 每请求ctx=60801 tps/请求=20.43 聚合=40.85 并发=2 α=0.8382 ms/步=90.0 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="322.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:51 每请求ctx=60801 tps/请求=18.97 聚合=37.94 并发=2 α=0.9333 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="312.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:54 每请求ctx=60801 tps/请求=20.94 聚合=41.88 并发=2 α=0.8824 ms/步=89.9 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="318.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:39:57 每请求ctx=60801 tps/请求=19.8 聚合=39.6 并发=2 α=0.9516 ms/步=98.6 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="312.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:00 每请求ctx=60801 tps/请求=20.93 聚合=41.85 并发=2 α=0.9394 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="324.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:03 每请求ctx=60801 tps/请求=18.52 聚合=37.05 并发=2 α=0.8387 ms/步=99.3 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="318.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:06 每请求ctx=60801 tps/请求=19.62 聚合=39.23 并发=2 α=0.8182 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="316.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:09 每请求ctx=60801 tps/请求=20.12 聚合=40.23 并发=2 α=0.9839 ms/步=98.6 同卡其它=3156MiB</title></circle>
+<circle cx="402.2" cy="316.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:12 每请求ctx=60801 tps/请求=20.12 聚合=40.24 并发=2 α=0.9219 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="406.8" cy="323.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:15 每请求ctx=61623 tps/请求=18.65 聚合=37.29 并发=2 α=0.8387 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="406.8" cy="318.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:18 每请求ctx=61623 tps/请求=19.61 聚合=39.22 并发=2 α=0.8182 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="319.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:21 每请求ctx=62445 tps/请求=19.48 聚合=38.97 并发=2 α=0.9194 ms/步=98.5 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="318.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:24 每请求ctx=62445 tps/请求=19.78 聚合=39.55 并发=2 α=0.8333 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="322.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:27 每请求ctx=62445 tps/请求=18.97 聚合=37.93 并发=2 α=0.9333 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="411.4" cy="315.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:30 每请求ctx=62445 tps/请求=20.42 聚合=40.84 并发=2 α=0.8939 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="340.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:33 每请求ctx=46012 tps/请求=15.23 聚合=45.69 并发=3 α=0.8533 ms/步=113.5 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="318.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:37 每请求ctx=46012 tps/请求=19.73 聚合=59.19 并发=3 α=0.8283 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="323.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:40 每请求ctx=46012 tps/请求=18.77 聚合=56.31 并发=3 α=0.8495 ms/步=98.5 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="317.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:43 每请求ctx=46012 tps/请求=19.86 聚合=59.58 并发=3 α=0.8384 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="319.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:46 每请求ctx=46012 tps/请求=19.51 聚合=58.52 并发=3 α=0.9247 ms/步=98.7 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="318.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:49 每请求ctx=46012 tps/请求=19.62 聚合=58.86 并发=3 α=0.8182 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="328.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:52 每请求ctx=46012 tps/请求=17.68 聚合=53.05 并发=3 α=0.8 ms/步=101.8 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="311.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:55 每请求ctx=46012 tps/请求=21.14 聚合=63.42 并发=3 α=0.902 ms/步=90.0 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="323.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:40:58 每请求ctx=46012 tps/请求=18.75 聚合=56.25 并发=3 α=0.9111 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="314.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:01 每请求ctx=46012 tps/请求=20.61 聚合=61.83 并发=3 α=0.9091 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="328.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:04 每请求ctx=46012 tps/请求=17.66 聚合=52.98 并发=3 α=0.7527 ms/步=99.2 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="324.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:07 每请求ctx=46012 tps/请求=18.54 聚合=55.61 并发=3 α=0.7172 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="329.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:10 每请求ctx=46012 tps/请求=17.34 聚合=52.03 并发=3 α=0.7667 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="319.9" cy="313.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:13 每请求ctx=46012 tps/请求=20.71 聚合=62.14 并发=3 α=0.8627 ms/步=89.9 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="344.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:16 每请求ctx=38206 tps/请求=14.3 聚合=57.19 并发=4 α=0.7059 ms/步=117.7 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="313.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:19 每请求ctx=38206 tps/请求=20.75 聚合=83.02 并发=4 α=0.8676 ms/步=90.0 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="327.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:22 每请求ctx=38206 tps/请求=17.84 聚合=71.36 并发=4 α=0.8167 ms/步=101.8 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="317.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:25 每请求ctx=38206 tps/请求=19.95 聚合=79.81 并发=4 α=0.8485 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="324.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:28 每请求ctx=38206 tps/请求=18.4 聚合=73.61 并发=4 α=0.875 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="317.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:32 每请求ctx=38206 tps/请求=19.86 聚合=79.46 并发=4 α=0.8409 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="276.5" cy="327.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:35 每请求ctx=38206 tps/请求=17.82 聚合=71.28 并发=4 α=0.8167 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="278.8" cy="316.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:38 每请求ctx=38617 tps/请求=20.19 聚合=80.75 并发=4 α=0.8712 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="278.8" cy="325.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:41 每请求ctx=38617 tps/请求=18.32 聚合=73.29 并发=4 α=0.8667 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="319.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:44 每请求ctx=39028 tps/请求=19.56 聚合=78.23 并发=4 α=0.8106 ms/步=92.6 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="327.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:47 每请求ctx=39028 tps/请求=17.83 聚合=71.3 并发=4 α=0.8167 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="322.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:50 每请求ctx=39028 tps/请求=18.89 聚合=75.54 并发=4 α=0.75 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="327.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:53 每请求ctx=39028 tps/请求=17.9 聚合=71.61 并发=4 α=0.825 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="318.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:56 每请求ctx=39028 tps/请求=19.7 聚合=78.8 并发=4 α=0.8258 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="281.1" cy="328.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:41:59 每请求ctx=39028 tps/请求=17.64 聚合=70.57 并发=4 α=0.8 ms/步=102.0 同卡其它=3156MiB</title></circle>
+<circle cx="290.2" cy="318.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:02 每请求ctx=40671 tps/请求=19.76 聚合=79.05 并发=4 α=0.8333 ms/步=92.8 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="326.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:05 每请求ctx=39439 tps/请求=17.96 聚合=71.86 并发=4 α=0.8417 ms/步=102.5 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="321.3" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:08 每请求ctx=39439 tps/请求=19.12 聚合=76.47 并发=4 α=0.7727 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="325.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:11 每请求ctx=39439 tps/请求=18.25 聚合=73.0 并发=4 α=0.8583 ms/步=101.8 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="319.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:14 每请求ctx=39439 tps/请求=19.44 聚合=77.76 并发=4 α=0.803 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="329.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:17 每请求ctx=39439 tps/请求=17.34 聚合=69.34 并发=4 α=0.8276 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="314.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:21 每请求ctx=39439 tps/请求=20.5 聚合=82.01 并发=4 α=0.8456 ms/步=92.8 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="327.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:24 每请求ctx=39439 tps/请求=17.75 聚合=71.0 并发=4 α=0.8707 ms/步=105.4 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="313.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:27 每请求ctx=39439 tps/请求=20.67 聚合=82.68 并发=4 α=0.8603 ms/步=90.0 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="327.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:30 每请求ctx=39439 tps/请求=17.84 聚合=71.34 并发=4 α=0.8793 ms/步=105.4 同卡其它=3156MiB</title></circle>
+<circle cx="283.4" cy="318.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:33 每请求ctx=39439 tps/请求=19.6 聚合=78.42 并发=4 α=0.8182 ms/步=92.7 同卡其它=3156MiB</title></circle>
+<circle cx="307.8" cy="295.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:36 每请求ctx=43821 tps/请求=24.53 聚合=73.59 并发=3 α=0.9231 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="313.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:39 每请求ctx=44368 tps/请求=20.69 聚合=62.07 并发=3 α=0.8095 ms/步=87.5 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="326.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:42 每请求ctx=44368 tps/请求=18.1 聚合=54.29 并发=3 α=0.7849 ms/步=98.6 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="316.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:45 每请求ctx=44368 tps/请求=20.02 聚合=60.06 并发=3 α=0.7524 ms/步=87.5 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="322.5" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:48 每请求ctx=44368 tps/请求=18.86 聚合=56.58 并发=3 α=0.8602 ms/步=98.6 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="311.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:51 每请求ctx=44368 tps/请求=21.23 聚合=63.69 并发=3 α=0.8571 ms/步=87.5 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="323.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:54 每请求ctx=44368 tps/请求=18.64 聚合=55.91 并发=3 α=0.9 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="310.8" cy="307.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:42:57 每请求ctx=44368 tps/请求=21.9 聚合=65.7 并发=3 α=0.9143 ms/步=87.4 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="321.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:00 每请求ctx=44916 tps/请求=19.06 聚合=57.18 并发=3 α=0.9444 ms/步=102.0 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="306.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:03 每请求ctx=44916 tps/请求=22.24 聚合=66.72 并发=3 α=0.9429 ms/步=84.9 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="319.4" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:06 每请求ctx=44916 tps/请求=19.5 聚合=58.5 并发=3 α=0.9355 ms/步=102.6 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="307.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:09 每请求ctx=44916 tps/请求=22.03 聚合=66.08 并发=3 α=0.9238 ms/步=87.3 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="316.2" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:13 每请求ctx=44916 tps/请求=20.16 聚合=60.48 并发=3 α=0.9892 ms/步=98.7 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="308.1" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:16 每请求ctx=44916 tps/请求=21.83 聚合=65.48 并发=3 α=0.9048 ms/步=87.3 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="324.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:19 每请求ctx=44916 tps/请求=18.43 聚合=55.28 并发=3 α=0.8778 ms/步=101.9 同卡其它=3156MiB</title></circle>
+<circle cx="313.8" cy="304.0" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:22 每请求ctx=44916 tps/请求=22.68 聚合=68.04 并发=3 α=0.981 ms/步=87.3 同卡其它=3156MiB</title></circle>
+<circle cx="316.9" cy="318.9" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:25 每请求ctx=45464 tps/请求=19.6 聚合=58.81 并发=3 α=0.9355 ms/步=98.7 同卡其它=3156MiB</title></circle>
+<circle cx="316.9" cy="309.8" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:28 每请求ctx=45464 tps/请求=21.49 聚合=64.48 并发=3 α=0.8762 ms/步=87.3 同卡其它=3156MiB</title></circle>
+<circle cx="316.9" cy="325.6" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:31 每请求ctx=45464 tps/请求=18.22 聚合=54.67 并发=3 α=0.8556 ms/步=101.8 同卡其它=3156MiB</title></circle>
+<circle cx="316.9" cy="307.7" fill="#1C1C1A" r="3.5" opacity="0.85"><title>17:43:34 每请求ctx=45464 tps/请求=21.92 聚合=65.76 并发=3 α=0.9143 ms/步=87.3 同卡其它=3156MiB</title></circle>
+</svg>
+  <div class="legend">
+    <span><i style="background:#1C1C1A"></i>同卡有训练进程</span>
+    <span><i style="background:#fff;border:1px solid #6E6E68"></i>同卡只有 vLLM</span>
+    <span><i style="background:#6E6E68"></i>早期样本（无该字段）</span>
+    <span>▫ 受控标尺</span>
+  </div>
+  <div class="src">来源：.scratch/jcode-lifecycle*.jsonl · .scratch/longctx-probe.json · 窗口 17:29:50–17:43:34</div>
+</div>
+
+<div class="card">
+  <h2>会话推进时，上下文涨、体感速率平；并发才是吞吐</h2>
+  <div class="sub">灰面 = 每请求上下文（左轴）· 实线 = 每请求 tok/s（右轴）·
+    顶部黑条 = 采样到同卡存在其它 GPU 计算进程的时段</div>
+  <svg viewBox="0 0 980 300" width="100%" role="img" aria-label="Lifecycle timeline of context and throughput">
+<line x1="64" y1="252.0" x2="916" y2="252.0" stroke="#E7E5E0"/>
+<line x1="64" y1="196.5" x2="916" y2="196.5" stroke="#E7E5E0"/>
+<line x1="64" y1="141.0" x2="916" y2="141.0" stroke="#E7E5E0"/>
+<line x1="64" y1="85.5" x2="916" y2="85.5" stroke="#E7E5E0"/>
+<line x1="64" y1="30.0" x2="916" y2="30.0" stroke="#E7E5E0"/>
+<text x="54" y="34" font-size="10" fill="#6E6E68" text-anchor="end">116K</text>
+<text x="54" y="252" font-size="10" fill="#6E6E68" text-anchor="end">0</text>
+<text x="926" y="34" font-size="10" fill="#6E6E68">40</text>
+<text x="926" y="252" font-size="10" fill="#6E6E68">0</text>
+<text x="10" y="34" font-size="10" fill="#6E6E68">ctx/请求</text>
+<text x="952" y="34" font-size="10" fill="#6E6E68">tok/s</text>
+<polyline points="64.0,252.0 64.0,60.6 67.1,60.6 70.2,60.6 73.3,60.6 76.4,60.6 79.6,60.6 82.7,60.6 85.8,60.6 88.9,60.6 92.0,60.6 95.1,60.6 101.3,131.2 110.7,109.2 120.0,93.5 132.5,77.8 144.9,62.1 157.4,46.4 166.7,93.0 173.0,95.1 176.1,142.2 179.2,142.2 182.3,142.2 185.4,142.2 188.5,142.2 191.6,142.2 194.8,142.2 197.9,142.2 201.0,142.2 204.1,142.2 207.2,142.2 210.3,142.2 213.4,142.2 216.5,142.2 219.7,140.6 222.8,139.0 225.9,139.0 229.0,139.0 232.1,139.0 235.2,139.0 238.3,139.0 241.4,139.0 244.6,139.0 247.7,139.0 250.8,139.0 253.9,139.0 257.0,139.0 260.1,139.0 263.2,139.0 266.4,139.0 269.5,139.0 272.6,139.0 275.7,139.0 278.8,139.0 281.9,139.0 285.0,139.0 288.1,139.0 290.4,139.0 293.6,137.5 296.7,137.5 299.9,137.5 303.0,135.9 306.2,135.9 309.4,135.9 312.5,135.9 315.7,135.9 318.8,135.9 322.0,135.9 325.2,135.9 328.3,135.9 331.5,135.9 334.6,135.9 337.8,135.9 341.0,135.9 344.1,135.9 347.3,135.9 350.4,135.9 353.5,135.9 356.6,135.9 359.7,135.9 362.9,135.9 366.0,135.9 369.1,135.9 372.2,134.3 375.3,132.7 378.4,132.7 381.6,132.7 384.7,132.7 387.8,132.7 390.9,132.7 394.0,132.7 397.1,132.7 401.0,132.7 404.2,132.7 407.4,132.7 410.5,132.7 413.7,132.7 416.9,132.7 420.0,132.7 423.2,132.7 426.3,132.7 429.5,132.7 432.7,132.7 435.8,132.7 439.0,132.7 442.1,132.7 445.3,132.7 448.5,132.7 451.6,132.7 454.8,131.2 458.0,129.6 461.1,129.6 464.3,129.6 467.4,129.6 470.6,129.6 473.8,129.6 476.9,129.6 480.1,129.6 483.3,129.6 486.4,129.6 489.6,129.6 492.8,162.0 495.9,162.0 499.1,162.0 502.2,162.0 505.4,162.0 508.6,162.0 511.7,162.0 514.9,162.0 518.0,162.0 521.2,162.0 524.3,162.0 527.5,162.0 530.7,162.0 533.8,162.0 537.0,161.0 540.1,161.0 543.3,155.8 546.5,158.9 549.7,158.9 552.8,158.9 556.0,158.9 559.1,158.9 562.3,158.9 565.5,158.9 568.6,158.9 571.8,158.9 574.9,158.9 578.1,158.9 581.3,158.9 584.4,158.9 587.6,158.9 590.7,158.9 593.9,158.9 597.1,158.9 600.2,158.9 603.4,158.9 634.3,155.8 637.5,155.8 640.7,155.8 643.8,155.8 647.0,155.8 650.2,155.8 653.3,155.8 656.5,155.8 659.6,155.8 662.8,155.8 666.0,155.8 669.1,135.9 672.3,135.9 675.5,135.9 678.6,135.9 681.8,135.9 685.0,135.9 688.1,135.9 691.3,135.9 694.4,135.9 697.6,135.9 700.8,135.9 704.0,135.9 707.1,135.9 710.3,134.3 713.4,134.3 716.6,132.7 719.8,132.7 722.9,132.7 726.1,132.7 729.3,164.1 732.4,164.1 735.6,164.1 738.8,164.1 741.9,164.1 745.1,164.1 748.2,164.1 751.4,164.1 754.6,164.1 757.7,164.1 760.9,164.1 764.1,164.1 767.2,164.1 770.4,164.1 773.6,179.0 776.7,179.0 779.9,179.0 783.1,179.0 786.2,179.0 789.4,179.0 792.6,179.0 795.7,178.3 798.9,178.3 802.0,177.5 805.2,177.5 808.4,177.5 811.5,177.5 814.7,177.5 817.9,177.5 821.0,174.3 824.2,176.7 827.4,176.7 830.5,176.7 833.7,176.7 836.9,176.7 840.0,176.7 843.2,176.7 846.4,176.7 849.5,176.7 852.7,176.7 855.9,168.3 859.0,167.3 862.2,167.3 865.4,167.3 868.5,167.3 871.7,167.3 874.9,167.3 878.0,167.3 881.2,166.2 884.4,166.2 887.5,166.2 890.7,166.2 893.9,166.2 897.0,166.2 900.2,166.2 903.3,166.2 906.5,165.2 909.7,165.2 912.8,165.2 916.0,165.2 916.0,252.0" fill="#E7E5E0"/>
+<polyline points="64.0,60.6 67.1,60.6 70.2,60.6 73.3,60.6 76.4,60.6 79.6,60.6 82.7,60.6 85.8,60.6 88.9,60.6 92.0,60.6 95.1,60.6 101.3,131.2 110.7,109.2 120.0,93.5 132.5,77.8 144.9,62.1 157.4,46.4 166.7,93.0 173.0,95.1 176.1,142.2 179.2,142.2 182.3,142.2 185.4,142.2 188.5,142.2 191.6,142.2 194.8,142.2 197.9,142.2 201.0,142.2 204.1,142.2 207.2,142.2 210.3,142.2 213.4,142.2 216.5,142.2 219.7,140.6 222.8,139.0 225.9,139.0 229.0,139.0 232.1,139.0 235.2,139.0 238.3,139.0 241.4,139.0 244.6,139.0 247.7,139.0 250.8,139.0 253.9,139.0 257.0,139.0 260.1,139.0 263.2,139.0 266.4,139.0 269.5,139.0 272.6,139.0 275.7,139.0 278.8,139.0 281.9,139.0 285.0,139.0 288.1,139.0 290.4,139.0 293.6,137.5 296.7,137.5 299.9,137.5 303.0,135.9 306.2,135.9 309.4,135.9 312.5,135.9 315.7,135.9 318.8,135.9 322.0,135.9 325.2,135.9 328.3,135.9 331.5,135.9 334.6,135.9 337.8,135.9 341.0,135.9 344.1,135.9 347.3,135.9 350.4,135.9 353.5,135.9 356.6,135.9 359.7,135.9 362.9,135.9 366.0,135.9 369.1,135.9 372.2,134.3 375.3,132.7 378.4,132.7 381.6,132.7 384.7,132.7 387.8,132.7 390.9,132.7 394.0,132.7 397.1,132.7 401.0,132.7 404.2,132.7 407.4,132.7 410.5,132.7 413.7,132.7 416.9,132.7 420.0,132.7 423.2,132.7 426.3,132.7 429.5,132.7 432.7,132.7 435.8,132.7 439.0,132.7 442.1,132.7 445.3,132.7 448.5,132.7 451.6,132.7 454.8,131.2 458.0,129.6 461.1,129.6 464.3,129.6 467.4,129.6 470.6,129.6 473.8,129.6 476.9,129.6 480.1,129.6 483.3,129.6 486.4,129.6 489.6,129.6 492.8,162.0 495.9,162.0 499.1,162.0 502.2,162.0 505.4,162.0 508.6,162.0 511.7,162.0 514.9,162.0 518.0,162.0 521.2,162.0 524.3,162.0 527.5,162.0 530.7,162.0 533.8,162.0 537.0,161.0 540.1,161.0 543.3,155.8 546.5,158.9 549.7,158.9 552.8,158.9 556.0,158.9 559.1,158.9 562.3,158.9 565.5,158.9 568.6,158.9 571.8,158.9 574.9,158.9 578.1,158.9 581.3,158.9 584.4,158.9 587.6,158.9 590.7,158.9 593.9,158.9 597.1,158.9 600.2,158.9 603.4,158.9 634.3,155.8 637.5,155.8 640.7,155.8 643.8,155.8 647.0,155.8 650.2,155.8 653.3,155.8 656.5,155.8 659.6,155.8 662.8,155.8 666.0,155.8 669.1,135.9 672.3,135.9 675.5,135.9 678.6,135.9 681.8,135.9 685.0,135.9 688.1,135.9 691.3,135.9 694.4,135.9 697.6,135.9 700.8,135.9 704.0,135.9 707.1,135.9 710.3,134.3 713.4,134.3 716.6,132.7 719.8,132.7 722.9,132.7 726.1,132.7 729.3,164.1 732.4,164.1 735.6,164.1 738.8,164.1 741.9,164.1 745.1,164.1 748.2,164.1 751.4,164.1 754.6,164.1 757.7,164.1 760.9,164.1 764.1,164.1 767.2,164.1 770.4,164.1 773.6,179.0 776.7,179.0 779.9,179.0 783.1,179.0 786.2,179.0 789.4,179.0 792.6,179.0 795.7,178.3 798.9,178.3 802.0,177.5 805.2,177.5 808.4,177.5 811.5,177.5 814.7,177.5 817.9,177.5 821.0,174.3 824.2,176.7 827.4,176.7 830.5,176.7 833.7,176.7 836.9,176.7 840.0,176.7 843.2,176.7 846.4,176.7 849.5,176.7 852.7,176.7 855.9,168.3 859.0,167.3 862.2,167.3 865.4,167.3 868.5,167.3 871.7,167.3 874.9,167.3 878.0,167.3 881.2,166.2 884.4,166.2 887.5,166.2 890.7,166.2 893.9,166.2 897.0,166.2 900.2,166.2 903.3,166.2 906.5,165.2 909.7,165.2 912.8,165.2 916.0,165.2" fill="none" stroke="#6E6E68" stroke-width="1.2"/>
+<polyline points="64.0,142.0 67.1,130.2 70.2,141.3 73.3,132.1 76.4,141.3 79.6,126.6 82.7,143.2 85.8,128.3 88.9,145.0 92.0,135.7 95.1,170.8 101.3,251.1 110.7,250.2 120.0,251.1 132.5,251.1 144.9,250.2 157.4,250.2 166.7,250.8 173.0,223.1 176.1,124.7 179.2,157.9 182.3,140.4 185.4,160.6 188.5,147.4 191.6,149.6 194.8,138.5 197.9,152.4 201.0,133.0 204.1,146.8 207.2,138.5 210.3,142.2 213.4,135.7 216.5,145.9 219.7,136.7 222.8,143.2 225.9,138.6 229.0,153.3 232.1,140.4 235.2,154.2 238.3,138.5 241.4,140.4 244.6,145.0 247.7,145.9 250.8,140.2 253.9,121.9 257.0,130.2 260.1,124.7 263.2,127.5 266.4,124.7 269.5,128.3 272.6,128.3 275.7,127.5 278.8,121.9 281.9,121.9 285.0,122.8 288.1,123.7 290.4,119.2 293.6,132.1 296.7,128.3 299.9,121.1 303.0,128.5 306.2,122.1 309.4,113.8 312.5,119.4 315.7,119.2 318.8,121.3 322.0,120.2 325.2,123.9 328.3,123.9 331.5,122.0 334.6,118.5 337.8,128.5 341.0,134.6 344.1,136.6 347.3,132.2 350.4,145.0 353.5,134.8 356.6,153.3 359.7,134.8 362.9,149.6 366.0,141.3 369.1,144.9 372.2,134.9 375.3,148.4 378.4,135.7 381.6,152.4 384.7,138.5 387.8,145.9 390.9,131.2 394.0,147.8 397.1,134.8 401.0,154.9 404.2,134.8 407.4,144.8 410.5,140.3 413.7,151.2 416.9,135.5 420.0,150.3 423.2,132.1 426.3,143.0 429.5,140.2 432.7,148.4 435.8,142.0 439.0,158.5 442.1,152.9 445.3,155.8 448.5,144.7 451.6,151.2 454.8,139.3 458.0,149.4 461.1,146.7 464.3,153.0 467.4,146.5 470.6,150.2 473.8,135.7 476.9,150.3 480.1,136.4 483.3,149.3 486.4,133.9 489.6,149.5 492.8,171.5 495.9,148.4 499.1,141.8 502.2,152.7 505.4,139.3 508.6,152.6 511.7,141.7 514.9,149.1 518.0,135.7 521.2,150.8 524.3,135.0 527.5,147.3 530.7,143.5 533.8,150.3 537.0,144.8 540.1,144.7 543.3,146.8 546.5,153.3 549.7,144.2 552.8,153.2 556.0,138.6 559.1,153.2 562.3,145.1 565.5,154.6 568.6,147.8 571.8,153.2 574.9,146.6 578.1,152.1 581.3,141.8 584.4,147.3 587.6,139.3 590.7,148.4 593.9,149.0 597.1,152.2 600.2,146.7 603.4,149.4 634.3,149.5 637.5,138.9 640.7,149.8 643.8,132.7 647.0,150.3 650.2,135.7 653.3,150.4 656.5,139.4 659.6,150.3 662.8,143.1 666.0,150.4 669.1,127.6 672.3,149.4 675.5,134.1 678.6,148.4 681.8,138.6 685.0,146.7 688.1,135.8 691.3,142.1 694.4,135.8 697.6,149.2 700.8,143.1 704.0,140.3 707.1,140.3 710.3,148.5 713.4,143.2 716.6,143.9 719.8,142.2 722.9,146.7 726.1,138.7 729.3,167.5 732.4,142.5 735.6,147.8 738.8,141.8 741.9,143.7 745.1,143.1 748.2,153.9 751.4,134.7 754.6,147.9 757.7,137.6 760.9,154.0 764.1,149.1 767.2,155.8 770.4,137.1 773.6,172.6 776.7,136.8 779.9,153.0 783.1,141.3 786.2,149.9 789.4,141.8 792.6,153.1 795.7,139.9 798.9,150.3 802.0,143.4 805.2,153.0 808.4,147.2 811.5,152.7 814.7,142.7 817.9,154.1 821.0,142.3 824.2,152.3 827.4,145.9 830.5,150.7 833.7,144.1 836.9,155.8 840.0,138.2 843.2,153.5 846.4,137.3 849.5,153.0 852.7,143.2 855.9,115.9 859.0,137.2 862.2,151.5 865.4,140.9 868.5,147.3 871.7,134.2 874.9,148.5 878.0,130.5 881.2,146.2 884.4,128.6 887.5,143.8 890.7,129.7 893.9,140.1 897.0,130.8 900.2,149.7 903.3,126.1 906.5,143.2 909.7,132.7 912.8,150.9 916.0,130.3" fill="none" stroke="#1C1C1A" stroke-width="1.7"/>
+<rect x="334.6" y="14" width="12.7" height="6" fill="#1C1C1A" opacity="0.8"/>
+<rect x="401.0" y="14" width="515.0" height="6" fill="#1C1C1A" opacity="0.8"/>
+<text x="64.0" y="270" font-size="10" fill="#6E6E68" text-anchor="middle">17:29</text>
+<text x="277.0" y="270" font-size="10" fill="#6E6E68" text-anchor="middle">17:33</text>
+<text x="490.0" y="270" font-size="10" fill="#6E6E68" text-anchor="middle">17:36</text>
+<text x="703.0" y="270" font-size="10" fill="#6E6E68" text-anchor="middle">17:40</text>
+<text x="916.0" y="270" font-size="10" fill="#6E6E68" text-anchor="middle">17:43</text>
+</svg>
+  <div class="src">来源：.scratch/jcode-lifecycle.jsonl · 约每 3 秒一个样本</div>
+</div>
+
+<div class="card">
+  <h2>训练同卡：确实在卡上，按上下文分桶后看差多少</h2>
+  <div class="sub">每请求上下文分桶内比较「同卡有训练」与「同卡只有 vLLM」的每请求 tok/s ·
+    直接比总体均值会被上下文长度混淆，所以先分桶</div>
+  <table>
+    <thead><tr><th>每请求上下文</th><th>有训练 n</th><th>有训练 tok/s</th>
+    <th>只有 vLLM n</th><th>只有 vLLM tok/s</th><th>差值 %</th></tr></thead>
+    <tbody><tr><td>30K–50K</td><td class='n'>95</td><td class='n'>19.0</td><td class='n'>—</td><td class='n'>—</td><td class='n'>—</td></tr><tr><td>50K–80K</td><td class='n'>64</td><td class='n'>19.5</td><td class='n'>14</td><td class='n'>23.5</td><td class='n'>-17.0</td></tr></tbody>
+  </table>
+  <p><b>在能配对的上下文桶里，同卡有训练时每请求 tok/s 比只有 vLLM 时低约 <b>17%</b> —— 训练并非「影响不大」，它真实地吃掉了吞吐。</b></p>
+  <p>训练进程实测占用：GPU <b>3156 MiB</b>、同卡时 GPU 利用率 99–100%、功耗 200W → 227–264W、
+    另有主进程约 1 核 + 8 个 <code>pt_data_worker</code>（合计约 1.5–2.3 核 CPU）。
+    可见它不是「只占显存」：采样里 GPU 利用率与功耗都明显抬升。</p>
+  <div class="src">来源：.scratch/jcode-lifecycle.jsonl 的 gpu_foreign_mib / gpu_power_w 字段</div>
+</div>
+
+<div class="card">
+  <h2>为什么是这个形状</h2>
+  <ul>
+    <li><b>每步 = 一次全模型前向</b>（读约 27.5 GiB 权重）。MTP 让每步多产出
+        <code>1+α ≈ 1.9</code> 个 token —— 它是「摊薄固定开销」的手段，不是提高显卡利用率的手段。</li>
+    <li><b>每步里显卡不是主角</b>：engine 主线程（141 个线程里唯一忙的那个）全程吃满 1 核，
+        而显存带宽只用约 14%、功耗 200W/450W、无降频；同时刻跑 GEMM 仍能拿到 218 TFLOPS。</li>
+    <li><b>上下文越长，每步越贵</b>：空闲短上下文（无训练）实测 solo <b>77.2</b> tok/s、4 并发聚合 <b>281.8</b> tok/s。 采样期的实测步长中位
+        <b>96 ms/步</b>（90 个样本，口径为引擎步数真值）。</li>
+    <li><b>所以「快」和「慢」是同一机制的两种负载形态</b>：单个长会话慢，多个短会话并行快。</li>
+  </ul>
+</div>
+
+<div class="warn">
+  <b>报告口径与已知局限（请一并阅读）</b>
+  <ul>
+    <li>步长的采样口径是 <code>vllm:iteration_tokens_total_count</code> 差分（引擎步数真值）。
+        早期一版用 draft 计数：MTP 下 batch 内每个请求各出一个 draft，<b>并发 &gt;1 时会把步数高估 K 倍</b>，
+        该批数据已隔离（<code>jcode-lifecycle-v2-draftbased.jsonl</code>），本报告只用它的 tps / ctx / α。</li>
+    <li>参考模型系数（26ms + 0.6ms/1K）最初在<b>已连续运行约 2.9 小时的老进程</b>上拟合。
+        该进程与同时段记录的「α 崩塌、重启痊愈」故障模式重合，因此这条曲线可能混入了进程老化，
+        不能当作纯上下文效应。新进程上的高上下文锚点尚在补齐中。</li>
+    <li>采样期间训练进程多次进出 GPU，分桶对照是事后归一化，不是随机对照实验；差值应视为量级参考。</li>
+    <li>45.9 tok/s 的聚合中位对应中位并发 2 个请求，
+        与单会话体感不可直接比较。</li>
+  </ul>
+</div>
+
+<div class="card">
+  <h2>要速度的话</h2>
+  <ul>
+    <li><b>压短会话上下文</b>（第一优先、零成本）：每步开销随上下文增长，150K → 30K 约 2–2.6×。</li>
+    <li><b>用并发换吞吐</b>：4 并发短上下文聚合 281.8 tok/s，而单会话长上下文只有约 20 tok/s。</li>
+    <li><b>训练别和生产高峰抢同一张卡</b>：它占用显存带宽与功耗预算，且吃掉 1.5–2.3 核 CPU。</li>
+    <li><b>MTP 保持开启</b>；<b>不要</b>改 attention backend（实测负收益 3.1×）。</li>
+  </ul>
+</div>
+
+<p class="foot">全程只读采样（未触碰 vLLM / 训练进程生命周期）· 生成于 2026-10-13 17:43:36 ·
+样本 246 条 · 零外部依赖，离线可看。</p>
+</div></body></html>
