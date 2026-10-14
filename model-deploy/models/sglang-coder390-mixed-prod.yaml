@@ -79,7 +79,12 @@ sglang:
   # 权重 ~22.8GB + 草稿 ~2.4GB；95.6GB 卡上留 foreign-process 余量
   # (与 nvfp4 profile 同样保守，A/B 测速不吃满显存)
   mem_fraction_static: 0.75
-  context_length: 262144   # 原生 256K (config.json max_position_embeddings)；1M 需 YaRN，未验证前不动
+  # 2026-10-14 决策: 保持原生 256K，不扩 YaRN 1M（用户拍板）。
+  # 理由: ① 发布方只验证到 100K，256K 已 2.5 倍于其包线；② mrope+yarn 组合
+  # 在 SGLang 未经发布方验证；③ agent 侧已统一 compact 到 200K（见 AGENTS.md
+  # 「当前服役模型与上下文纪律」），长上下文速度退化平缓（2K→200K 仅 -52%）。
+  # ⚠️ 超过 262144 是 400 硬错误，不是变慢。
+  context_length: 262144
   attention_backend: flashinfer  # SM120 validated backend
   tool_call_parser: qwen3_coder
   reasoning_parser: qwen3

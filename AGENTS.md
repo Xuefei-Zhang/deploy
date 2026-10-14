@@ -694,3 +694,22 @@ python3 a2a/a2a_client.py http://127.0.0.1:41241 "任务文本" --timeout 300
 
 
 ## Git
+
+---
+
+## 当前服役模型与上下文纪律（2026-10-14 起，覆盖上方旧条目）
+
+**9070 现在跑的是 `sglang-coder390-mixed`**（Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 + DFlash2 8 草稿 + decode CUDA graph），经 15721 统一 alias `Qwen3.6-27B-FP8` 服务所有 agent。vLLM FP8 生产（`vllm-qwen38-fp8`）退为备用 profile。
+
+**上下文硬纪律（违反 = 请求 400 直接断，不是变慢）**：
+
+| 项 | 值 |
+|---|---|
+| 服务端硬顶 | **262,144 token（原生，未开 YaRN）** |
+| 触发条件 | prompt + max_completion_tokens > 262144 即 400 |
+| agent 侧 compact 阈值 | **200,000**（已配：jcode / grok `qwen-local` / OpenCode / OpenClaw 全部 200K） |
+| 为什么不是 256K | grok 输出配额 32K：200K+32K=232K ≤ 262K，留 29K 余量吸收工具结果洪峰；256K+32K 必爆 |
+
+**速度随上下文的实测（graph-on）**：2K=168 → 64K=95 → 200K=81 tok/s（真 token 率）。**短会话本身就是最大的提速手段**，compact 不只是纪律，是性能。数据与调参记录见 `docs/coder390-perf-report-2026-10-14.md`。
+
+**回到旧 1M 配置的方法**（不推荐，仅记录）：旧 vLLM 的 YaRN factor 4.0 override 可迁移到 SGLang `--json-model-override-args`，但 mrope+yarn 组合未经发布方验证、1M 质量无人测过。要开先跑长程 needle 冒烟。

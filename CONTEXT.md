@@ -38,6 +38,7 @@ The model profile that was running on port 9070 before a test began, and which m
 
 **Production default model**:
 The model deployment that boots by default on port 9070 and serves all agents. Currently the Qwen3.8-27B-FP8 deployment (unit `vllm-qwen38-fp8`). Identified by its deployment unit, not by model file — if the default is re-pointed, this term follows.
+_2026-10-14: 本条指 **boot default** 未变；当前实际在 9070 服役的是 `sglang-coder390-mixed`（Qwen3.8-27B-Coder390，262,144 硬顶，agent compact 阈值 200K）—— 见 AGENTS.md「当前服役模型与上下文纪律」。_
 _Avoid_: "the model" (ambiguous — 14 deployments exist), "Qwen3.6-27B" (that is the serving alias, not the weights)
 
 **Serving alias**:
