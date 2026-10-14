@@ -88,15 +88,22 @@ sglang:
   chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
   mamba_full_memory_ratio: 0.8  # Balanced: state pool vs KV cache
   mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
-  # config.json 明示 float32（README 启动命令用 bfloat16，是发布方
-  # 96GB 卡的选择；float32 与既有 profile 一致，留作 A/B 项）
+  # config.json 明示 float32。2026-10-14 A/B#1 实测 bfloat16 为负优化
+  # （solo 88.1→68.7, c4 224.6→187.1；SSM 中间态虽减半 10.12→5.06GB，
+  # 但每步耗时 38.6→60ms —— bf16 GDN kernel 疑似走带转换的慢路径）。
+  # 已回退 float32。接受长度 3.40→4.14 是唯一收益，不值得。
   mamba_ssm_dtype: float32
   enable_metrics: true
   # ── 编译/内存控制 (沿用 nvfp4 profile 2026-08-27 实测结论) ──
   # CUDA graph capture 阶段 Triton 编译 29 秒 +25.6GB 不可回收 →
   # 32GB RAM + 16GB swap 打爆 → 系统挂死。完全禁 graph。
   disable_prefill_cuda_graph: true
-  disable_decode_cuda_graph: true
+  # 2026-10-14 A/B#3: 只开 decode graph 且捕获上限压到 bs=8
+  # （max_running_requests=8，更大 bs 本机也用不到）。默认 bs 列表是
+  # 1..256 共 49 档，全捕获 = 复刻 8-27 事故；压到 8 档把编译量砍到 1/6。
+  # 带 RAM 看门狗启动（available<3GiB 立即杀），见部署记录 §8.4。
+  disable_decode_cuda_graph: false
+  cuda_graph_max_bs_decode: 8
   # FlashInfer autotune 运行时搜索编译大量 kernel 配置（内存爆炸）。
   disable_flashinfer_autotune: true
   # 诊断仪器（2026-10-14 首请求卡死排查用）：请求生命周期日志 + py-spy 对齐

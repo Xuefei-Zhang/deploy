@@ -145,6 +145,7 @@ sglang serve \
 {% endif %}{% if sglang.mamba_radix_cache_strategy %}  --mamba-radix-cache-strategy {{ sglang.mamba_radix_cache_strategy }} \
 {% endif %}{% if sglang.mamba_ssm_dtype %}  --mamba-ssm-dtype {{ sglang.mamba_ssm_dtype }} \
 {% endif %}{% if sglang.cuda_graph_bs_prefill %}  --cuda-graph-bs-prefill {{ sglang.cuda_graph_bs_prefill }} \
+{% endif %}{% if sglang.cuda_graph_max_bs_decode %}  --cuda-graph-max-bs-decode {{ sglang.cuda_graph_max_bs_decode }} \
 {% endif %}{% if sglang.disable_prefill_cuda_graph %}  --disable-prefill-cuda-graph \
 {% endif %}{% if sglang.disable_decode_cuda_graph %}  --disable-decode-cuda-graph \
 {% endif %}{% if sglang.disable_flashinfer_autotune %}  --disable-flashinfer-autotune \

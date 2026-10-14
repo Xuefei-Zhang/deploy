@@ -296,6 +296,43 @@ git checkout v0.5.21                            # → commit e00930c54，import 
 
 **顺带发现（待修，未动手）**：`env_gate.py` 的 `gpu_compute_apps` 白名单只认 vLLM 进程模式，会把 **SGLang 被测服务自己**（`~/.venv/bin/python` + `sglang::scheduler` 子进程，占 74.8GB）误判为「外来 compute app」→ 对任何 sglang profile 恒 exit 3。这是 T0–T6 覆盖缺口（只测了 vllm engine 的指纹），修的方案是把 `engine_identity()` 已识别的 pid 集合从外来进程里排除。
 
+## 8.4 性能基线与 A/B 阶梯（2026-10-14 实测，进行中）
+
+**本机实测基线（SGLang v0.5.21 + DFlash2 + 全 CUDA graph 禁用 + ssm float32）**：
+
+| 工况 | 内部尺子（probe，轻客户端） | 社区尺子（vllm bench serve，重客户端） | 发布方同卡参照 |
+|---|---:|---:|---:|
+| solo 2K ctx | **88.1 tok/s** | c1 被门禁换拒（swap 噪音 0.008–0.01 MiB/s） | 216.8（32K×4K） |
+| solo 16.5K ctx | 47.8 tok/s | — | — |
+| 并发 4 | **aggregate 224.6**（单流 63） | **91.4**（ITL p50 69.8ms，per_req 25.9） | 395.0 / 152.4 |
+| 167K 长上下文（jcode 工况） | 纯 decode ~36–39 tok/s（jcode 自身日志 decode_throughput 39.3） | — | 未测该档 |
+| spec 接受长度 | 3.40（短）/ 4.65（长 ctx 后） | 3.43（c1 期）/ 2.62（c4 期） | 3.83–4.36 |
+
+**步耗时拆解**：我方 solo 88 tok/s ÷ 接受长度 3.4 ≈ **38.6ms/步**；发布方 216.8 ÷ 4.2 ≈ **19.4ms/步**——每步慢 2 倍，这是全部差距的来源。两个已确认的可疑项：① CUDA graph 全程禁用（`cuda graph: False`，发布方开着）；② mamba_ssm_dtype=float32（发布方用 bf16）。
+
+**A/B 阶梯（按「发布方证据 × 风险」排序）**：
+1. ~~`mamba_ssm_dtype: bfloat16`~~ **已测，负优化，回退**（见下）
+2. `--kv-cache-dtype fp8`（待）——长上下文容量翻倍（对标旧 vLLM 生产的 fp8 KV）
+3. decode CUDA graph（`--cuda-graph-max-bs-decode 8`，最后做）——唯一可能逼近发布方步耗的一步，但 Triton 编译吃内存，**必须带 RAM 看门狗**（2026-08-27 系统挂死就是它；available <3GiB 立即杀）
+
+### A/B#1 结论：`mamba_ssm_dtype` bfloat16 = 负优化（已回退 float32）
+
+| 指标 | float32 基线 | bfloat16 热测（同参数） | 判定 |
+|---|---:|---:|---|
+| solo warm | 88.1 tok/s | 68.7 tok/s | **-22%** ❌ |
+| c4 aggregate | 224.6 | 187.1 | **-17%** ❌ |
+| 每步耗时 | 38.6ms | 60ms | 恶化 55% |
+| 接受长度 | 3.40 | 4.14 | +22%（唯一收益） |
+| SSM 中间态缓存 | 10.12GB | 5.06GB | 确实减半 |
+
+**机制解释**：省带宽的预期落空——SSM 中间态虽减半，但每步反而更慢，bf16 的 GDN kernel 疑似走带类型转换的慢路径。config.json 本就取 float32，回退是对的。**教训**：发布方命令里的 flag 不一定适配本机（它是 96GB 大卡环境）；「减半显存 → 更快」的直觉在 kernel 路径未验证前不成立。
+
+**A/B 方法论备注（本次踩坑）**：bf16 首测 solo 51.4/c4 145.9 是**冷启动污染**（重启后 TTFT 5.8s 含 JIT 编译）——所有 A/B 必须在引擎热身后用**与基线完全相同的参数**测（solo n=120 / c4 batch=4 n=120），否则数字不可比。
+
+**纪律备注**：本轮 bench 测量用了显式策略覆盖（外来进程阈值 256→1024MiB + pmon 证据 `sm=-`），覆盖与证据写进 cell 记录（`env_override` 字段），不假装干净。
+
+**门禁灵敏度问题（待修，未动手）**：`max_swap_io_mib_s` 阈值贴近噪音——0.008–0.01 MiB/s（8–10KB/s 页面回写）即触发 CONTAMINATED，而同样的窗口 c4 能过 c1 被拒。修法：把 swap I/O 判据改成「持续 N 秒超过阈值」或抬高到 ≥0.05 MiB/s，改阈值要一并改单测与 ADR-0002。
+
 ---
 
 ## 9. 引用
