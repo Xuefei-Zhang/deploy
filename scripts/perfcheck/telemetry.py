@@ -76,23 +76,39 @@ def snapshot() -> dict:
         "kv_cache_usage_perc": g("vllm:kv_cache_usage_perc"),
         "running": int(g("vllm:num_requests_running")),
         "waiting": int(g("vllm:num_requests_waiting")),
-        # 投机解码：只在 --speculative-config 打开后才有非零值
+        # 投机解码：只在开了 --speculative-config/-algorithm 后才有非零值。
+        # 引擎自适应：vLLM 是累计计数器（差分得 α）；SGLang 不暴露这两个
+        # 名字，只有 sglang:spec_* gauge（accept_length/accept_rate）和
+        # sglang:spec_verify_calls_total 累计计数器。只读 vLLM 名字会在
+        # SGLang 上恒显 0 → "投机没生效"假警报（2026-10-14 踩坑，见
+        # spec.py::measure_alpha 的引擎自适应注释）。
+        "spec_engine": ("sglang" if m.get("sglang:spec_verify_calls_total")
+                        else ("vllm" if g("vllm:spec_decode_num_draft_tokens_total")
+                              else None)),
         "spec_draft_tokens": int(g("vllm:spec_decode_num_draft_tokens_total")),
         "spec_accepted_tokens": int(g("vllm:spec_decode_num_accepted_tokens_total")),
+        "spec_accept_length": m.get("sglang:spec_accept_length"),
+        "spec_accept_rate": m.get("sglang:spec_accept_rate"),
+        "spec_verify_calls_total": m.get("sglang:spec_verify_calls_total"),
     }
 
 
 def acceptance_rate(window_snapshots: list[dict]) -> float | None:
-    """由两个 snapshot 差分算 spec_decode 验收率（0-1）.
+    """由两个 snapshot 算投机解码验收率（0-1）.
 
-    这是"投机手段是否真的赢"的唯一硬指标：
-      < 0.5  基本是白干甚至亏（草稿本身有算力成本）
-      0.5-0.7 边际，看算力富余
-      > 0.8  明确正收益
+    vLLM：差分累计计数器（accepted/drafted）。
+    SGLang：gauge 已是窗口均值，直接取 spec_accept_rate。
+
+    阈值判读要看手段（GLOSSARY 2026-10-14 补）：
+      MTP/ngram（1 草稿位）  α<0.5 白干，>0.8 赚
+      DFlash（8 草稿位）      α 只 0.3-0.5 但每步接受 3.5-4 token 照样赚
+                             —— 判它用 spec_accept_length，别用 α 阈值
     """
     if len(window_snapshots) < 2:
         return None
     a, b = window_snapshots[0], window_snapshots[-1]
+    if (b.get("spec_engine") or "") == "sglang":
+        return b.get("spec_accept_rate")
     d_draft = b["spec_draft_tokens"] - a["spec_draft_tokens"]
     d_acc = b["spec_accepted_tokens"] - a["spec_accepted_tokens"]
     if d_draft <= 0:

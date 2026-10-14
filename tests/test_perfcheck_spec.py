@@ -150,3 +150,114 @@ class TestMtpDiagnosis:
         by_alpha = {r["alpha"]: r["verdict"] for r in t["rows"]}
         assert by_alpha[0.2] == "LOSS"
         assert by_alpha[1.0] == "GAIN"
+
+
+class TestMeasureAlphaEngineAware:
+    """measure_alpha 的引擎自适应（2026-10-14 假警报修复）。
+
+    背景：原实现只读 vllm:spec_decode_num_*_total。SGLang 不暴露这两个
+    名字 → 恒 draft_delta=0 → 恒报 NOT-ENABLED。已有 agent 因此误判
+    "投机解码没生效"，而同服务日志里它自己的请求 meta_info 明写
+    spec_num_proposed_drafts=15939 / correct=4138。
+    """
+
+    @staticmethod
+    def _fake_urlopen(metrics_texts):
+        """按调用次序返回不同的 /metrics 文本（模拟计数器/gauge 变化）。"""
+        import urllib.request
+        calls = {"n": 0}
+
+        class _Resp:
+            def __init__(self, text):
+                self._text = text
+
+            def read(self):
+                return self._text.encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def _open(url, timeout=15):
+            i = min(calls["n"], len(metrics_texts) - 1)
+            calls["n"] += 1
+            return _Resp(metrics_texts[i])
+
+        return _open
+
+    SGLANG_METRICS = """# HELP sglang:spec_accept_length
+sglang:spec_accept_length{engine_type="unified"} 3.40
+sglang:spec_accept_rate{engine_type="unified"} 0.34285714285714286
+sglang:spec_num_draft_tokens{engine_type="unified"} 8.0
+sglang:spec_verify_calls_total{engine_type="unified"} __VC__
+"""
+
+    def test_sglang_active_reports_gauges_not_false_alarm(self, monkeypatch):
+        """SGLang + verify 计数在涨 → 必须 OK 且给出接受长度/α，绝不 NOT-ENABLED。"""
+        import urllib.request
+        texts = [self.SGLANG_METRICS.replace("__VC__", "1000"),
+                 self.SGLANG_METRICS.replace("__VC__", "1000"),
+                 self.SGLANG_METRICS.replace("__VC__", "1050"),
+                 self.SGLANG_METRICS.replace("__VC__", "1060")]
+        monkeypatch.setattr(urllib.request, "urlopen",
+                            self._fake_urlopen(texts))
+        r = SP.measure_alpha(window_s=0.2, interval_s=0.05)
+        assert r["engine"] == "sglang"
+        assert r["verdict"] == "OK"
+        assert r["alpha"] == 0.34285714285714286
+        assert r["accept_length"] == 3.40
+        assert r["draft_delta"] == 60          # Δverify_calls
+        assert "投机解码活动中" in r["meaning"]
+
+    def test_sglang_idle_window_is_no_data_not_not_enabled(self, monkeypatch):
+        """SGLang 空窗（verify 零增长）→ NO-DATA；绝不许误报 NOT-ENABLED。"""
+        import urllib.request
+        texts = [self.SGLANG_METRICS.replace("__VC__", "500"),
+                 self.SGLANG_METRICS.replace("__VC__", "500")]
+        monkeypatch.setattr(urllib.request, "urlopen",
+                            self._fake_urlopen(texts))
+        r = SP.measure_alpha(window_s=0.2, interval_s=0.05)
+        assert r["engine"] == "sglang"
+        assert r["verdict"] == "NO-DATA"
+        assert r["verdict"] != "NOT-ENABLED"
+
+    def test_sglang_accept_length_one_warns(self, monkeypatch):
+        """接受长度≈1（草稿全不被接受）→ OK 但 meaning 里带 ⚠️ 警告。"""
+        import urllib.request
+        base = (self.SGLANG_METRICS.replace("3.40", "1.00")
+                .replace("0.34285714285714286", "0.0"))
+        texts = [base.replace("__VC__", v) for v in ("700", "700", "760", "800")]
+        monkeypatch.setattr(urllib.request, "urlopen",
+                            self._fake_urlopen(texts))
+        r = SP.measure_alpha(window_s=0.2, interval_s=0.05)
+        assert r["verdict"] == "OK"
+        assert "⚠️" in r["meaning"]
+
+    def test_sglang_no_spec_metrics_at_all_is_not_enabled(self, monkeypatch):
+        """SGLang 但一个 spec 指标都没有 → 诚实报 NOT-ENABLED（真没开）。"""
+        import urllib.request
+        plain = ('sglang:gen_throughput{engine_type="unified"} 68.7\n'
+                 'sglang:num_running_reqs{engine_type="unified"} 1.0\n')
+        monkeypatch.setattr(urllib.request, "urlopen",
+                            self._fake_urlopen([plain, plain, plain, plain]))
+        r = SP.measure_alpha(window_s=0.2, interval_s=0.05)
+        assert r["engine"] == "sglang"
+        assert r["verdict"] == "NOT-ENABLED"
+
+    def test_vllm_path_unchanged(self, monkeypatch):
+        """vLLM 指标在 → 走原差分逻辑，输出字段与历史一致。"""
+        import urllib.request
+        vllm = ("vllm:spec_decode_num_draft_tokens_total 1000\n"
+                "vllm:spec_decode_num_accepted_tokens_total 700\n")
+        texts = [vllm,
+                 vllm.replace("1000", "1600").replace("700", "1150")]
+        monkeypatch.setattr(urllib.request, "urlopen",
+                            self._fake_urlopen(texts))
+        r = SP.measure_alpha(window_s=0.2, interval_s=0.05)
+        assert r["engine"] == "vllm"
+        assert r["draft_delta"] == 600
+        assert r["accepted_delta"] == 450
+        assert r["alpha"] == 0.75
+        assert r["verdict"] == "OK"

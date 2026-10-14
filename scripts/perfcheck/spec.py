@@ -209,56 +209,130 @@ def method_table(t0_ms: float, mem_bw_gbs: float, alpha_measured: float | None,
 
 
 # ────────────────────────── α 实测协议 ──────────────────────────
-
 def measure_alpha(window_s: float = 30.0, interval_s: float = 2.0,
                   port: int = 9070) -> dict:
-    """窗口内差分 /metrics 的 spec_decode 计数器 → 实测验收率 α.
+    """窗口内采样 /metrics 的投机解码指标 → 实测验收率 α / 接受长度.
 
-    这正是"MTP 到底有没有生效/赢没赢"的唯一硬指标：
-      Δdraft == 0  → 投机解码根本没开（或没走到 draft 路径）→ 先查配置
-      0<Δdraft     → α = Δaccepted/Δdraft，再对照 breakeven_alpha 判赢亏
+    这正是"投机解码到底有没有生效/赢没赢"的唯一硬指标：
+      draft_delta/verify_delta == 0 → 没开（或没走到 draft 路径）→ 先查配置
+      有活动                       → α + 接受长度，对照 breakeven 判赢亏
 
-    窗口内应放真实流量（agent 在跑），或另开终端发请求；纯空窗会 NO-DATA。
+    窗口内应放真实流量（agent 在跑），或另开终端发请求；纯空窗 NO-DATA。
+
+    **引擎自适应（2026-10-14 补，踩坑记录）**：原实现只读 vLLM 的
+    `vllm:spec_decode_num_*_total` 累计计数器。SGLang 不暴露这两个名字
+    （它的 spec 指标是 `sglang:spec_accept_length/rate` gauge +
+    `sglang:spec_verify_calls_total` 累计计数器）→ 在 SGLang 上恒
+    draft_delta=0 → 恒报 NOT-ENABLED，**假警报**（已有 agent 据此得出
+    "投机解码没生效"的错误结论，而同服务日志里它自己的请求 meta_info 明写
+    spec_num_proposed_drafts=15939 / spec_num_correct_drafts=4138）。
+    现在按指标名前缀自动识别引擎；vLLM 路径输出保持原样。
     """
     import re
     import urllib.request
 
-    def _spec() -> tuple[float, float]:
+    def _fetch() -> str:
         try:
             with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics",
                                         timeout=15) as r:
-                text = r.read().decode()
+                return r.read().decode()
         except Exception:
-            return 0.0, 0.0
+            return ""
+
+    def _spec() -> tuple[float, float, str]:
+        """读 /metrics → (draft, accepted, engine)；engine ∈ vllm/sglang/unknown。
+
+        先判引擎再看值：vLLM 计数器可差分，SGLang 是窗口均值 gauge，
+        混读会出假警报。
+        """
+        text = _fetch()
         draft = acc = 0.0
+        engine = "unknown"
         for line in text.splitlines():
             if line.startswith("#"):
                 continue
+            if engine == "unknown" and line.startswith("sglang:"):
+                engine = "sglang"
+            elif engine == "unknown" and line.startswith("vllm:"):
+                engine = "vllm"
             for name in ("vllm:spec_decode_num_draft_tokens_total",
                          "vllm:spec_decode_num_accepted_tokens_total"):
                 if line.startswith(name):
                     try:
-                        v = float(re.split(r'\s+', line)[-1])
+                        v = float(re.split(r"\s+", line)[-1])
                     except ValueError:
                         continue
                     if "draft" in name:
                         draft = v
                     else:
                         acc = v
-        return draft, acc
+        return draft, acc, engine
 
-    d0, a0 = _spec()
+    def _sglang_gauges() -> dict:
+        """SGLang spec  gauge 组 + verify 累计计数器（读不到返回空 dict）。"""
+        out = {}
+        for line in _fetch().splitlines():
+            if line.startswith("#") or not line.startswith("sglang:"):
+                continue
+            for key in ("spec_accept_length", "spec_accept_rate",
+                        "spec_num_draft_tokens", "spec_verify_calls_total"):
+                if line.startswith(f"sglang:{key}"):
+                    try:
+                        out[key] = float(re.split(r"\s+", line)[-1])
+                    except ValueError:
+                        pass
+        return out
+
+    d0, a0, engine = _spec()
     t0 = time.time()
-    samples = [(time.time() - t0, d0, a0)]
+
+    if engine == "sglang":
+        # gauge 是窗口均值（无需差分）；verify_calls_total 差一分活动性，
+        # 证明 draft 路径真的在跑（这正是原实现在 SGLang 上误报的根源）。
+        g0 = _sglang_gauges()
+        v0 = g0.get("spec_verify_calls_total", 0.0)
+        samples = [(round(time.time() - t0, 1), v0)]
+        while time.time() - t0 < window_s:
+            time.sleep(interval_s)
+            samples.append((round(time.time() - t0, 1),
+                            _sglang_gauges().get("spec_verify_calls_total", 0.0)))
+        g1 = _sglang_gauges()
+        d_verify = max(0.0, samples[-1][1] - samples[0][1])
+        accept_len = g1.get("spec_accept_length")
+        accept_rate = g1.get("spec_accept_rate")
+        n_draft = g1.get("spec_num_draft_tokens")
+        base = {"window_s": window_s, "samples": len(samples), "engine": engine,
+                "accept_length": accept_len, "num_draft_tokens": n_draft}
+        if d_verify <= 0 and not (accept_len or accept_rate):
+            return {**base, "draft_delta": 0.0, "accepted_delta": 0.0,
+                    "alpha": None, "verdict": "NOT-ENABLED",
+                    "meaning": "窗口内 sglang:spec_verify_calls_total 无增长 → "
+                               "投机解码未开启或未生效；先确认启动参数有 "
+                               "--speculative-algorithm 且草稿模型加载成功"}
+        if d_verify <= 0:
+            return {**base, "draft_delta": 0.0, "accepted_delta": 0.0,
+                    "alpha": accept_rate, "verdict": "NO-DATA",
+                    "meaning": "窗口内无请求（verify 调用零增长），仅有存量 "
+                               "gauge 读数；放真实流量再测"}
+        meaning = (f"SGLang 投机解码活动中：Δverify_calls={int(d_verify)}；"
+                   f"α（=sglang:spec_accept_rate，accepted÷drafted 同义）"
+                   f"={accept_rate}；每步接受长度={accept_len}"
+                   f"（不开投机为 1.0）；草稿窗={n_draft}。")
+        if accept_len is not None and accept_len <= 1.01:
+            meaning += "⚠️ 接受长度≈1：草稿几乎全不被接受，等同没开。"
+        return {**base, "draft_delta": int(d_verify), "accepted_delta": None,
+                "alpha": accept_rate, "verdict": "OK", "meaning": meaning}
+
+    samples = [(round(time.time() - t0, 1), d0, a0)]
     while time.time() - t0 < window_s:
         time.sleep(interval_s)
-        d, a = _spec()
+        d, a, _ = _spec()
         samples.append((round(time.time() - t0, 1), d, a))
     d1, a1 = samples[-1][1], samples[-1][2]
     dd, da = max(0.0, d1 - d0), max(0.0, a1 - a0)
     if dd <= 0:
         return {
-            "window_s": window_s, "samples": len(samples),
+            "window_s": window_s, "samples": len(samples), "engine": engine,
             "draft_delta": dd, "accepted_delta": da,
             "alpha": None,
             "verdict": "NOT-ENABLED",
@@ -266,15 +340,13 @@ def measure_alpha(window_s: float = 30.0, interval_s: float = 2.0,
                        "先确认 vLLM 启动参数里有 --speculative-config",
         }
     return {
-        "window_s": window_s, "samples": len(samples),
+        "window_s": window_s, "samples": len(samples), "engine": engine,
         "draft_delta": dd, "accepted_delta": da,
         "alpha": round(da / dd, 4),
         "verdict": "OK",
         "meaning": "α = Δaccepted/Δdraft；与 breakeven_alpha 比较决定该手段是否值得留",
     }
 
-
-# ────────────────────────── MTP 专项诊断（Q1 的结构化答案） ──────────────────────────
 
 def mtp_diagnosis(t0_ms: float, mtp_head_gib: float, mem_bw_gbs: float,
                   alpha_measured: float | None = None,
