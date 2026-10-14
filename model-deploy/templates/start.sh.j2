@@ -150,6 +150,14 @@ sglang serve \
 {% endif %}{% if sglang.disable_flashinfer_autotune %}  --disable-flashinfer-autotune \
 {% endif %}{% if sglang.watchdog_timeout %}  --watchdog-timeout {{ sglang.watchdog_timeout }} \
 {% endif %}{% if sglang.default_chat_template_kwargs %}  --default-chat-template-kwargs '{{ sglang.default_chat_template_kwargs }}' \
+{% endif %}{% if sglang.speculative %}  --speculative-algorithm {{ sglang.speculative.algorithm }} \
+{% if sglang.speculative.draft_model_path %}  --speculative-draft-model-path {{ sglang.speculative.draft_model_path }} \
+{% endif %}{% if sglang.speculative.draft_model_quantization %}  --speculative-draft-model-quantization {{ sglang.speculative.draft_model_quantization }} \
+{% endif %}{% if sglang.speculative.num_draft_tokens %}  --speculative-num-draft-tokens {{ sglang.speculative.num_draft_tokens }} \
+{% endif %}{% if sglang.speculative.num_steps %}  --speculative-num-steps {{ sglang.speculative.num_steps }} \
+{% endif %}{% if sglang.speculative.eagle_topk %}  --speculative-eagle-topk {{ sglang.speculative.eagle_topk }} \
+{% endif %}{% if sglang.speculative.draft_kv_cache_dtype %}  --speculative-draft-kv-cache-dtype {{ sglang.speculative.draft_kv_cache_dtype }} \
+{% endif %}{% endif %}{% if sglang.log_requests %}  --log-requests --log-requests-level {{ sglang.log_requests_level | default(2) }} \
 {% endif %}{% if sglang.enable_metrics %}  --enable-metrics
 {% else %}{% endif %}
 {% elif engine.type == 'freetoken' %}

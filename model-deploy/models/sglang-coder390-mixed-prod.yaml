@@ -1,0 +1,194 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-coder390-mixed-prod: SGLang + Qwen3.8-27B-Coder390
+#                                  (NVFP4 W4A4-W8A8 mixed precision)
+#
+# 来源: ModelScope Merkyor/Qwen3.8-27B-Coder390-EfficientThink-
+# Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2
+# (apache-2.0)。官方 Qwen3.8-27B 的社区后训练版 (SFT+SimPO→多轮
+# SFT/RLOO)，药方是「已有答案却停不下来、写满 94K 不出最终答案」。
+#
+# 与既有 profile 的关系：
+#  - 架构与生产 vllm-qwen38-fp8 完全相同 (Qwen3_5ForConditional-
+#    Generation，64 层混合线性/全注意力)；原生 256K 上下文。
+#  - 量化: ModelOpt MIXED_PRECISION —— MLP NVFP4 W4A4 (g16) +
+#    注意力/线性注意力投影 FP8 W8A8。SGLang 自动识别，不加
+#    --quantization (发布方明示)。
+#  - 包内自带: BF16 MTP 头 (mtp-bf16.safetensors) + 独立 DFlash2-FP8
+#    草稿 (5 层，FP8 E4M3 128x128 block scale) + 完整视觉塔。
+#    本 profile 走 DFlash2 (发布方每一档并发都优于 MTP):
+#    C1 单请求 216.8 tok/s / C8 总吞吐 627.9 (同款卡官方实测)。
+#
+# SM120 (RTX PRO 6000 Blackwell) notes:
+#  - --attention-backend flashinfer 是本机验证过的选择。
+#  - MTP 与 DFlash2 互斥；DFlash2  verify 走 mamba track 路径
+#    (server_args.py:5775)，混合架构可用。
+#  - 草稿 KV 用 fp8_e4m3 可把 draft pool 减半 (server_args.py:2166)。
+#
+# 依据: docs/coder390-mixed-nvfp4-deployment-research-2026-10-14.md
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-coder390-mixed-prod
+folder: sglang-coder390-mixed-prod
+description: SGLang with Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 (hybrid GDN) + DFlash2, alias Qwen3.6-27B-FP8
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B-Coder390-W4A4-W8A8
+  path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  # Engine-anchored: sglang uses --model-path; trailing space excludes W4A4/W4A16 siblings.
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 "
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: sglang-coder390-mixed
+  cli_name: sglang_coder390_mixed
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: sglang
+  venv: ~/.venv
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    OTEL_SERVICE_NAME: sglang-coder390-mixed
+    # 32GB RAM 受限环境：限制 BLAS/OpenMP 线程，降低 CPU 内存峰值
+    OMP_NUM_THREADS: "2"
+    MKL_NUM_THREADS: "2"
+    # 串行编译（默认 inductor 24 线程并发编译会爆内存）
+    MAX_JOBS: "1"
+  systemd_extra:
+    # 日志直接写磁盘（journald 在内存压力/硬关机时会丢）；
+    # 放在 deploy/logs/ 下（生成流程不会清理该目录）
+    StandardOutput: "append:/home/xuefeiz2/deploy/logs/sglang-coder390-mixed/serve.log"
+    StandardError: "append:/home/xuefeiz2/deploy/logs/sglang-coder390-mixed/serve.log"
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+  # 权重 ~22.8GB + 草稿 ~2.4GB；95.6GB 卡上留 foreign-process 余量
+  # (与 nvfp4 profile 同样保守，A/B 测速不吃满显存)
+  mem_fraction_static: 0.75
+  context_length: 262144   # 原生 256K (config.json max_position_embeddings)；1M 需 YaRN，未验证前不动
+  attention_backend: flashinfer  # SM120 validated backend
+  tool_call_parser: qwen3_coder
+  reasoning_parser: qwen3
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
+  mamba_full_memory_ratio: 0.8  # Balanced: state pool vs KV cache
+  mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
+  # config.json 明示 float32（README 启动命令用 bfloat16，是发布方
+  # 96GB 卡的选择；float32 与既有 profile 一致，留作 A/B 项）
+  mamba_ssm_dtype: float32
+  enable_metrics: true
+  # ── 编译/内存控制 (沿用 nvfp4 profile 2026-08-27 实测结论) ──
+  # CUDA graph capture 阶段 Triton 编译 29 秒 +25.6GB 不可回收 →
+  # 32GB RAM + 16GB swap 打爆 → 系统挂死。完全禁 graph。
+  disable_prefill_cuda_graph: true
+  disable_decode_cuda_graph: true
+  # FlashInfer autotune 运行时搜索编译大量 kernel 配置（内存爆炸）。
+  disable_flashinfer_autotune: true
+  # 诊断仪器（2026-10-14 首请求卡死排查用）：请求生命周期日志 + py-spy 对齐
+  log_requests: true
+  log_requests_level: 2
+  # 首次请求触发 FP4 GEMM 内核编译（单线程 >5 分钟），默认 300s
+  # watchdog 会误判卡死自杀；调大到 900s（内核缓存落盘后不需要）。
+  watchdog_timeout: 900
+  # ── 投机解码: DFlash2 (与包内 MTP 互斥) ──────────────────
+  speculative:
+    algorithm: DFLASH
+    draft_model_path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8/DFlash2-FP8
+    draft_model_quantization: fp8
+    num_draft_tokens: 8
+    # 草稿 KV fp8_e4m3 → draft pool 减半 (5 层草稿 bf16 10240 B/token)
+    draft_kv_cache_dtype: fp8_e4m3
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  # 首次加载混合架构 + DFlash 草稿 + JIT 编译，比 vLLM 慢；
+  # 300s 是常规门，首载给 600s（watchdog 900 已单独调大）
+  timeout_seconds: 600
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ───────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-qwen38-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true
+
+    - name: reasoning-convergence
+      description: 长思考收敛性 — 本模型卖点（治「停不下来、写满 94K 不出答案」）；content 必须非空
+      max_tokens: 2048
+      messages:
+        - role: user
+          content: >-
+            A train leaves city A at 60 km/h toward city B, 300 km away.
+            Another train leaves city B at 80 km/h toward city A at the same
+            time. When and where do they meet? Answer with the time in hours
+            and the distance from city A, in one sentence.
+      expect:
+        non_empty: true
+
+    - name: coding-basic
+      description: 代码能力冒烟（Coder390 的强化方向）
+      max_tokens: 400
+      messages:
+        - role: user
+          content: Write a Python one-liner that reverses a string. Code only.
+      expect:
+        non_empty: true
