@@ -38,6 +38,16 @@ def fake_fixture(monkeypatch):
         "vllm:spec_decode_num_draft_tokens_total": 0.0,
         "vllm:spec_decode_num_accepted_tokens_total": 0.0,
         "vllm:request_decode_time_seconds_count": 0.0})
+    # L2c bench cell 的替身：绝不许单测真去 spawn vllm bench serve 子进程。
+    # 返回值必须是 records 兼容的 cell（kind="bench"，带两个口径数）。
+    monkeypatch.setattr(SU.B, "run_cell", lambda spec, env_fp=None, log=print, **kw: {
+        "cell": spec["cell"], "kind": "bench",
+        "dataset_name": spec.get("dataset_name"),
+        "client": "vllm-bench-serve",
+        "per_req_tok_s": 64.2, "aggregate_tok_s": 139.5,
+        "itl_p50_ms": 26.2, "alpha": 0.684, "ttft_p50_ms": 1214.9,
+        "n_completed": spec.get("num_prompts", 8), "n_failed": 0,
+        "verdict": "OK"})
     return FIXTURE_TEXT
 
 
@@ -119,7 +129,7 @@ class TestSuiteRefusesPerfOnBadEnv:
         assert rec["record_verdict"] == "REFUSED"
         assert rec["exit_code"] == 3
         # 每个 perf 格都明确拒绝，且附上环境原因
-        assert len(rec["refusals"]) == 3
+        assert len(rec["refusals"]) == 4   # 3 perf + 1 bench（L2c）
         assert all(r["env_reasons"] for r in rec["refusals"])
         # 正确性格照跑照记（挂起/答错本身是故障，与邻居无关）
         corr = [c for c in rec["cells"] if c["kind"] == "correctness"]
@@ -155,6 +165,12 @@ class TestSuiteOnCleanEnv:
             assert c["itl_p50_ms"] is not None
         agg = [c for c in perf if c["concurrency"] == 4][0]
         assert agg["aggregate_tok_s"] > agg["per_req_tok_s"]
+        # L2c bench cell（T3）：社区 client 的口径也必须两个数都给（ADR-0003）
+        bench = [c for c in rec["cells"] if c["kind"] == "bench"]
+        assert len(bench) == 1 and bench[0]["cell"] == "q_bench_random_c4"
+        assert bench[0]["verdict"] == "OK"
+        assert bench[0]["per_req_tok_s"] is not None
+        assert bench[0]["aggregate_tok_s"] is not None
 
     def test_noise_floor_recorded_for_repeated_cells(self, fake_fixture, monkeypatch, tmp_path):
         monkeypatch.setattr(SU.P, "_chat_stream", make_stream())
@@ -264,5 +280,44 @@ class TestSweepIsPlanOnly:
         assert "9070" in plan["warning"]
 
     def test_tier_matrix_sizes(self):
-        assert len(SU.TIERS["quick"]["cells"]) == 5
+        assert len(SU.TIERS["quick"]["cells"]) == 6
         assert len(SU.TIERS["full"]["cells"]) > len(SU.TIERS["quick"]["cells"])
+        kinds = [c["kind"] for c in SU.TIERS["quick"]["cells"]]
+        assert kinds.count("bench") == 1
+        assert [c["kind"] for c in SU.TIERS["full"]["cells"]].count("bench") == 2
+
+
+class TestProfileInjection:
+    """T3 治 G5：MODEL/PORT/unit 按 profile 注入，记录必须写实际在服务的。"""
+
+    def test_default_profile_recorded(self, fake_fixture, monkeypatch, tmp_path):
+        monkeypatch.setattr(SU.P, "_chat_stream", make_stream())
+        rec = SU.run_suite(tier="quick", env=clean_env(),
+                           bench_dir=str(tmp_path), log=lambda *a: None)
+        assert rec["profile"] == "qwen38-fp8-prod"
+        assert rec["port"] == 9070
+        assert rec["unit_expected"] == "vllm-qwen38-fp8.service"
+        # 引擎身份与 profile 一致 → 无 mismatch 警告
+        assert "profile_mismatch_warning" not in rec
+
+    def test_profile_mismatch_warns(self, fake_fixture, monkeypatch, tmp_path):
+        monkeypatch.setattr(SU.P, "_chat_stream", make_stream())
+        fp = contaminated_env()   # 引擎 unit = vllm-qwen38-fp8；指定 vllm-prod
+        rec = SU.run_suite(tier="quick", profile="vllm-prod", env=fp,
+                           bench_dir=str(tmp_path), log=lambda *a: None)
+        assert rec["profile"] == "vllm-prod"
+        assert "vllm-qwen38-fp8.service" in rec["profile_mismatch_warning"]
+
+    def test_unknown_profile_rejected(self, fake_fixture):
+        with pytest.raises(SystemExit):
+            SU.run_suite(tier="quick", profile="nope")
+
+    def test_engine_alias_wins_over_profile_default(self, fake_fixture,
+                                                    monkeypatch, tmp_path):
+        """记录必须写「实际在服务的」alias，不是 profile 里的默认值。"""
+        monkeypatch.setattr(SU.P, "_chat_stream", make_stream())
+        fp = clean_env()
+        fp["engine"]["served_alias"] = "SomeOtherAlias"
+        rec = SU.run_suite(tier="quick", env=fp,
+                           bench_dir=str(tmp_path), log=lambda *a: None)
+        assert rec["model"] == "SomeOtherAlias"

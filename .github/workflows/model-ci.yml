@@ -96,10 +96,61 @@ jobs:
           done
           [ "$found" = "1" ] || echo "(no per-profile reports found)"
 
-  # ─── Job 2: notify (issue on failure, gated on CI_NOTIFY) ───
+  # ─── Job 2: read-only community bench smoke (L2c, ADR-0005) ─
+  # 严格只读：只发小请求（random 2K/128，c=2，~30s），不 offload、不换模型、
+  # 不碰任何进程。环境脏（外来 GPU 进程 / swap / 引擎未预热）→ **skip 不 fail**：
+  # GPU 有邻居不是代码缺陷（ADR-0002），把它变红叉只会训练忽略红叉。
+  bench-smoke:
+    name: Bench smoke (read-only, L2c)
+    runs-on: [self-hosted, deploy]
+    # 必须等 invasive job 跑完：同一张卡，bench smoke 与 offload/swap 同窗
+    # 会互相污染（一个 GPU；workflow 级 concurrency 只挡 workflow 之间）。
+    needs: [test]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe production chain
+        run: |
+          if curl -sf --max-time 10 http://127.0.0.1:9070/v1/models > /dev/null; then
+            echo "✅ vLLM :9070 up"
+            echo "PROD_UP=true" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ production down - skipping bench smoke (non-failure)"
+          fi
+
+      - name: Environment gate (skip on contaminated env — NOT a failure)
+        if: env.PROD_UP == 'true'
+        run: |
+          if python3 scripts/perfcheck/env_gate.py > /tmp/bench-env-gate.json; then
+            echo "ENV_OK=true" >> "$GITHUB_ENV"
+            echo "✅ env gate OK — bench smoke will run"
+          else
+            code=$?
+            echo "⚠️ env gate exit $code — skipping bench smoke (this is NOT a failure)"
+            python3 -c "
+          import json
+          d = json.load(open('/tmp/bench-env-gate.json'))
+          g, e = d['gate'], d['env']
+          print('env verdict :', g['verdict'], '| exit', g['exit_code'])
+          for r in g['reasons']:
+              print('  BLOCK :', r)
+          " || true
+          fi
+
+      - name: Bench smoke — vllm bench serve random c=2 (~30s)
+        if: env.PROD_UP == 'true' && env.ENV_OK == 'true'
+        run: |
+          PYTHONPATH="${{ github.workspace }}/scripts:$PYTHONPATH" \
+          timeout 300 python3 -m perfcheck bench-serve \
+            --dataset-name random --input-len 2048 --output-len 128 \
+            --num-prompts 24 --max-concurrency 2 --seed 0
+          echo "✅ bench smoke done (exit $?)"
+
+  # ─── Job 3: notify (issue on failure, gated on CI_NOTIFY) ────
   notify:
     name: Notify on failure
-    needs: [test]
+    needs: [test, bench-smoke]
     if: failure() && vars.CI_NOTIFY == 'true'
     runs-on: ubuntu-latest
     steps:

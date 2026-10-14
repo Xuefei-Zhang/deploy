@@ -93,7 +93,9 @@ jobs:
             scripts/perfcheck/env_gate.py \
             scripts/perfcheck/records.py \
             scripts/perfcheck/fixtures.py \
-            scripts/perfcheck/suite.py
+            scripts/perfcheck/suite.py \
+            scripts/perfcheck/bench_serve.py \
+            scripts/perfcheck/export_datasets.py
           echo "✅ perfcheck modules compile"
 
       - name: Run pure-unit tests (never touch 9070/15721)
@@ -122,6 +124,7 @@ jobs:
 
       # V0 标准档位（ADR-0002/0003/0004）的回归网：环境门、记录不可变、
       # 档位编排、fixture 冻结。全部离线，绝不碰 9070/15721。
+      # L2c 社区 client（ADR-0005）单测同属离线群：mock 子进程，无 GPU。
       - name: Run V0 bench-framework tests (env gate / records / suite / fixtures)
         run: |
           cd "$GITHUB_WORKSPACE"
@@ -129,6 +132,8 @@ jobs:
             tests/test_perfcheck_env_gate.py \
             tests/test_perfcheck_records.py \
             tests/test_perfcheck_suite.py \
+            tests/test_perfcheck_bench_serve.py \
+            tests/test_perfcheck_export_datasets.py \
             tests/test_deploy_test_cli.py \
             -v --tb=short
 

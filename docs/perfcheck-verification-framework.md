@@ -15,6 +15,7 @@
 ```
 L4 verdict    裁决：实测÷理论=效率% ；A/B 基线对比=增益/中性/回退
 L3 telemetry  生产遥测：/metrics 实时 + ~/vllm-logs 历史 CSV（负载画像/分段构成）
+L2c bench_serve 社区标准 client（vllm bench serve）封装：负载发生器+标准指标，口径映射进 records
 L2b segments  断点分段：queue/prefill/decode 逐段速度+效率（含 proxy 开销分解）
 L2 probe      受控微基准：solo / 长ctx / 冷prefill / 并发 / GEMM 标定
 L1b spec      投机解码经济学：净收益=f(验收率α, 草稿步δ, N) + 方法下载事实
@@ -55,6 +56,8 @@ perfcheck day 2026-10-12  # L3 当日负载画像（峰值并发/KV/GPU 利用�
 perfcheck report          # 全层 → reports/perfcheck/report-<ts>.md
 perfcheck ab-baseline     # 改动前：存基线
 perfcheck ab-compare      # 改动后：对照裁决 + 存档
+perfcheck bench-serve --preset random_c4   # L2c 社区标尺（vllm bench serve）
+perfcheck export-dataset  # T2: 冻结 fixture → 社区 custom JSONL
 ```
 
 ---
@@ -558,3 +561,63 @@ reports/bench/
 **两个吞吐口径缺一即数据无效**（ADR-0003）：本机实测同一窗口的聚合 p50 = 69.3、
 单请求 p50 = 21.8，而用户需求线是 12h/1M token = **23.15 tok/s**。历史上"他改好了 70"
 与"我体感不出头"的分歧，全部来自这两个数被同一个词指代。
+
+---
+
+## 11. L2c 社区标准 client（2026-10-14 新增）：从"本地纪律"到"社区负载 × 本地纪律"
+
+V0 解决"凭什么信"；这一节解决"尺子本身够不够格"——负载发生器、数据集、
+指标口径升级到社区标准（`vllm bench serve`，vLLM 0.21.0 自带，零新增依赖）。
+**D1 已拍板：主标尺 = `vllm bench serve`**；GuideLLM / AIPerf 不引 V1
+（依赖与维护成本 > 边际收益），其方法论（goodput 双阈值 / trace 回放 /
+per-user throughput）以引用方式吸收。架构判据见 ADR-0005。
+
+### 11.1 层次与模块
+
+| 层 | 模块 | 职责 |
+|---|---|---|
+| L2c 负载发生器 | `bench_serve.py` | 封装 `vllm bench serve`：argv 构造（alias→checkpoint tokenizer 解析）、指标映射（§5.1）、**环境门前置**、长上下文红线守卫、身份六字段自动补齐 |
+| 数据集导出 | `export_datasets.py` | A 档 fixture → 社区 `custom` JSONL；manifest 记 fork 来源与 token 对账 |
+| 长上下文垫片 | `sitecustomize-longctx/` | PYTHONPATH 注入，放大 aiohttp `read_bufsize`（补偿上游 vllm#39963；不动共享 venv） |
+| 档位编排 | `suite.py` | profile 注入（T3 治 G5）+ bench cell（`q_bench_random_c4` / `f_bench_prefixrep_c2`） |
+
+### 11.2 为什么必须包一层（T0 实测教训，逐条）
+
+1. **served alias 不能当 tokenizer**：`--model Qwen3.6-27B-FP8` 是 alias，
+   `vllm bench serve` 的 random/custom 数据集要拿它拉 tokenizer
+   （serve.py L1721 `tokenizer_id = args.tokenizer or model_id`）。alias 既不
+   是本地目录也不是 HF id，零外网环境下裸跑直接 `OSError`（T0 第一次冒烟
+   即复现）。模块自动从引擎身份取 checkpoint 路径补 `--tokenizer`。
+2. **`--dataset-name` 永远显式**（上游 vllm#24684）：`--dataset-path` 不再
+   隐含 sharegpt，不显式指定就回落 `random`，口径静默漂移（上游实测输入
+   token 差 14%）。
+3. **指标映射必须显式、可单测**：`output_throughput→aggregate_tok_s`、
+   `1000/mean_tpot→per_req_tok_s`、`median_itl→itl_p50_ms`、
+   `acceptance_rate/100→alpha`。注意 **TPOT 按 token 归一、ITL 按 delta 归一**：
+   开 MTP 时两者差 ~acceptance length 倍（T0 c=1 实测 15.6ms vs 25.9ms），
+   比较时必须分清是哪个。
+4. **环境门与长上下文红线同 suite**：bench cell 环境脏即 REFUSED；≥50K ctx
+   不许默认 client 并发跑（vllm#39963，见 §11.3）。
+
+### 11.3 上游缺陷登记（本机 venv 0.21.0 已 grep 确认，勿删）
+
+| 上游 | 症状 | 本版本状态 | 本框架对策 |
+|---|---|---|---|
+| vllm#39963（2026-04） | aiohttp 默认 `read_bufsize=64KB`，50K+ ctx 高并发下客户端吞吐塌 ~10×、TTFT 飙到分钟级（**客户端伪影，服务端无辜**） | 修复 PR #40050 的 read_bufsize 参数在本机 `serve.py` **不存在** | ① ≥50K ctx 只跑 c=1（默认守卫）；② `long_ctx_shim=True` 时 PYTHONPATH 注入 `sitecustomize` 放大到 16MiB；③ 170K 特型格仍走内部流式 client |
+| vllm#24684 | `--dataset-path` 不隐含 `--dataset-name sharegpt` | 需调用方显式给 | `build_cmd` 强制 `spec.dataset_name`，缺失即 ValueError |
+
+### 11.4 T0 冒烟读数（2026-10-14，qwen38-fp8 @ 9070，random 2K/128，c=1 与 c=4）
+
+| 格 | per_req_tok_s（1000/TPOT） | aggregate tok/s | TTFT p50 | ITL p50 | α |
+|---|---|---|---|---|---|
+| c=1 ×8 | 64.2 | 47.4 | 0.44 s | 26.2 ms | 0.684 |
+| c=4 ×8 | 52.1 | 139.5 | 1.21 s | 26.6 ms | 0.661 |
+
+（JSON 留档在 CI artifact 与本机 `/tmp/opencode/bench-smoke/`；字段清单见
+`tests/test_perfcheck_bench_serve.py` 的 T0 真值回放。）
+
+### 11.5 B 档（agentic 回放）前瞻 —— D5
+
+B 档按 InferenceX AgentX 方法论设计（共享前缀 + turn 间停顿 + 固定 seed），
+实现上先吃 `--dataset-name custom` 导出集，不引 AIPerf。D5 判"进 V1"，
+排在 T1 之后；本次（T0–T6）未实现，只交付导出器与 custom 通路。

@@ -23,6 +23,8 @@
 标准档位（V0，推荐日常只用这三条）：
 
   python3 -m perfcheck env              # 环境指纹 + REFUSE-TO-MEASURE 门（exit 3 = 拒不出数）
+  python3 -m perfcheck bench-serve --preset random_c1   # L2c 社区标尺（vllm bench serve）
+  python3 -m perfcheck export-dataset                  # T2: fixture → custom JSONL
   python3 -m perfcheck suite quick      # ~10 min：2K solo/4并发 + 170K 长上下文 + 正确性
   python3 -m perfcheck suite full       # 1-2 h：全矩阵 + 并发扫描 + 过 proxy 的 agent 路径
   python3 -m perfcheck suite sweep      # 换配置扫描（默认只出计划；执行需 --yes，会重启 9070）
@@ -56,6 +58,8 @@ from perfcheck import env_gate as EG
 from perfcheck import records as RC
 from perfcheck import suite as SU
 from perfcheck import fixtures as FX
+from perfcheck import bench_serve as BS
+from perfcheck import export_datasets as EX
 
 MODEL_PATH = os.path.expanduser("~/models/Qwen3.8-27B-FP8")
 MODEL_NAME = "Qwen3.6-27B-FP8"
@@ -378,6 +382,68 @@ def cmd_env(args):
     sys.exit(ev["exit_code"])
 
 
+# ── L2c 社区标准 client 预设（增补提案 §5.2 数据集策略）──
+BENCH_PRESETS = {
+    # quick 冒烟：合成 random，2K in / 128 out
+    "random_c1": {"dataset_name": "random", "input_len": 2048,
+                  "output_len": 128, "num_prompts": 8, "max_concurrency": 1},
+    "random_c4": {"dataset_name": "random", "input_len": 2048,
+                  "output_len": 128, "num_prompts": 16, "max_concurrency": 4},
+    # full 档正式：合成 prefix 缓存工况（G2：prefix 命中的真实收益）
+    "prefixrep_c2": {"dataset_name": "prefix_repetition",
+                     "prefix_repetition_prefix_len": 2048,
+                     "prefix_repetition_suffix_len": 128,
+                     "prefix_repetition_num_prefixes": 8,
+                     "prefix_repetition_output_len": 128,
+                     "num_prompts": 16, "max_concurrency": 2},
+}
+
+
+def cmd_bench_serve(args):
+    """L2c：跑社区标准 client（`vllm bench serve`）并把指标转成本框架口径。
+
+    主标尺 = 社区负载发生器 + GLOSSARY §5.1 指标映射；记录层 / 环境门前置
+    与 suite 同一套（bench_serve.py 模块内部完成）。示例：
+
+      python3 -m perfcheck bench-serve --preset random_c1
+      python3 -m perfcheck bench-serve --dataset-name random \\
+          --input-len 2048 --output-len 128 --num-prompts 16 --max-concurrency 4
+    """
+    spec = dict(BENCH_PRESETS[args.preset]) if args.preset else {}
+    if args.dataset_name:
+        spec["dataset_name"] = args.dataset_name
+    if "dataset_name" not in spec:
+        spec["dataset_name"] = "random"
+    spec["cell"] = args.cell or f"cli_{spec['dataset_name']}_c{args.max_concurrency or 1}"
+    if args.input_len:
+        spec["input_len"] = args.input_len
+    if args.output_len:
+        spec["output_len"] = args.output_len
+    if args.num_prompts:
+        spec["num_prompts"] = args.num_prompts
+    if args.max_concurrency is not None:
+        spec["max_concurrency"] = args.max_concurrency
+    if args.request_rate is not None:
+        spec["request_rate"] = args.request_rate
+    if args.seed is not None:
+        spec["seed"] = args.seed
+    cell = BS.run_cell(spec)
+    print(json.dumps({k: v for k, v in cell.items() if k != "bench_raw"},
+                     ensure_ascii=False, indent=1))
+    sys.exit(0 if cell.get("verdict") == "OK" else 1)
+
+
+def cmd_export_dataset(args):
+    """T2：冻结 fixture → 社区 custom JSONL（--dataset-name custom 的输入）。"""
+    man = EX.export_fixture(args.fixture, copies=args.copies,
+                            output_tokens=args.output_tokens,
+                            flatten_newlines=args.flatten_newlines)
+    print(json.dumps(man, ensure_ascii=False, indent=1))
+    acc = man.get("accounting") or {}
+    if acc.get("WARNING"):
+        print(f"\n⚠️ {acc['WARNING']}")
+
+
 def cmd_suite(args):
     """标准档位：quick / full / sweep。"""
     if args.tier == "sweep":
@@ -391,6 +457,7 @@ def cmd_suite(args):
               "换配置扫描需要按 AGENTS.md 三阶段生命周期单独授权后再实现。")
         sys.exit(2)
     rec = SU.run_suite(tier=args.tier, fixture_name=args.fixture,
+                       profile=args.profile,
                        do_promote=args.promote)
     sys.exit(rec["exit_code"])
 
@@ -534,9 +601,36 @@ def main():
     se = sub.add_parser("env", help="环境指纹 + REFUSE-TO-MEASURE 门")
     se.add_argument("--sample", type=float, default=2.0, help="采样窗口秒数")
     se.set_defaults(fn=cmd_env)
+    # ── L2c 社区标准 client（增补提案 D1）──
+    sb2 = sub.add_parser("bench-serve",
+                         help="L2c：vllm bench serve 社区 client（口径映射进 records）")
+    sb2.add_argument("--preset", choices=sorted(BENCH_PRESETS),
+                     help="预设格（random_c1 / random_c4 / prefixrep_c2）")
+    sb2.add_argument("--cell", default=None, help="格名（默认 CLI_自动生成）")
+    sb2.add_argument("--dataset-name", default=None,
+                     help="random / prefix_repetition / custom / ...（必须显式）")
+    sb2.add_argument("--input-len", type=int, default=None)
+    sb2.add_argument("--output-len", type=int, default=None)
+    sb2.add_argument("--num-prompts", type=int, default=None)
+    sb2.add_argument("--max-concurrency", type=int, default=None)
+    sb2.add_argument("--request-rate", default=None, help='"inf" 或数字')
+    sb2.add_argument("--seed", type=int, default=None,
+                     help="数据集种子（轮换 prompt 防 prefix cache 冒充）")
+    sb2.set_defaults(fn=cmd_bench_serve)
+    # ── T2 fixture → 社区 custom 数据集导出 ──
+    se2 = sub.add_parser("export-dataset",
+                         help="冻结 fixture → custom JSONL（bench-serve --dataset-name custom）")
+    se2.add_argument("--fixture", default=FX.DEFAULT_FIXTURE)
+    se2.add_argument("--copies", type=int, default=1)
+    se2.add_argument("--output-tokens", type=int, default=None)
+    se2.add_argument("--flatten-newlines", action="store_true",
+                     help="换行折叠成空格（会改 token 数，manifest 会记录 delta；默认关）")
+    se2.set_defaults(fn=cmd_export_dataset)
     su = sub.add_parser("suite", help="标准档位 quick/full/sweep")
     su.add_argument("tier", choices=["quick", "full", "sweep"])
     su.add_argument("--fixture", default=FX.DEFAULT_FIXTURE)
+    su.add_argument("--profile", default=None,
+                    help="链路 profile（qwen38-fp8-prod / vllm-prod，T3 治 G5）")
     su.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
     su.add_argument("--yes", action="store_true", help="sweep 执行授权（默认只出计划）")
     su.set_defaults(fn=cmd_suite)

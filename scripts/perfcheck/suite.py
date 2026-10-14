@@ -30,9 +30,22 @@ from perfcheck import fixtures as FX
 from perfcheck import probe as P
 from perfcheck import records as R
 from perfcheck import segments as SG
+from perfcheck import bench_serve as B
 
-MODEL = "Qwen3.6-27B-FP8"
-PORT = 9070
+# ── profile 注入（增补派工单 T3，治 G5：suite 硬编码 MODEL 不随 profile 走）──
+# 来源：model-deploy/models/*.yaml（单一事实源）。served alias 是 LiteLLM 固定
+# 别名，两个 vLLM profile 共用（AGENTS.md：alias 变更要同步 proxy 模板）。
+# 记录里同时写 profile 与引擎实际身份：两者不一致时留下 mismatch 警告 ——
+# "框架跑在 A 链路的档位上，测的是 B 链路"必须能被发现。
+PROFILES = {
+    "qwen38-fp8-prod": {"model": "Qwen3.6-27B-FP8", "port": 9070,
+                        "unit": "vllm-qwen38-fp8.service"},
+    "vllm-prod":       {"model": "Qwen3.6-27B-FP8", "port": 9070,
+                        "unit": "vllm-fp8.service"},
+}
+DEFAULT_PROFILE = "qwen38-fp8-prod"
+MODEL = PROFILES[DEFAULT_PROFILE]["model"]
+PORT = PROFILES[DEFAULT_PROFILE]["port"]
 
 # 硬门（Q11 已确认）
 HARD_REQUEST_TIMEOUT_S = 180.0     # 单请求无数据上限
@@ -58,6 +71,11 @@ QUICK_CELLS = [
      "gen": 128, "repeats": 1},
     {"cell": "q_170k_c1", "kind": "perf", "ctx": 170000, "concurrency": 1,
      "gen": 128, "repeats": 2},
+    # L2c 社区标尺格（T3）：社区 client 出数，口径映射见 bench_serve.parse_result。
+    # seed 固定 0：与内部 client 的 q_2k_c4 对照时保持可比（跨 round 再轮换）。
+    {"cell": "q_bench_random_c4", "kind": "bench", "dataset_name": "random",
+     "input_len": 2048, "output_len": 128, "num_prompts": 16,
+     "max_concurrency": 4, "seed": 0},
     {"cell": "x_short_live", "kind": "correctness", "ctx": 2048},
     {"cell": "x_needle_170k", "kind": "correctness", "ctx": 170000},
 ]
@@ -77,6 +95,15 @@ FULL_EXTRA = [
      "gen": 128, "repeats": 1},
     {"cell": "f_sweep_c8", "kind": "perf", "ctx": 2048, "concurrency": 8,
      "gen": 128, "repeats": 1},
+    # L2c prefix 缓存工况（G2：自研负载发生器没有 request-rate/prefix 画像，
+    # prefix cache 命中的真实收益测不出；社区 prefix_repetition 合成数据集补齐）
+    {"cell": "f_bench_prefixrep_c2", "kind": "bench",
+     "dataset_name": "prefix_repetition",
+     "prefix_repetition_prefix_len": 2048,
+     "prefix_repetition_suffix_len": 128,
+     "prefix_repetition_num_prefixes": 8,
+     "prefix_repetition_output_len": 128,
+     "num_prompts": 16, "max_concurrency": 2, "seed": 0},
     {"cell": "x_proxy_short", "kind": "correctness", "ctx": 2048, "via_proxy": True},
     {"cell": "x_proxy_170k", "kind": "correctness", "ctx": 170000, "via_proxy": True},
 ]
@@ -301,24 +328,40 @@ def correctness_cell(spec: dict, fixture: dict, model: str = MODEL) -> dict:
 # ─────────────────────────── 档位编排 ───────────────────────────
 
 def run_suite(tier: str = "quick", fixture_name: str = FX.DEFAULT_FIXTURE,
-              model: str = MODEL, env: dict | None = None,
+              profile: str | None = None, model: str | None = None,
+              port: int | None = None,
+              env: dict | None = None,
               policy: dict | None = None, do_promote: str | None = None,
               bench_dir: str | None = None, log=print) -> dict:
     """跑一个档位，落一条 run record，返回该 record。
 
     退出码语义：0 = PASS（全部 OK 且环境允许出数）/ 3 = REFUSED（环境脏）/
                 1 = FAIL（出现硬失败或答错）。
+
+    profile（T3，治 G5）：MODEL/PORT/unit 按 profile 注入，框架可换链路复用
+    （qwen38-fp8-prod / vllm-prod）。model 解析顺序：显式参数 > 引擎实际
+    served_alias > profile 默认（记录必须写「实际在服务的」）。引擎身份与
+    profile 不一致时记录里留 mismatch 警告 —— 档位跑错链路必须能被发现。
     """
     if tier not in TIERS:
         raise SystemExit(f"未知档位 {tier}；可选 {sorted(TIERS)}")
     conf = TIERS[tier]
+    prof = PROFILES.get(profile or DEFAULT_PROFILE)
+    if prof is None:
+        raise SystemExit(f"未知 profile {profile}；可选 {sorted(PROFILES)}")
     fixture = FX.load(fixture_name)
     fp = env if env is not None else EG.collect()
     ev = EG.evaluate(fp, policy)
     perf_ok = ev["verdict"] == "OK"
+    eff_model = model or (fp.get("engine") or {}).get("served_alias") \
+        or prof["model"]
+    eff_port = port or prof["port"]
 
     record = {
-        "tier": tier, "model": model,
+        "tier": tier, "model": eff_model,
+        "profile": profile or DEFAULT_PROFILE,
+        "port": eff_port,
+        "unit_expected": prof["unit"],
         "fixture": fixture_name,
         "fixture_token_count": (fixture.get("manifest") or {}).get("token_count"),
         "engine": fp.get("engine") or {},
@@ -330,19 +373,40 @@ def run_suite(tier: str = "quick", fixture_name: str = FX.DEFAULT_FIXTURE,
         "cells": [],
         "refusals": [],
     }
+    eng_unit = (fp.get("engine") or {}).get("unit")
+    if eng_unit and eng_unit != prof["unit"]:
+        record["profile_mismatch_warning"] = (
+            f"引擎实际单元 {eng_unit} ≠ profile 预期 {prof['unit']}："
+            f"档位与链路可能不匹配")
     log(f"env: {ev['verdict']}"
         + (f" ({'; '.join(ev['reasons'])})" if ev["reasons"] else ""))
     for w in ev["warnings"]:
         log(f"  warn: {w}")
+    if record.get("profile_mismatch_warning"):
+        log(f"  warn: {record['profile_mismatch_warning']}")
 
     hard_fails = 0
     for spec in conf["cells"]:
         if spec["kind"] == "correctness":
             spec = dict(spec)
             spec["needle"] = "needle" in spec["cell"]
-            c = correctness_cell(spec, fixture, model)
+            c = correctness_cell(spec, fixture, eff_model)
             log(f"  {c['cell']:16} {c['verdict']}"
                 + (f" — {c.get('reason') or c.get('error', '')}" if c.get("verdict") != "OK" else ""))
+        elif spec["kind"] == "bench":
+            # L2c bench cell（T3）：与 perf cell 同门（环境脏不出数）。
+            # B.run_cell 内部还会再判一次（它也可被 suite 之外单独调用）。
+            if not perf_ok:
+                record["refusals"].append({
+                    "cell": spec["cell"],
+                    "reason": "REFUSE-TO-MEASURE：环境不达标，拒绝产出速度数字",
+                    "env_reasons": ev["reasons"]})
+                log(f"  {spec['cell']:16} REFUSED (env)")
+                continue
+            c = B.run_cell(spec, env_fp=fp, log=log)
+            log(f"  {c['cell']:24} {c['verdict']}"
+                + (f"  per_req={c.get('per_req_tok_s')} agg={c.get('aggregate_tok_s')}"
+                   if c.get("verdict") == "OK" else f" — {c.get('reason','')}"))
         else:
             if not perf_ok:
                 record["refusals"].append({
@@ -351,7 +415,7 @@ def run_suite(tier: str = "quick", fixture_name: str = FX.DEFAULT_FIXTURE,
                     "env_reasons": ev["reasons"]})
                 log(f"  {spec['cell']:16} REFUSED (env)")
                 continue
-            c = perf_cell(spec, fixture, model)
+            c = perf_cell(spec, fixture, eff_model)
             log(f"  {c['cell']:16} {c['verdict']}"
                 + (f"  per_req={c.get('per_req_tok_s')} agg={c.get('aggregate_tok_s')}"
                    if c.get("verdict") == "OK" else f" — {c.get('reason','')}"))

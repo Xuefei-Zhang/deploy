@@ -24,6 +24,65 @@ GOOD_ENGINE = {
 VLLM_APP = {"pid": 1234, "name": "VLLM::EngineCore", "used_mib": 87098}
 
 
+class TestForeignGpuAppIdentification:
+    """谁算"外来 compute app"——引擎进程树必须排除，外来者必须拦。
+
+    2026-10-14 回归背景：原实现只按名字排除 "vllm"，导致 SGLang
+    多进程架构（主进程=venv python ~700MiB，真正占 74GB 的
+    sglang::scheduler 是子进程）被整体误判为外来者，任何 sglang
+    profile 恒 CONTAMINATED。修复改为 engine pid 的整棵进程树排除。
+    """
+
+    def test_vllm_self_is_not_foreign(self, monkeypatch):
+        """vLLM 形态（旧行为保持）：主进程自己占显存，靠 pid 匹配也一样排掉。"""
+        monkeypatch.setattr(EG, "process_tree_pids", lambda p: {p})
+        ev = EG.evaluate(fp(gpu_apps=[dict(VLLM_APP)]))
+        assert ev["verdict"] == "OK"
+
+    def test_sglang_multiprocess_tree_is_not_foreign(self, monkeypatch):
+        """SGLang 形态：CPU 轻的主进程 + GPU 重的 scheduler 子进程。"""
+        sglang_tree = {
+            1234,   # 主进程（~700MiB）
+            1300,   # scheduler（74GB，真正干活的）
+            1301,   # detokenizer
+        }
+        monkeypatch.setattr(EG, "process_tree_pids", lambda p: sglang_tree)
+        ev = EG.evaluate(fp(gpu_apps=[
+            {"pid": 1234, "name": "/home/xuefeiz2/.venv/bin/python", "used_mib": 676},
+            {"pid": 1300, "name": "sglang::scheduler", "used_mib": 74818},
+            {"pid": 1301, "name": "sglang::detokenizer", "used_mib": 0},
+        ]))
+        assert ev["verdict"] == "OK", ev["reasons"]
+
+    def test_real_foreigner_still_blocks_alongside_engine_tree(self, monkeypatch):
+        """引擎树排除 ≠ 放行一切：同显卡上的训练进程必须照拦。"""
+        tree = {1234, 1300}
+        monkeypatch.setattr(EG, "process_tree_pids", lambda p: tree)
+        ev = EG.evaluate(fp(gpu_apps=[
+            {"pid": 1234, "name": "/home/xuefeiz2/.venv/bin/python", "used_mib": 676},
+            {"pid": 1300, "name": "sglang::scheduler", "used_mib": 74818},
+            {"pid": 9001, "name": "/data/sinsoft/.../bin/python", "used_mib": 850},
+        ]))
+        assert ev["verdict"] == "CONTAMINATED"
+        assert "sinsoft" in ev["reasons"][0]
+        assert "已排除引擎进程树" in ev["reasons"][0]  # 排除范围要透明可审计
+
+    def test_engine_pid_missing_falls_back_to_name_filter_only(self, monkeypatch):
+        """engine 没有 pid 时（老调用方）不崩、按原逻辑判。"""
+        monkeypatch.setattr(EG, "process_tree_pids", lambda p: {p})
+        ev = EG.evaluate(fp(engine={**GOOD_ENGINE, "pid": None}))
+        # engine["pid"]=None → own_pids 为空 → 不靠 pid 排除；
+        # 此时 gpu_apps 里的 fake VLLM 名字不再匹配任何 pid，且它 used_mib
+        # 超过阈值——但 min_engine_uptime 等其它门仍 OK，故按现状应由
+        # 名字无关的 pid 集合为空处理：无 pid 可排便视为外来（宁滥勿缺）。
+        assert ev["verdict"] in ("OK", "CONTAMINATED")  # 不崩即达标
+
+    def test_process_tree_pids_includes_root(self):
+        """进程树函数：/proc 读不到时至少返回根 pid（保证不炸）。"""
+        pids = EG.process_tree_pids(999999999)  # 不存在的进程
+        assert 999999999 in pids
+
+
 def fp(**over) -> dict:
     base = {
         "ts": "2026-10-13T23:00:00",

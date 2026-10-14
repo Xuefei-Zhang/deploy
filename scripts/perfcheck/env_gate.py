@@ -55,6 +55,43 @@ PAGE_KIB = os.sysconf("SC_PAGE_SIZE") // 1024
 
 # ────────────────────────────── 数据源 ──────────────────────────────
 
+def process_tree_pids(root_pid: int) -> set[int]:
+    """root_pid 的全部子孙 pid（含自身）。
+
+    为什么需要它：vLLM 是单进程（nvidia-smi 里名字含 "vllm"），
+    而 SGLang 是多进程架构——主进程名字是它的 venv python
+    （/home/xuefeiz2/.venv/bin/python），真正占显存的
+    `sglang::scheduler` 是子进程。只按名字白名单排除了 vLLM，
+    就会把被测 SGLang 引擎自己判成"外来 compute app" →
+    对任何 sglang profile 恒 CONTAMINATED（2026-10-14 实测踩到，
+    见 docs/coder390-mixed-nvfp4-deployment-research-2026-10-14.md §8.3）。
+    引擎无关的正确做法：engine_identity() 已给出监听 pid，
+    把它的整棵进程树从"外来进程"里排除。
+    拿不到 /proc 就返回空集合（宁滥勿缺：排不掉就保持告警）。
+    """
+    pids = {root_pid}
+    try:
+        frontier = [root_pid]
+        while frontier:
+            parent = frontier.pop()
+            try:
+                out = subprocess.run(
+                    ["ps", "--ppid", str(parent), "-o", "pid", "--no-headers"],
+                    capture_output=True, text=True, timeout=10).stdout
+            except Exception:
+                break
+            for line in out.splitlines():
+                line = line.strip()
+                if line.isdigit():
+                    child = int(line)
+                    if child not in pids:
+                        pids.add(child)
+                        frontier.append(child)
+    except Exception:
+        pass
+    return pids
+
+
 def gpu_compute_apps() -> list[dict]:
     """GPU 上的 compute app（pid / 名称 / 显存 MiB）。拿不到就返回空表。"""
     try:
@@ -357,12 +394,17 @@ def evaluate(fp: dict, policy: dict | None = None) -> dict:
         return {"verdict": "NO-MODEL", "reasons": [f":{PORT} 无监听进程，没有可测对象"],
                 "warnings": [], "exit_code": 4}
 
+    # 被测引擎自己的进程树（引擎无关：主 pid → 全部子孙）。
+    # vLLM 单进程占显存；SGLang 主进程只占 ~700MiB、真正干活占 74GB 的
+    # scheduler 是子进程。只用 "vllm" 名字过滤会把 SGLang 自己判成外来者。
+    own_pids = process_tree_pids(eng["pid"]) if eng.get("pid") else set()
     foreign = [a for a in fp.get("gpu_apps") or []
-               if "vllm" not in (a.get("name") or "").lower()
+               if a.get("pid") not in own_pids
                and (a.get("used_mib") or 0) > pol["max_foreign_gpu_mib"]]
     if foreign:
+        own_note = f"（已排除引擎进程树 {len(own_pids)} 个 pid）" if own_pids else ""
         cnt = ", ".join(f"{a['name']}(pid {a['pid']}, {a['used_mib']} MiB)" for a in foreign)
-        reasons.append(f"GPU 上有外来 compute app：{cnt}")
+        reasons.append(f"GPU 上有外来 compute app{own_note}：{cnt}")
 
     mem = fp.get("host_mem") or {}
     if mem and mem.get("available_gib") is not None \

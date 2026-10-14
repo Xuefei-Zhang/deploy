@@ -305,6 +305,8 @@ def cmd_test(args):
     cmd = [sys.executable, "-m", "perfcheck", "suite", args.tier]
     if args.fixture:
         cmd += ["--fixture", args.fixture]
+    if args.profile:
+        cmd += ["--profile", args.profile]
     if args.promote:
         cmd += ["--promote", args.promote]
     if args.yes:
@@ -340,6 +342,9 @@ def main():
     p_test.add_argument("tier", nargs="?", default="quick",
                         choices=["quick", "full", "sweep"])
     p_test.add_argument("--fixture", default=None, help="A-tier fixture 名称")
+    p_test.add_argument("--profile", default=None,
+                       help="链路 profile（qwen38-fp8-prod / vllm-prod）；"
+                            "不给则按引擎实际 served_alias 记录（T3）")
     p_test.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
     p_test.add_argument("--yes", action="store_true",
                         help="sweep 执行授权（默认只出计划）")

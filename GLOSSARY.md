@@ -76,3 +76,26 @@ _Avoid_: 测试数据
 **B 档 fixture**:
 真实客户端（OpenCode / Claude Code）执行一个固定任务的那次会话。
 _Avoid_: 真实测试
+
+## 社区 benchmark 口径（L2c `vllm bench serve`）
+
+2026-10-14 起，`vllm bench serve`（vLLM 0.21.0 自带，零新增依赖）是**主标尺**（增补派工单 D1）。
+社区 client 只当负载发生器 + 标准指标；四件套（环境门 / 记录层 / 裁决层 / 本术语表）套在外面。
+社区指标 → 本项目口径的唯一映射（写错即口径漂移）：
+
+| 社区指标 | 本项目口径 | 备注 |
+|---|---|---|
+| output token throughput | **aggregate tok/s** | 容量口径 |
+| mean TPOT 反推（1000/TPOT ms） | **per-request tok/s** | 体感口径；两个口径必须同时给（ADR-0003）。文档 §5.1 的 "latency ÷ OSL" 口径另记 `e2el_derived_tok_s`，含 TTFT，只作备查 |
+| TTFT（mean/median/p99） | **TTFT**，冷/热分列 | 170K 冷前缀 97–138s 是已知成本，不进门 |
+| ITL / TPOT | **ITL** | 跨配置比较唯一合法尺。注意 TPOT 按真实 token 归一、ITL 按 SSE delta 归一：开 MTP 时两者差 ~acceptance length 倍（T0 实测 15.6ms vs 25.9ms） |
+| e2e latency | e2e | 不许与 ITL 混用 |
+| spec_decode acceptance rate | **α** | 上游给百分数，落记录时 /100 存小数，与内部 α 同量纲 |
+| goodput（`--goodput "ttft:..,request_latency:.."`） | SLA 达标率 | full 档可选；阈值由真实流量画像反推（D3），不拍脑袋 |
+| dataset_name + seed + concurrency/request-rate | baseline identity 必填字段 | 指纹缺一项即 STALE-BASELINE |
+
+**custom 数据集（社区 `--dataset-name custom`）**:
+JSONL，一行一条 `{"prompt": ..., "output_tokens": ...}`（vllm datasets.py CustomDataset）。
+从 A 档 fixture 导出（`perfcheck export-dataset`）；**换行折叠成空格会改 token 数**（实测 167 694 → 163 588，-2.4%），
+默认导出保留原换行、靠 JSON 转义保证合法，manifest 必须同时记两个数。
+_Avoid_: 数据集（不说明格式时）
