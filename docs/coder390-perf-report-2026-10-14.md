@@ -75,3 +75,27 @@ profile 4 个 e2e 用例全过：basic-chat 0.4s / streaming 0.6s / **reasoning-
 - 原始数据: `reports/bench/bench-serve/coder390_graph_c{1,4,8}.json`（社区尺子）+ 本报告表格（probe）
 - 复现命令: `perfcheck probe` / `perfcheck bench-serve --preset random_c4`
 - 配置 SoT: `model-deploy/models/sglang-coder390-mixed-prod.yaml`（drift 门禁绿）
+
+---
+
+## 7. 上下文长度 → 速度曲线（graph-on，2026-10-14 实测）
+
+流式单请求、关思考、冻结 fixture 切片、热态（每档取 ITL）：
+
+| ctx(tok) | TTFT(s) | ITL/chunk(ms) | 接受长度 | 推算真 token/s（chunk率×接受长度） |
+|---:|---:|---:|---:|---:|
+| 2K | 0.16 | 22.6 | 3.80 | ~168 |
+| 16K | 1.10 | 23.1 | 2.85 | ~123 |
+| 64K | 7.22 | 25.3 | 2.40 | ~95 |
+| 128K | 18.37 | 28.2 | 2.40 | ~85 |
+| 200K | 12.72* | 29.5 | 2.40 | ~81 |
+
+\* 200K TTFT 低于 128K 是 **prefix cache**：各档 prompt 前缀包含，长请求只付新增 token 的 prefill——真实增长会话同理。冷 prefill ≈7–9K tok/s。
+
+**结论**：2K→200K 解码 token 率降 52%（168→81），ITL 仅 +30%——**平缓退化，不是悬崖**。对照旧 vLLM 生产（HANDOFF-9070：156K 时 solo ~15 tok/s、每步 119ms，engine 主线程 CPU 簿记锁死），SGLang+graph 把长上下文退化从 ~7× 压到 ~2×。
+
+**机理**：每步成本 = 固定权重读（21.84GB，已被 graph+DFlash 摊薄）+ 随 ctx 线性增长部分（KV 读、mamba 状态、CPU 簿记）+ 接受长度随 ctx 下降（3.80→2.40，长上下文草稿命中更难）。
+
+**1M 外推（未实测）**：ITL 斜率 ≈0.035ms/K·ctx → 1M 约 58ms/chunk；按接受长度 2.4 估 token 率 ~40–70；冷 prefill ~150s；bf16 KV 单请求 1M ≈4.1GB（并发下主约束）。**1M 质量无人验证过**（发布方 ≤100K）。
+
+**⚠️ 当前配置断层（重要）**：本 profile `context_length: 262144`（原生），旧 vLLM 生产是 `max-model-len 1048576 + yarn factor 4.0`。agent 侧按 1M 配的会话**超过 262,144 会直接 400 报错**；实测 jcode 会话已达 153K–198K（顶的 60–76%）。迁移 1M 到 SGLang 需 `--json-model-override-args '{"rope_parameters":{"rope_type":"yarn","factor":4.0,"original_max_position_embeddings":262144}}'` + 长程 needle 冒烟（mrope+yarn 组合未经发布方验证）。
