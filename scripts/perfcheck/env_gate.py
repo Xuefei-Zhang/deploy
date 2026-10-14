@@ -40,7 +40,12 @@ BASE = f"http://127.0.0.1:{PORT}"
 DEFAULT_POLICY = {
     "max_foreign_gpu_mib": 256,     # GPU 上非 vLLM compute app 的容忍上限
     "min_available_gib": 2.0,       # MemAvailable 下限
-    "max_swap_io_mib_s": 0.0,       # 采样窗口内允许的 swap I/O 速率（>0 即阻断）
+    # 2026-10-14 修订: 0.0 → 0.05 MiB/s。原值"任何 swap I/O 即阻断"
+    # 过于灵敏: 实测 0.008-0.01 MiB/s (8-10KB/s 页面回写) 就能触发,
+    # 同一个窗口 bench c4 能过而 c1 被拒, 门禁变成噪声发生器
+    # (AGENTS.md "狼来了" 坑)。0.05 MiB/s = 51KB/s, 仍远低于真在换页
+    # 时的数十 MiB/s; 真活跃换页照样拦。
+    "max_swap_io_mib_s": 0.05,
     "min_engine_uptime_s": 300.0,   # 引擎预热下限
     # 非引擎 CPU 占用线。**默认关闭（None）**，理由：这台机器上 agent 客户端
     # 合法地常驻吃 CPU（实测 foreign_cpu_pct 长期 1500–2400%），一条每次运行

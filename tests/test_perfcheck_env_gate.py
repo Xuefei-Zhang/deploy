@@ -162,6 +162,18 @@ class TestHardBlocks:
                             host_mem={"available_gib": 12.0, "swap_used_gib": 8.76}))
         assert any("8.76" in r for r in ev["reasons"])
 
+    def test_swap_writeback_noise_does_not_block(self):
+        """0.008-0.01 MiB/s (8-10KB/s 页面回写) 不许阻断 —— 2026-10-14
+        实测它把 bench c1 连拒两次而同一窗口 c4 能过, 阈值 0.0 是噪声源。"""
+        for noise in (0.008, 0.01, 0.049):
+            ev = EG.evaluate(fp(swap_io={"measured": True, "mib_per_s": noise}))
+            assert ev["verdict"] == "OK", f"{noise} MiB/s 不应阻断"
+
+    def test_swap_real_activity_still_blocks(self):
+        """真活跃换页 (数十 MiB/s) 必须照拦 —— 阈值放松不等于放弃门。"""
+        ev = EG.evaluate(fp(swap_io={"measured": True, "mib_per_s": 3.2}))
+        assert ev["verdict"] == "CONTAMINATED"
+
     def test_unmeasured_swap_does_not_block(self):
         """拿不到 /proc/vmstat 时不许凭猜测阻断。"""
         ev = EG.evaluate(fp(swap_io={"measured": False}))
