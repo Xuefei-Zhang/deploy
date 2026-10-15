@@ -27,9 +27,9 @@ CHECK_INTERVAL=30
 MAX_RESTARTS=3
 RESTART_DELAY=30
 # 开机宽限期（秒）：系统启动后这段时间内，若目标模型单元还在 activating
-# （加载 27B 权重需要 60-120s+），watchdog 只等待、不 stop+start，
-# 避免与正在加载的模型抢 9070 / 抢 GPU 显存。
-BOOT_GRACE=300
+# （当前默认 Coder390 NVFP4 冷启实测 ~3 min，2026-10-15 profiling），watchdog
+# 只等待、不 stop+start，避免与正在加载的模型抢 9070 / 抢 GPU 显存。
+BOOT_GRACE=420
 DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
 CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
@@ -81,9 +81,9 @@ set_desired_state() {
 get_desired_model() {
     # Which model CLI to restore. Defaults to the boot-default model when the
     # recorded file is missing or holds an unknown name.
-    # 2026-08-27: vllm_fp8 -> qwen38_fp8 (Qwen3.8-27B-FP8 成为开机默认,
+    # 2026-10-15: qwen38_fp8 -> sglang_coder390_mixed (Coder390 NVFP4 成为开机默认,
     # 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致; 换默认模型时两处都要改)
-    local DEFAULT_MODEL="qwen38_fp8"
+    local DEFAULT_MODEL="sglang_coder390_mixed"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
         local m known k
         m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
@@ -234,15 +234,20 @@ restart_vllm() {
         return 1
     }
 
-    # Wait for vLLM to become healthy
-    for i in $(seq 1 24); do
+    # Wait for the backend to become healthy.
+    # 2026-10-15: 24×5s=120s was tuned for the old ~30B vLLM profile and is
+    # shorter than a real cold start of the current default (Coder390 NVFP4:
+    # 3 min measured — load_weight ~61s, scheduler/memory-profile ~131s).
+    # The watchdog declared "start failed" and stop+start cycled while the
+    # model was loading normally. Budget: 7 min (cold start + contention).
+    for i in $(seq 1 84); do
         sleep 5
         if check_backend; then
-            log "vLLM recovered (${i} checks)"
+            log "Backend recovered (${i} checks)"
             return 0
         fi
     done
-    log "ERROR: vLLM recovery failed after 120s"
+    log "ERROR: Backend recovery failed after 420s"
     return 1
 }
 

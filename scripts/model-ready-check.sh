@@ -20,7 +20,7 @@ PROXY_PORT=15721
 # 9070 开机默认模型 (单占用者)。换默认模型时只需改这里。
 # 2026-08-27: vllm_fp8 -> qwen38_fp8 (Qwen3.8-27B-FP8 成为开机默认,
 # 对外 served name 仍为 Qwen3.6-27B-FP8)
-DEFAULT_MODEL_CLI="${DEFAULT_MODEL_CLI:-qwen38_fp8}"
+DEFAULT_MODEL_CLI="${DEFAULT_MODEL_CLI:-sglang_coder390_mixed}"
 CHECK_ONLY=false
 
 while [[ $# -gt 0 ]]; do
