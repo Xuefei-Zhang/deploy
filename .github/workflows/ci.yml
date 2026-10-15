@@ -111,6 +111,7 @@ jobs:
             tests/test_health_check.py \
             tests/test_litellm_lifecycle.py \
             tests/test_cc_switch_proxy.py \
+            tests/test_generate_artifacts_gates.py \
             tests/test_effort_normalization.py \
             tests/test_sub_agent_test.py \
             -v --tb=short

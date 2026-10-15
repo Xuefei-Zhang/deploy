@@ -614,6 +614,15 @@ def stop_profile(name, cfg):
             sd_svc = cfg.get("systemd_service", name)
             subprocess.run(f"systemctl --user stop {sd_svc}", shell=True,
                            capture_output=True, timeout=30)
+            # Intent signal: the wrapper would normally write desired-state=
+            # stopped; a bare systemctl stop does not, so the watchdog sees
+            # desired=running + backend down and resurrects the model ~30s
+            # later (2026-10-15 boot stop war).
+            subprocess.run(
+                ["bash", "-c",
+                 f"source {Path.home()}/deploy/common/desired-state.sh "
+                 "&& set_desired_state stopped"],
+                capture_output=True, timeout=10)
         return True
     except subprocess.TimeoutExpired:
         print(f"  Warning: stop command timed out for {name}, force-killing...")
@@ -755,16 +764,31 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
         script = os.path.expanduser(profile.get("start_script", ""))
         if script and os.path.isfile(script):
             result = subprocess.run(
-                [script, "start"], capture_output=True, text=True, timeout=300)
+                [script, "start"], capture_output=True, text=True, timeout=720)
             if result.returncode != 0:
                 raise Exception(f"Exit code {result.returncode}: {result.stderr[:200]}")
         else:
             sd_svc = profile.get("systemd_service", selected_name)
             result = subprocess.run(
                 f"systemctl --user start {sd_svc}", shell=True,
-                capture_output=True, text=True, timeout=300)
+                capture_output=True, text=True, timeout=720)
             if result.returncode != 0:
                 raise Exception(f"systemd start failed: {result.stderr[:200]}")
+
+        # Step 3b: readiness gate. systemctl start returns the moment systemd
+        # forks the process — a 27B load takes minutes after that. Without
+        # this gate a half-loaded model is reported as deployed (2026-10-15:
+        # coder390 "succeeded" in seconds while the GPU held a few hundred MB).
+        deadline = time.time() + 600
+        last_err = ""
+        while time.time() < deadline:
+            ok, _data, err = check_http_health(
+                f"http://localhost:{VLLM_PORT}/v1/models", timeout=3)
+            if ok:
+                return
+            last_err = err or ""
+            time.sleep(2)
+        raise Exception(f"started but not serving after 600s: {last_err[:120]}")
 
     steps.append(("Start " + selected_name, start_profile_step))
 

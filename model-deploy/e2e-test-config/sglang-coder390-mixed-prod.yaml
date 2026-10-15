@@ -86,11 +86,11 @@ offload:
   stop_systemd_service: sglang-coder390-mixed
   wait_seconds: 10
   verify_port_freed: true
-  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 "
+  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9070 "
 
 fail_safe:
   enabled: true
   stop_systemd_service: vllm-qwen38-fp8
-  stop_force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 "
+  stop_force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9070 "
   restore_systemd_service: vllm-qwen38-fp8
   restore_wait_seconds: 180

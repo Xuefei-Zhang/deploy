@@ -39,7 +39,10 @@ model:
   # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
   served_name: Qwen3.6-27B-FP8
   # Engine-anchored: sglang uses --model-path; trailing space excludes W4A4/W4A16 siblings.
-  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 "
+  # Disambiguated from sglang-coder390-eval (same model dir, 2026-10-15):
+  # eval serves the identical path on port 9071, so the pattern must carry
+  # this profile's port. Shell strips quotes; the live cmdline is quote-free.
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9070 "
 
 # ── Service identity ────────────────────────────────────────
 

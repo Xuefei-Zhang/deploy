@@ -144,9 +144,11 @@ def check_pgrep_collisions(profiles: dict) -> list[str]:
     Patterns are used as plain substrings by pgrep -f / /proc scanning, so a
     pattern is unsafe if it is a substring of another profile's approximate
     command line. This catches the qwen38 (BF16) vs qwen38-fp8 false-positive
-    class that produces false-green status. Approximation is conservative:
-    it checks the canonical serve invocation; engine+boundary-anchored
-    patterns (e.g. 'vllm serve /path/Model ') are expected to pass.
+    class that produces false-green status, and identical-pattern siblings
+    that defeat the watchdog's model detection (2026-10-15: coder390 eval vs
+    mixed — same model dir, different port; the trailing-space boundary
+    anchor must be appended to the approximation too, or the comparison
+    silently passes).
     """
     collisions = []
     ids = sorted(profiles)
@@ -156,11 +158,33 @@ def check_pgrep_collisions(profiles: dict) -> list[str]:
                 (profiles[a]["model"]["pgrep_pattern"], b, a),
                 (profiles[b]["model"]["pgrep_pattern"], a, b),
             ):
-                if pat and pat in _approx_cmdline(profiles[other]):
+                if pat and pat in _approx_cmdline(profiles[other]) + " ":
                     collisions.append(
                         f"{owner} pattern {pat!r} matches {other} cmdline"
                     )
     return collisions
+
+def check_missing_cli_wrappers(profiles: dict) -> list[str]:
+    """Profiles missing their hand-maintained CLI wrapper (port 9070 only).
+
+    The deploy TUI resolves start_script from the YAML; a missing wrapper
+    silently falls back to `systemctl --user start`, which returns when
+    systemd forks the process and reports a half-loaded 27B as deployed
+    (2026-10-15 incident: sglang-coder390-mixed + sglang-prod missing).
+    Eval/parallel profiles on other ports are not TUI-deployed.
+    """
+    missing = []
+    for pid, prof in profiles.items():
+        cli = (prof.get("service") or {}).get("cli_name")
+        if not cli:
+            continue
+        if (prof.get("network") or {}).get("port", 9070) != 9070:
+            continue
+        wrapper = DEPLOY_ROOT / (prof.get("folder") or pid) / cli
+        if not wrapper.is_file():
+            missing.append(f"{pid}: expected {wrapper.relative_to(DEPLOY_ROOT)}")
+    return missing
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -216,6 +240,15 @@ def main():
 
     print()
     if args.check:
+        # CLI wrapper presence — hand-maintained (not generated), so the
+        # artifact loop above cannot see them. See check_missing_cli_wrappers.
+        missing_clis = check_missing_cli_wrappers(profiles)
+        if missing_clis:
+            print("\nCLI WRAPPERS MISSING — deploy-tui falls back to systemctl "
+                  "start (no readiness gate):")
+            for m in missing_clis:
+                print(f"  ✗ {m}")
+            sys.exit(1)
         if changed:
             print("\nDRIFT DETECTED - run without --check to regenerate, or review the diffs above.")
             sys.exit(1)

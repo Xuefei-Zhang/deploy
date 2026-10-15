@@ -34,10 +34,14 @@ DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
 CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
 LOG_FILE="/tmp/deploy-watchdog.log"
-# Known model CLIs the watchdog may restore. The currently-running model is
-# self-learned by the watchdog from the live backend (see detect_current_model)
-# and recorded in CURRENT_MODEL_FILE — no per-model CLI changes needed.
-KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b)
+# FALLBACK list of model CLIs the watchdog may restore. The authoritative
+# list is YAML-derived at runtime (deploylib.models.known_cli_names); this
+# array is only consulted when that import fails. The currently-running
+# model is self-learned from the live backend (detect_current_model) and
+# recorded in CURRENT_MODEL_FILE. Hardcoding-only here caused the
+# 2026-10-15 incident (sglang_coder390_mixed unknown -> silent restore of
+# the boot default over a live coder390 load).
+KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
 
 # Parse arguments
 MODE="run"
@@ -81,14 +85,37 @@ get_desired_model() {
     # 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致; 换默认模型时两处都要改)
     local DEFAULT_MODEL="qwen38_fp8"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
-        local m
+        local m known k
         m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
-        for k in "${KNOWN_MODELS[@]}"; do
-            if [[ "$m" == "$k" ]]; then
-                echo "$m"
-                return 0
-            fi
-        done
+        # Validate against the YAML-derived CLI list (single source of truth:
+        # deploylib.models.known_cli_names). The hardcoded array below is only
+        # a fallback for environments where the import fails — it caused the
+        # 2026-10-15 incident by missing sglang_coder390_mixed, silently
+        # restoring the boot-default model over a live coder390 deployment.
+        known=$(python3 -c "
+import sys
+sys.path.insert(0, '$REPO_ROOT/deploy-lib')
+try:
+    from deploylib.models import known_cli_names
+    print(' '.join(known_cli_names()))
+except Exception:
+    print('')
+" 2>/dev/null || true)
+        if [[ -n "$known" ]]; then
+            for k in $known; do
+                if [[ "$m" == "$k" ]]; then
+                    echo "$m"
+                    return 0
+                fi
+            done
+        else
+            for k in "${KNOWN_MODELS[@]}"; do
+                if [[ "$m" == "$k" ]]; then
+                    echo "$m"
+                    return 0
+                fi
+            done
+        fi
     fi
     echo "$DEFAULT_MODEL"
 }
@@ -97,59 +124,24 @@ get_desired_model() {
 
 detect_current_model() {
     # Identify which model CLI owns the live backend on port 9070.
-    # Strategy: inspect the process cmdline to get BOTH engine type (vllm/sglang)
-    # and model path, since different engines can serve the same model.
-    local pid cmdline engine model_path
-    pid=$(ss -tlnp 2>/dev/null | grep ":${BACKEND_PORT} " | grep -oP 'pid=\K[0-9]+' | head -1 || true)
-    if [[ -z "$pid" ]]; then
-        # Fallback: 在 systemd user service 环境 (ProtectSystem=strict) 下
-        # ss 无法扫描 /proc/*/fd 解析 socket 归属, pid 列缺失。
-        # 改用: API /v1/models 的 root 字段 (模型路径) + pgrep 判引擎。
-        local root
-        root=$(curl -s -m 5 "http://localhost:${BACKEND_PORT}/v1/models" 2>/dev/null \
-               | python3 -c "import sys,json;print(json.load(sys.stdin)['data'][0].get('root') or '')" 2>/dev/null || true)
-        if [[ -z "$root" ]]; then
-            return 1
-        fi
-        if pgrep -f "sglang serve" >/dev/null 2>&1; then
-            engine="sglang"
-        elif pgrep -f "vllm serve" >/dev/null 2>&1; then
-            engine="vllm"
-        elif pgrep -f "llama-server" >/dev/null 2>&1; then
-            engine="llama"
-        else
-            return 1
-        fi
-        cmdline="$root"
-    else
-        cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)
-
-        # Determine engine
-        if echo "$cmdline" | grep -q "sglang serve\|sglang\.entrypoints"; then
-            engine="sglang"
-        elif echo "$cmdline" | grep -q "vllm serve\|vllm\.entrypoints"; then
-            engine="vllm"
-        elif echo "$cmdline" | grep -q "llama-server"; then
-            engine="llama"
-        else
-            return 1
-        fi
-    fi
-
-    # Match model path (most specific first!)
-    case "$cmdline" in
-        *Qwen3.8-27B-FP8*)
-            if [[ "$engine" == "sglang" ]]; then echo "sglang_qwen38_fp8"
-            else echo "qwen38_fp8"; fi; return 0 ;;
-        *Qwen3.8-27B*)
-            if [[ "$engine" == "sglang" ]]; then echo "sglang_qwen38"
-            else echo "qwen38"; fi; return 0 ;;
-        *Qwopus3.6-27B-v2-FP8*)  echo "qwopus" ; return 0 ;;
-        *Qwen3.6-35B*)           echo "qwen35b" ; return 0 ;;
-        *Qwen3.6-27B-FP8*)       echo "vllm_fp8" ; return 0 ;;
-    esac
-
-    return 1
+    # Strategy: match the serving process cmdline against each profile's
+    # engine-anchored pgrep_pattern from the YAMLs (single source of truth,
+    # longest pattern wins — deploylib.models.detect_cli_name).
+    #
+    # 2026-10-15: the previous /v1/models "root"-field fallback misread the
+    # SERVED NAME (every profile serves the fixed alias Qwen3.6-27B-FP8), so
+    # Coder390 was recorded as vllm_fp8 — the watchdog would have resurrected
+    # a different model on the next outage. The cmdline carries the real path;
+    # matching it needs no /proc/*/fd access (works under ProtectSystem).
+    local cmdline
+    cmdline=$(pgrep -af 'sglang serve|vllm serve|llama-server|ft serve' 2>/dev/null | head -1 || true)
+    [[ -z "$cmdline" ]] && return 1
+    python3 -c "
+import sys
+sys.path.insert(0, '$REPO_ROOT/deploy-lib')
+from deploylib.models import detect_cli_name
+print(detect_cli_name(sys.argv[1]) or '')
+" "$cmdline" 2>/dev/null || return 1
 }
 
 record_current_model() {
@@ -207,8 +199,13 @@ boot_grace_active() {
 any_model_activating() {
     # 任一已知模型单元正在 activating（加载权重中）。
     # 注意 CLI 名与单元名不一一对应，这里直接枚举单元名。
+    # 2026-10-15: 补上 sglang-coder390-mixed —— 漏掉它时，coder390 冷加载
+    # （首次 JIT 编译 FP4 kernel >5min）期间 watchdog 认为「无模型在加载」，
+    # 直接把开机默认模型拉起来抢 9070，两个加载进程互相 OOM。
     local unit st
-    for unit in vllm-fp8 vllm-qwen38-fp8 sglang-qwen38-nvfp4; do
+    for unit in vllm-fp8 vllm-qwen38 vllm-qwen38-fp8 vllm-qwopus vllm-qwen35b \
+                sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
+                sglang-coder390-mixed; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
         [[ "$st" == "activating" ]] && return 0
     done

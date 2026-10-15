@@ -26,7 +26,12 @@ model:
   served_name: Qwen3.6-27B-FP8
   # PGrep pattern to identify the process (substring of the command line)
   # Engine-anchored: excludes the sglang deployment of the same dir.
-  pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
+  # Disambiguated from qwen38-fp8-prod (same model dir + engine, 2026-10-15):
+  # both profiles serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 and diverge
+  # only at --max-model-len. Carrying the full chain through the legacy
+  # profile's unique 262144 keeps pgrep/detect_cli_name unambiguous.
+  # (Shell strips the quotes around paths, so the live cmdline is quote-free.)
+  pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 --attention-backend TRITON_ATTN --host 0.0.0.0 --port 9070 --chat-template /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja --tokenizer-mode auto --tensor-parallel-size 1 --served-model-name Qwen3.6-27B-FP8 --max-model-len 262144 "
 
 # ── Service identity ────────────────────────────────────────
 
