@@ -92,6 +92,12 @@ class DeployConfig:
     chat_template: Optional[str] = None
     proxy: Optional[dict] = None
     args: dict = field(default_factory=dict)
+    # 2026-10-19: profile 声明的环境变量（e2e 框架自拉起的进程读不到
+    # systemd unit 里的 Environment=）。目前唯一用途:
+    # SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 —— context_length 高于
+    # checkpoint 原生 max_position_embeddings 时必需的放行开关
+    # （只放行长度，不提供 YaRN；YaRN 走 args.json-model-override-args）。
+    env: dict = field(default_factory=dict)
     timeout_seconds: int = 180
 
 
@@ -232,6 +238,7 @@ def load_profile_config(profile_name: str) -> ProfileConfig:
         chat_template=_resolve_path(dep.get("chat_template")) if dep.get("chat_template") else None,
         proxy=dep.get("proxy"),
         args=dep.get("args", {}),
+        env={str(k): str(v) for k, v in (dep.get("env") or {}).items()},
         timeout_seconds=dep.get("timeout_seconds", 180),
     )
 
@@ -652,6 +659,9 @@ def start_model(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
             os.path.expanduser(config.venv),
             "lib/python3.12/site-packages/nvidia/cu13/lib",
         ) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    # profile 声明的 env（见 DeployConfig.env）：加在最后，profile 的意图
+    # 覆盖上面的缺省值，但不覆盖调用者继承的环境（不存在同名冲突时无影响）。
+    env.update(config.env)
 
     log_path = Path(f"/tmp/e2e-test-{config.engine}-{config.port}.log")
     try:

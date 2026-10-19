@@ -98,6 +98,13 @@ jobs:
             scripts/perfcheck/export_datasets.py
           echo "✅ perfcheck modules compile"
 
+      # 门 0（长上下文 RoPE 配置正确性）：纯逻辑层不依赖 torch/sglang，
+      # 所以它在云 runner 上也能编译/单测 —— 这是设计约束，不是巧合。
+      - name: Python syntax check (rope config gate)
+        run: |
+          python3 -m py_compile scripts/rope_config_gate.py
+          echo "✅ rope config gate compiles"
+
       - name: Run pure-unit tests (never touch 9070/15721)
         run: |
           cd proxy-switch
@@ -138,6 +145,22 @@ jobs:
             tests/test_perfcheck_export_datasets.py \
             tests/test_deploy_test_cli.py \
             -v --tb=short
+
+      # 门 0 的回归网：RoPE 判据逐条反向用例 + profile YAML 的 override 钉死。
+      # 全部离线（纯逻辑层 + 冻结 fixture），云 runner 上就能拦住「少写一个 key」
+      # 这类静默错配置 —— 那类错误上 GPU 也看不出来。
+      - name: Run rope-config-gate tests (长上下文配置门)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_rope_config_gate.py -v --tb=short
+
+      # 链身份回归网：用**生成物**（start.sh 的 serve 段）复算每条链的 cmdline，
+      # 验证 detect_cli_name 认得出自己、别人的 pattern 抢不走、以及同模型同端口
+      # 的兄弟之间不会互相命中（2026-10-19 事故：新 pattern 命中了生产）。
+      - name: Run chain-identity tests (pgrep_pattern 不变式)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_chain_identity.py -v --tb=short
 
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:

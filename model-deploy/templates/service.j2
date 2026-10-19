@@ -16,7 +16,8 @@ Type=simple
 {% for key, value in (engine.env or {}).items() %}
 Environment={{ key }}={{ value }}
 {% endfor %}
-ExecStart=/bin/bash /home/xuefeiz2/deploy/{{ folder }}/start.sh
+{% if engine.type == 'sglang' %}{% if sglang.allow_longer_context %}Environment=SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1
+{% endif %}{% endif %}ExecStart=/bin/bash /home/xuefeiz2/deploy/{{ folder }}/start.sh
 Restart=no
 WorkingDirectory=/home/xuefeiz2/deploy/{{ folder }}
 {% for key, value in (engine.systemd_extra or {}).items() %}

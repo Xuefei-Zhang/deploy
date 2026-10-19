@@ -72,7 +72,12 @@ deploy:
 {% if proxy.enabled %}
     type: {{ proxy.type }}
 {% endif %}
-  args:
+{% if engine.type == 'sglang' %}{% if sglang.allow_longer_context %}  # context-length 高于 checkpoint 原生 max_position_embeddings 时，
+  # 被测进程必须显式放行，否则 ModelConfig._derive_context_length 直接
+  # ValueError（e2e 框架自己拉起的进程读不到 systemd 的 Environment=）。
+  env:
+    SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN: "1"
+{% endif %}{% endif %}  args:
 {% if engine.type == 'vllm' %}
     attention-backend: {{ vllm.attention_backend }}
     tensor-parallel-size: {{ vllm.tensor_parallel_size }}
@@ -116,6 +121,12 @@ deploy:
     tp-size: {{ sglang.tp_size }}
     mem-fraction-static: {{ sglang.mem_fraction_static }}
     context-length: {{ sglang.context_length }}
+{% if sglang.json_model_override_args %}
+    # YaRN override 是「能在 1M 启动」的必要条件，不是可选项：
+    # 少了它 context_length > 原生 max_position_embeddings 时位置编码错
+    # （原生 RoPE 配 1M 上下文）。门禁 scripts/rope_config_gate.py
+    json-model-override-args: {{ sglang.json_model_override_args | tojson }}
+{% endif %}
 {% if sglang.quantization %}
     quantization: {{ sglang.quantization }}
 {% endif %}

@@ -56,6 +56,16 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
   echo "WARN: torch version $TORCH_VER does not match cu130"
 fi
 # ─────────────────────────────────────────────────────────────
+{% if sglang.allow_longer_context %}
+# context_length 超过 checkpoint 原生 max_position_embeddings 时必须显式放行。
+# ⚠️ 该 env 只放行长度，**不会**把 native RoPE 变成 YaRN —— YaRN 由
+# --json-model-override-args 提供。两者缺一不可：
+#   缺 env  → ModelConfig._derive_context_length 直接 ValueError 拒绝启动（响）
+#   缺 override → 启动了但位置编码仍是 native（静默错，见
+#                 docs/coder390-1m-enablement-plan-2026-10-19.md §3）
+# 门禁：scripts/rope_config_gate.py
+export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1
+{% endif %}
 {% elif engine.type == 'freetoken' %}
 # ─── 环境自检 ──────────────────────────────────────────────
 FT_VER=$(python -c "import freetoken; print(freetoken.__version__)" 2>/dev/null || echo "0.0.0")
@@ -131,7 +141,8 @@ sglang serve \
   --tp-size {{ sglang.tp_size }} \
   --mem-fraction-static {{ sglang.mem_fraction_static }} \
   --context-length {{ sglang.context_length }} \
-  --trust-remote-code \
+{% if sglang.json_model_override_args %}  --json-model-override-args '{{ sglang.json_model_override_args | tojson }}' \
+{% endif %}  --trust-remote-code \
   --served-model-name {{ model.served_name }} \
 {% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
 {% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \
