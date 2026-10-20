@@ -122,14 +122,25 @@ deploy test quick                   # 标准性能+正确性档位（= perfcheck
 deploy test full                    # 全矩阵
 deploy test sweep                   # 换配置扫描（默认只出计划）
 
-# 上下文窗口核对（只读）：事实源 = 引擎的 max_model_len，agent 侧配置必须与它对上。
+# 上下文窗口核对：事实源 = 引擎的 max_model_len（能力）+ profile YAML 的
+#   context_length / agent_ctx_cap（意图与策略）。agent 侧配置必须与它对上。
 #   OVER = window+输出 > 服务端 ⇒ 请求会被后端 400（会话断），exit 1
 #   THIN = 余量 <5%；UNDER = 窗口不到可用预算一半（1M 上线但 agent 还停在 200K）
 #   拿不到服务端事实 ⇒ exit 2，不下结论
-deploy ctx check                    # 人读表格；--json 给 CI
+deploy ctx check                    # 人读表格；--json 给 CI；--from-profile 离线核对某条链路
 deploy ctx sync                     # 把越界的窗口改回来（默认只出计划，--yes 才写）
-                                    #   target = min(256K, ctx − 输出 − 32K)，向下对齐 8K
+                                    #   target = min(cap, ctx − 输出 − 32K)，向下对齐 8K
+                                    #   cap = profile 的 agent_ctx_cap（缺省 256K）
+deploy ctx plan                     # 离线矩阵：切到任意链路时 agent 窗口会变成多少
+                                    #   （--probe 标记正在跑的那条；不用启模型）
 ```
+
+**切换链路会自动改 agent 配置**（2026-10-21 起）：每个 CLI wrapper 在
+`wait_for_ready` 之后调 `set_desired_state running`，`common/desired-state.sh` 在
+这个跳变上跑 `ctx_sync --auto --yes` —— 6 个 agent（opencode / grok / jcode /
+openclaw / codex / claude-code）的窗口跟着当前链路走，不需要人记得敲命令。
+`CI=true` 或 `DEPLOY_CTX_SYNC=0` 时跳过；失败不阻断启动，日志在
+`/tmp/ctx-sync-last.log`。细节见 `docs/agent-context-windows.md`。
 
 ---
 
