@@ -1,0 +1,279 @@
+# Coder390 1M 链路 —— 集成 + 速度验收记录（2026-10-20）
+
+> 对象：`sglang-coder390-1m-prod`（SGLang + Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8
+> + DFlash2，YaRN factor 4.0，端口 9070，互斥于生产 `sglang-coder390-mixed`）
+>
+> 本文只记**实测**。设计依据见 `docs/coder390-1m-enablement-plan-2026-10-19.md`；
+> 长上下文质量的历史证据见 `docs/coder390-long-context-acceptance-2026-10-15.md`。
+
+---
+
+## 0. 一句话结论
+
+**1M 序列能装、能算、能检索、四条客户端通路都通 —— 但它不是交互式配置。**
+
+实测硬数字：1,000,015 token 的提示词，位于 90% 深度的针被正确取回，
+**TTFT 1167 s（19.5 分钟）**，等效 prefill **≈857 token/s**，decode ≈42 tok/s。
+
+所以结论要分两半说：
+
+| 用途 | 判定 |
+|---|---|
+| 一次性长文档摄入 / 离线批处理（如"把 30 万字读完再产出结论"） | **可用**：19 分钟换一次 1M 的完整理解，比切块+拼接更可信 |
+| 交互式 agent 会话（Claude Code 等等待型客户端） | **不可用**：524K 就已 243 s，越过 180 s 硬门；1M 是 19 分钟 |
+| 与生产（262K）共存 | **不可能**：同卡同端口，且 1M 的 KV 池要吃 31.6 GiB |
+
+容量上还差 1.3% 才让"单条 1,048,576 token + 输出"同时装进 KV 池
+（当前 `max_total_num_tokens=1,035,320`），因此 1M 级实测用的是
+**1,000,015 token 提示词**（占 1M 窗口的 95.4%）；把池子抬到 ≥1,048,576 的
+精确旋钮量见 §3.3。
+
+---
+
+## 1. 环境指纹
+
+| 项 | 值 |
+|---|---|
+| GPU | NVIDIA RTX PRO 6000 Blackwell Workstation Edition，97,887 MiB，驱动 595.91.07 |
+| 内核 | 6.17.0-40-generic |
+| Python | 3.12.3（`~/.venv`） |
+| SGLang | `0.0.0.dev100+gace731417` |
+| PyTorch | 2.13.0+cu130（CUDA 13.0） |
+| transformers | 5.12.1 |
+| 检查点 | `…-MTP-DFlash2/NVFP4/W4A4-W8A8`（config.json 71,802 B，`text_config` 34 键） |
+| 草稿 | `<ckpt>/DFlash2-FP8`（独立路径，未被 target 配置污染） |
+
+## 2. 生效配置（1M 链路）
+
+| 键 | 值 | 说明 |
+|---|---|---|
+| `context_length` | 1,048,576 | 服务端硬顶（`/v1/models.max_model_len` 实测同值） |
+| `shadow_model_dir` | `sglang-coder390-1m-prod/model-1m` | 影子模型目录（§4.1） |
+| `max_position_embeddings` | 262,144（**不变**） | YaRN 覆盖它，不是改它 |
+| `rope_parameters` | `rope_type=yarn, factor=4.0, original=262144` + 原生 `rope_theta=1e7 / mrope_section=[11,11,10] / mrope_interleaved=true / partial_rotary_factor=0.25` | 由生成器从原生参数照抄非 YaRN 键 |
+| `kv_cache_dtype` | `fp8_e4m3` | 32 KiB/token（bf16 是 64 KiB → 1M 不可行） |
+| `mem_fraction_static` | 0.88 | §3.3 实测校准 |
+| `mamba_full_memory_ratio` | 0.45 | §3.3 实测校准（`max_mamba_cache_size=38`） |
+| `speculative` | DFlash2，`num_draft_tokens` 显式 | 草稿 KV 独立 fp8 |
+| 启动耗时 | **82 s**（权重与 kernel 均在页缓存/编译缓存中） | 冷启动首轮 183 s |
+
+## 3. 容量：KV 池三档实测
+
+### 3.1 契约
+
+```
+GET /v1/models → {"id": "Qwen3.6-27B-FP8", "max_model_len": 1048576}
+```
+
+注意：`max_model_len` 是**配置值**，不是**容量**。真正的容量是启动日志的
+`max_total_num_tokens`（KV 池 token 数）。两者必须分开报，否则会得出
+"配置说是 1M 所以 1M 可用"的错误结论（R12）。
+
+### 3.2 三次启动的实测
+
+| # | `mem_fraction_static` | `mamba_full_memory_ratio` | `max_total_num_tokens` | KV 池 | 距 1,048,576 |
+|---|---|---|---|---|---|
+| 1 | 0.86 | 0.60 | 963,180 | 29.39 GiB | −8.2% |
+| 2 | 0.86 | 0.45 | 991,816 | 30.27 GiB | −5.4% |
+| 3 | **0.88** | **0.45** | **1,035,320** | 31.59 GiB | **−1.3%** |
+
+`available_gpu_mem`（启动后留给激活/allocator/decode graph 的余量）：0.86 时 11.48 GB，
+0.88 时约 9.5 GB。
+
+### 3.3 两条被实测否掉的直觉
+
+1. **mamba 份额不是主旋钮**：0.60→0.45 只换来 **+28,636 token（+0.87 GiB）**。
+   按"KV 份额 = 1/(1+ratio)"外推本该 +2.6 GiB，实际只有 1/3。
+2. **主旋钮是 `mem_fraction_static`**：+0.02 fraction → **+43,504 token（+1.33 GiB）**，
+   与几何关系（token × 32 KiB）一致。
+
+**要到 1,048,576**：还差 13,256 token ≈ 0.405 GiB ⇒ `mem_fraction_static ≈ 0.886`
+（每 0.001 ≈ +2,175 token）。本次未再重启去凑这 1.3%，因为再涨 fraction 会把
+激活余量压到 ~9 GB 以下，而 1M prefill 的激活峰值不可压缩（`chunked_prefill_size=2048`
+只压分块，不压单块峰值）。**建议接受 1,035,320 作为"单条 1M 提示词 + 约 13K 输出"的
+实际可用上限，或按 0.886 单独做一次验收。**
+
+## 4. 集成：四条通路
+
+`9070 直连 / 15721 代理` × `chat/completions / messages(anthropic)`，全部 200 且有正文：
+
+| 通路 | 结果 | 备注 |
+|---|---|---|
+| `9070 /v1/chat/completions` | ✓ `completion_tokens=16` | OpenAI 兼容 |
+| `9070 /v1/messages` | ✓ `stop_reason=max_tokens`，`usage={in:56,out:16}` | vLLM/SGLang 原生 Anthropic 端点 |
+| `15721 /v1/chat/completions` | ✓ `completion_tokens=16` | 经 LiteLLM 别名 `Qwen3.6-27B-FP8` |
+| `15721 /v1/messages` | ✓ `stop_reason=end_turn`，正文含 `pong` | **Claude Code 走的就是这条** |
+
+第 4 条是关键：`anthropic/` 前缀直通 SGLang 原生 Anthropic 端点，绕开 LiteLLM 的
+OpenAI→Anthropic 转换层（那条路会产生重复 `message_start`，见 AGENTS.md Issue #11）。
+
+### 4.1 影子模型目录（为什么必须有它）
+
+`--json-model-override-args` 在本机**不可用**：transformers 5.12.1 的
+`PretrainedConfig.update()` 是浅 `setattr`，`{"text_config": {...}}` 把 `text_config`
+**整体替换**（34 键 → 1 键），DFlash2 草稿 config 被塞入残缺 `text_config` 后启动即崩：
+
+```
+AttributeError: 'PreTrainedConfig' object has no attribute 'max_position_embeddings'
+```
+
+现行机制：`scripts/make_longctx_config.py` 从原生 `config.json` 派生**完整** config
+（只改 3 个 rope 键），`config.json` 落成真文件、其余条目 symlink 回检查点，
+`--model-path` 指影子目录。每次 `start` 重算（幂等），门 0 `shadow_config_current`
+逐字节比对。
+
+## 5. 速度：per-request（单请求，streaming）
+
+口径：`ttft_s` = 首 token 延迟（含完整 prefill），`decode_tok_s` = 首 token 之后的
+稳态出词率。提示词长度均用 `/tokenize` 实测校准（不是估算）。
+
+| 目标 ctx | 实测 prompt token | TTFT | decode tok/s | 备注 |
+|---|---|---|---|---|
+| 2,048 | 2,047 | **0.371 s** | **157.8** | 短会话基线 |
+| 32,768 | 32,768 | 3.44 s | 176.5 | |
+| 131,072 | 131,071 | 24.10 s | 222.5 | |
+| 262,144 | 262,144 | 92.70 s | 144.8 | |
+| 524,288 | 524,287 | **242.89 s** | 146.1 | **触 180 s 硬门 → 阶梯在此停止** |
+| 1,000,000 | 见 §6 | — | — | 1M 级只做检索（prefill 成本见 §5.1） |
+
+**阶梯被硬门截断是正确行为**：`perfcheck` 的纪律是「热态 TTFT p50 > 60 s 判 SLOW-TTFT、
+单请求 180 s 无数据判硬失败」，本次 524K 的 242.9 s 已经越过上线，所以脚本停止爬梯、
+不再继续往 1M 取速度数字（继续取只会得到"更慢的同一个结论"，且占用生产窗口）。
+
+**读法**：`decode` 在 2K→128K 反而**上升**（157.8→222.5），因为短上下文的
+decode 受 kernel 启动/调度噪声影响更大；128K 之后开始下滑（256K 时 144.8）。
+真正随长度塌陷的是 **TTFT**（prefill）：2K 0.37 s → 128K 24 s → 256K 93 s，
+即 prefill 吞吐从 ~5.5K tok/s 掉到 ~2.8K tok/s（attention 在长上下文下二次增长）。
+
+### 5.1 ⚠️ 测量环境不干净（必须连数字一起读）
+
+本次测量**不是洁净室**：同一时间本机的 agent（Hermes gateway 等）仍在向 9070 发请求。
+按服务端日志统计（`Receive OpenAI` 行）：
+
+| 时间 | 请求数 | 归属 |
+|---|---|---|
+| 16:07–16:09 | 23 | 外来（Hermes 等，部署后 agent 自动重连） |
+| 16:14 / 16:16 / 16:20 | 6 / 4 / 4 | 外来，**与 262K / 524K 的 prefill 重叠** |
+| 全程 | 54 总 / 其中 12 条明确是 Hermes | — |
+
+后果：长上下文的 **TTFT 被外来请求的 prefill 抢占放大**（日志里出现过
+`#running-req: 0, #queue-req: 1` 同时存在外来新请求的现象）。
+`decode_tok_s` 受影响较小（连续批处理下外来请求甚至会略微抬高它）。
+
+**因此上表的 TTFT 应视为"上限/悲观值"，2K 那一格基本可信（0.371 s 与历史基线同量级），
+256K 以上务必在洁净室（停 15721 + 停 agent）复测后再引用绝对值。**
+判定"1M 可不可用"用本文的**契约 + 检索命中 + 四通路**证据，不要用受污染的单点 TTFT。
+
+## 6. 长上下文检索（1M）
+
+```json
+{"ttft_s": 1166.97, "e2e_s": 1167.16, "prompt_tokens": 1000043,
+ "real_prompt_tokens": 1000015, "completion_tokens": 9,
+ "decode_tok_s": 42.5, "needle_hit": true}
+```
+
+- 针（`SECRET-CODE-7391`）埋在 **90% 深度**，提示词 `/tokenize` 实测 **1,000,015 token**；
+- **命中** —— 这是"1M 上下文真的在用"的直接证据，不是"能启动"；
+- TTFT **1166.97 s（19.5 分钟）**，等效 prefill 吞吐 **≈857 token/s**（1,000,015 / 1167）；
+- decode **≈42.5 token/s**（注意：只有 9 个输出 token，样本极短，仅作量级参考；
+  同机 524K 时是 146 tok/s，说明 decode 也会随上下文下降，但远不如 prefill 剧烈）。
+
+**判据设计上的一个坑（已修）**：推理模型的输出先落在 `reasoning_content`，
+若判据只读 `content`，128 token 的预算可能全花在思考上 → 得到"没答出"的**假阴性**。
+本次 needle 请求显式 `chat_template_kwargs: {"enable_thinking": false}`，
+并且判据同时扫描 `content` 与 `reasoning_content`。
+
+## 7. 并发（aggregate，4 并发 @ 4K）
+
+```json
+{"conc": 4, "wall_s": 0.74, "completion_tokens_total": 132,
+ "aggregate_tok_s": 179.0, "per_req_tok_s": [147.0, 146.9, 146.8, 146.9],
+ "ttft": [0.519, 0.518, 0.518, 0.518]}
+```
+
+两个口径都给（ADR-0003 的硬要求），但要一起读：
+
+- **per-request**：4 条请求的 decode 都是 **≈147 tok/s**，几乎不随并发下降
+  （decode 阶段是 memory-bound，批处理摊薄权重读取）；
+- **aggregate**：179 tok/s 这个数字**不是 decode 容量**，而是「132 个输出 token ÷ 0.74 s
+  墙钟」，而 0.74 s 里有 0.52 s 是 **TTFT**。4K 提示词下 prefill 主导，
+  所以这个格子的正确读法是"短提示词 + 4 并发时，系统每秒吐 179 个 token（含首 token 等待）"。
+  要测真正的 decode 容量应该在 ≥32K 提示词上跑（本次因 1M prefill 已占掉窗口而未做）。
+
+## 8. 本次发现（可复用的结论）
+
+### 8.1 配置类门禁必须验"值与容器"，不只验值
+
+门 0 第一版只复算了 `rope` 参数（类名 / base / cache 行数）——**全对**，
+而 `text_config` 已经从 34 键塌成 1 键。它把这次崩溃放过去了。
+修法：新增 `text_config_intact`（键数不减）与 `text_config_resolvable`
+（`get_hf_text_config()` 不抛异常）两条判据，并把异常文本记进报告。
+**教训：nested-dict 覆盖路径的"值正确"完全不代表"结构正确"。**
+
+### 8.2 `verify_routing` 对推理模型是假阴性（**生产也在踩**）
+
+`deploy-lib/litellm-register.sh:75-120` 的路由自检发 `max_tokens: 4`，然后只读
+`choices[0].message.content`。本模型是推理模型：4 个 token 全落在
+`reasoning_content`，`content` 是空串 → 判 `NO_CONTENT` → "Routing broken,
+forcing restart..." → **每注册一次就强杀一次 LiteLLM**。
+
+实测证据（本文 §4 的四条通路全部正常，代理是好的）：
+`max_tokens=32` 时 `reasoning_content` 有内容、`content` 为空。
+
+这不是 1M 链路引入的问题（生产 `sglang-coder390-mixed` 同样会踩），但 1M 链路
+把它的成本放大了：每次启动都会触发一次"看起来坏了、其实没坏"的代理重启。
+**建议**：`verify_routing` 的判据改为
+`completion_tokens > 0`（或同时接受 `reasoning_content`），并把 `max_tokens` 抬到 16。
+
+### 8.3 容量调参要按"几何量"校准，不要按比例外推
+
+mamba 份额的比例外推错了 3 倍（§3.3）。**每一次都读启动日志的
+`max_total_num_tokens`，用 token 数（× 32 KiB）反推 GiB**，不要用
+"份额 = 1/(1+ratio)"这类没有验证过内部实现的比例公式。
+
+## 9. 复现
+
+```bash
+# 1) 显式停生产（记录恢复目标）、确认 9070 空闲
+sglang_coder390_mixed stop
+ss -tlnp | grep 9070 || echo "9070 free"
+
+# 2) 起 1M（门 0 先行，端口互斥守卫拦"生产还在跑"）
+sglang_coder390_1m start          # 打印 KV 池并对照 1,048,576 判 ✓/✗
+
+# 3) 只读验收（不启停任何服务）
+python3 /tmp/opencode/1m_test.py contract
+python3 /tmp/opencode/1m_test.py e2e
+python3 /tmp/opencode/1m_test.py speed --ctx 2048 32768 131072 262144 524288
+python3 /tmp/opencode/1m_test.py needle --ctx 1000000
+python3 /tmp/opencode/1m_test.py agg --ctx 4096 --conc 4
+
+# 4) 恢复生产
+sglang_coder390_1m stop && sglang_coder390_mixed start
+curl -s http://127.0.0.1:9070/v1/models   # 应回到 max_model_len=262144
+```
+
+## 10. 未做 / 边界
+
+- 未做 1M **质量**评测（needle 只证明"能取回中段信息"，不证明推理与代码能力；
+  质量评测是另一件事，见 `docs/coder390-long-context-acceptance-2026-10-15.md`）。
+- 未改任何客户端上下文窗口（`codex` 的 `model_context_window=1048576` 是唯一已就位的）。
+  **客户端阈值必须最后改**：引擎没验收前把客户端抬到 1M = 制造 400 风暴。
+- 未把 `mem_fraction_static` 顶到 0.886 去凑满 1,048,576（§3.3 的取舍）。
+- 未修 `verify_routing` 的假阴性（§8.2）——它属于代理生命周期，改动需单独评审。
+
+## 11. 生产恢复记录（测试窗口的收尾）
+
+| 步骤 | 命令 | 结果 |
+|---|---|---|
+| 停 1M | `sglang_coder390_1m stop` | ✓ PID 950092 退出，`9070 free` |
+| 起生产 | `sglang_coder390_mixed start` | ✓ ready in **80 s**（16:45:28 fired up），KV 池 416,528 |
+| 契约复位 | `curl 9070/v1/models` | ✓ `max_model_len=262144` |
+| 代理复位 | `POST 15721/v1/messages`（`x-api-key: sk-litellm-proxy`，model `claude-sonnet-4`） | ✓ `stop_reason=max_tokens`，有正文 |
+
+测试窗口：`15:39:51`（停生产）→ `16:45:28`（生产恢复），总计 **1 小时 6 分**。
+`desired-state` 全程由包装脚本维护，watchdog 未在窗口内复活生产（未出现双实例）。
+
+**恢复时再次踩到 §8.2**：`sglang_coder390_mixed start` 的 `[4/5] Register with LiteLLM`
+依旧是 `⚠`（`verify_routing` 对推理模型的假阴性 → 强制重启 LiteLLM）。
+代理重启后实测路由正常，与 1M 链路无关。
