@@ -123,7 +123,7 @@
             "uid": "PBFA97CFB590B2093"
           },
           "editorMode": "code",
-          "expr": "sum by (model_name) (\n  rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval])\n)",
+          "expr": "(sum by (model_name) (\n  rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval])\n)) or (sum by (model_name) (\n  rate(sglang:num_requests_total{model_name=~\"$Deployment_id\"}[$__rate_interval])\n))",
           "interval": "1",
           "legendFormat": "{{model_name}}",
           "range": true,
@@ -189,7 +189,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum(rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum(rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum(rate(sglang:num_requests_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -264,7 +264,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.50, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.50, sum by(le, model_name) (rate(sglang:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -339,7 +339,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.90, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.90, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.90, sum by(le, model_name) (rate(sglang:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -414,7 +414,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.99, sum by(le, model_name) (rate(vllm:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.99, sum by(le, model_name) (rate(sglang:e2e_request_latency_seconds_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -501,7 +501,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum by (le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum by (le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum by (le, model_name) (rate(sglang:prompt_tokens_histogram_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "{{model_name}} le={{le}}",
           "range": true,
           "refId": "A"
@@ -576,7 +576,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.90, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.90, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.90, sum by(le, model_name) (rate(sglang:prompt_tokens_histogram_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -651,7 +651,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.50, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.50, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.50, sum by(le, model_name) (rate(sglang:prompt_tokens_histogram_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -726,7 +726,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum(rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))\n/\nsum(rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum(rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))\n/\nsum(rate(vllm:request_success_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum(rate(sglang:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))\n/\nsum(rate(sglang:num_requests_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -801,7 +801,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "histogram_quantile(0.99, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
+          "expr": "(histogram_quantile(0.99, sum by(le, model_name) (rate(vllm:request_prompt_tokens_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval])))) or (histogram_quantile(0.99, sum by(le, model_name) (rate(sglang:prompt_tokens_histogram_bucket{model_name=~\"$Deployment_id\"}[$__rate_interval]))))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -907,7 +907,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum by (model_name) (rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum by (model_name) (rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum by (model_name) (rate(sglang:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "{{model_name}}",
           "range": true,
           "refId": "A"
@@ -982,7 +982,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum(rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum(rate(vllm:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum(rate(sglang:prompt_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
@@ -1088,7 +1088,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum by (model_name) (rate(vllm:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum by (model_name) (rate(vllm:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum by (model_name) (rate(sglang:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "{{model_name}}",
           "range": true,
           "refId": "A"
@@ -1163,7 +1163,7 @@
       "targets": [
         {
           "editorMode": "code",
-          "expr": "sum(rate(vllm:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))",
+          "expr": "(sum(rate(vllm:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval]))) or (sum(rate(sglang:generation_tokens_total{model_name=~\"$Deployment_id\"}[$__rate_interval])))",
           "legendFormat": "__auto",
           "range": true,
           "refId": "A"
