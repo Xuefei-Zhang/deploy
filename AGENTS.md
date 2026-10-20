@@ -121,6 +121,12 @@ deploy status
 deploy test quick                   # 标准性能+正确性档位（= perfcheck suite quick）
 deploy test full                    # 全矩阵
 deploy test sweep                   # 换配置扫描（默认只出计划）
+
+# 上下文窗口核对（只读）：事实源 = 引擎的 max_model_len，agent 侧配置必须与它对上。
+#   OVER = window+输出 > 服务端 ⇒ 请求会被后端 400（会话断），exit 1
+#   THIN = 余量 <5%；UNDER = 窗口不到可用预算一半（1M 上线但 agent 还停在 200K）
+#   拿不到服务端事实 ⇒ exit 2，不下结论
+deploy ctx check                    # 人读表格；--json 给 CI
 ```
 
 ---

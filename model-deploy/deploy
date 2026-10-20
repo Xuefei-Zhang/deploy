@@ -330,6 +330,21 @@ def cmd_test(args):
     return subprocess.call(cmd, cwd=str(scripts_dir))
 
 
+def cmd_ctx(args):
+    """上下文窗口核对（只读）。委托给 ctx_check.py（唯一实现处）。
+
+    为什么单独一条子命令：窗口值散落在 6 个 agent 的配置里，而事实源只有
+    引擎的 max_model_len。这条命令把两者对上，越线就红（exit 1）。
+    """
+    import ctx_check
+    argv = []          # ctx_check 只有 check 一种动作，不接受位置参数
+    if args.json:
+        argv.append("--json")
+    if args.server:
+        argv += ["--server", args.server]
+    return ctx_check.main(argv)
+
+
 def cmd_init():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if CONFIG_PATH.exists():
@@ -346,6 +361,10 @@ def main():
     p_status.add_argument("--profile", "-p", default=None)
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
+    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对（只读）")
+    p_ctx.add_argument("action", nargs="?", default="check", choices=["check"])
+    p_ctx.add_argument("--json", action="store_true")
+    p_ctx.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
     p_test = sub.add_parser(
         "test", help="Standard perf/correctness suite (quick|full|sweep)")
     p_test.add_argument("tier", nargs="?", default="quick",
@@ -370,6 +389,8 @@ def main():
         cmd_init()
     elif args.command == "test":
         sys.exit(cmd_test(args) or 0)
+    elif args.command == "ctx":
+        sys.exit(cmd_ctx(args))
 
 if __name__ == "__main__":
     main()

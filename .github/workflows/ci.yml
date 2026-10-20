@@ -172,6 +172,14 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           python3 -m pytest tests/test_longctx_config.py -v --tb=short
 
+      # 上下文窗口核对器的回归网：OVER（会被后端 400）/ THIN / UNDER 三条线，
+      # 以及「拿不到服务端事实时不许假装通过」。全离线（假 HOME + 注入 ctx）。
+      - name: Run context-window drift tests (纯离线)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m py_compile model-deploy/ctx_check.py
+          python3 -m pytest tests/test_ctx_check.py -v --tb=short
+
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:
     name: Prod chain (live, observe-only)
@@ -239,6 +247,23 @@ jobs:
           cd proxy-switch
           PYTHONPATH="${{ github.workspace }}/proxy-switch:$PYTHONPATH" \
           python3 -m pytest tests/test_streaming_sse.py -v --tb=short
+
+      # 窗口漂移：事实源是引擎的 max_model_len，agent 侧的 6 份配置必须与它对上。
+      # OVER = 请求会被后端 400（会话断），所以是硬失败；探不到服务端（exit 2）
+      # 只告警——那说明引擎不在，上面 PROD_UP 已经判过了。
+      - name: Context-window drift (live, read-only)
+        if: env.PROD_UP == 'true'
+        run: |
+          python3 model-deploy/deploy ctx check --json > /tmp/ctx-check.json || true
+          python3 model-deploy/deploy ctx check | tee /tmp/ctx-check.txt
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" = "1" ]; then
+            echo "::error::agent 上下文窗口越线 —— 请求会被后端拒绝(400)"
+            grep -E "OVER|THIN" /tmp/ctx-check.txt || true
+            exit 1
+          elif [ "$rc" = "2" ]; then
+            echo "::warning::读不到 max_model_len，本轮跳过窗口核对"
+          fi
 
       - name: Run chain link tests (e2e_streaming)
         if: env.PROD_UP == 'true'
