@@ -65,6 +65,8 @@ def render(rows, readings) -> str:
         if capped:
             note.append(f"策略截断: 引擎 {p.server_ctx:,} → agent {p.agent_cap:,}"
                         f"（agent_ctx_cap={'YAML' if p.cap_source == 'yaml' else '默认'}）")
+        elif p.cap_source == "yaml":
+            note.append(f"cap={p.agent_cap:,}(YAML)")
         diffs = {a: t for a, t in row["targets"].items()
                  if t is not None and std is not None and t != std}
         if diffs:

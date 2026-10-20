@@ -52,10 +52,11 @@ class TestRealProfiles:
         assert missing == [], f"这些 profile 读不到窗口键: {missing}"
 
     def test_cap_from_yaml_on_1m_chains(self):
+        # 2026-10-21：1M 链路上 agent 也放开到接近 1M（策略值 = 引擎值）
         for pid in ("sglang-coder390-1m-prod", "qwen38-fp8-prod", "qwen35b-prod"):
             p = cp.get_profile(pid)
             assert p.cap_source == "yaml", pid
-            assert p.agent_cap == cc.INTERACTIVE_CAP
+            assert p.agent_cap == 1_048_576, pid
 
     def test_cap_defaults_when_absent(self):
         p = cp.get_profile("sglang-coder390-mixed-prod")
