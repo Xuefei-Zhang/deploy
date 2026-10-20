@@ -236,6 +236,14 @@ def cmd_status(profile_name=None):
         targets = [profile_name]
     else:
         targets = list(profiles.keys())
+    # 谁占着独占端口（每条 stopped 行都要用，算一次）
+    port_owners = {}
+    for n, c in profiles.items():
+        pat = c.get("pgrep_pattern")
+        if pat:
+            p_ = process_running(pat)
+            if p_:
+                port_owners[c.get("port", defaults.get("port", 9070))] = (n, p_)
     print("== Profile status ==")
     for name in targets:
         cfg = profiles[name]
@@ -250,16 +258,17 @@ def cmd_status(profile_name=None):
         if pid:
             status = f"running (PID {pid})"
             emoji = "[+]"
-        elif port_in_use(port):
-            info = find_process_on_port(port)
-            if info:
-                status = f"on :{port} (PID {info[0]})"
-            else:
-                status = "stopped"
-            emoji = "[?]"
         else:
             status = "stopped"
             emoji = "[-]"
+        # 端口占用提示：9070 是独占端口，别的链路占着不代表本条在跑。
+        # 以前这里把 owner 借给每条 profile 都打印 "[?] on :9070 (PID …)"，
+        # 一眼看过去像 7 条同时在跑（2026-10-20 实况）。现在只在
+        # 「本条没跑、端口被别人占」时给一句注脚，主状态保持 stopped。
+        port_note = ""
+        if not pid and port in port_owners:
+            owner, owner_pid = port_owners[port]
+            port_note = f"  (:{port} held by {owner} PID {owner_pid})"
         sd_state = "unknown"
         try:
             r = subprocess.run(["systemctl", "--user", "is-active", sd_svc],
@@ -267,7 +276,7 @@ def cmd_status(profile_name=None):
             sd_state = r.stdout.strip()
         except Exception:
             pass
-        print(f"  {emoji} {name:18s}  {status:30s}  {engine:12s}  :{port}  sd={sd_state}")
+        print(f"  {emoji} {name:18s}  {status:24s}  {engine:12s}  :{port}  sd={sd_state}{port_note}")
         if pid:
             metrics = fetch_metrics(port)
             if metrics:
