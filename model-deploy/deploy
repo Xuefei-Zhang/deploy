@@ -331,14 +331,26 @@ def cmd_test(args):
 
 
 def cmd_ctx(args):
-    """上下文窗口核对（只读）。委托给 ctx_check.py（唯一实现处）。
+    """上下文窗口核对 / 对齐。check 只读，sync 会写文件。
 
     为什么单独一条子命令：窗口值散落在 6 个 agent 的配置里，而事实源只有
-    引擎的 max_model_len。这条命令把两者对上，越线就红（exit 1）。
+    引擎的 max_model_len。check 把两者对上（越线 exit 1），sync 把越界的改回来
+    （默认只出计划，加 --yes 才写）。
     """
+    if args.ctx_action == "sync":
+        import ctx_sync
+        argv = []
+        if getattr(args, "yes", False):
+            argv.append("--yes")
+        if getattr(args, "apply_under", False):
+            argv.append("--apply-under")
+        if args.server:
+            argv += ["--server", args.server]
+        return ctx_sync.main(argv)
+
     import ctx_check
-    argv = []          # ctx_check 只有 check 一种动作，不接受位置参数
-    if args.json:
+    argv = []
+    if getattr(args, "json", False):
         argv.append("--json")
     if args.server:
         argv += ["--server", args.server]
@@ -361,10 +373,16 @@ def main():
     p_status.add_argument("--profile", "-p", default=None)
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
-    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对（只读）")
-    p_ctx.add_argument("action", nargs="?", default="check", choices=["check"])
-    p_ctx.add_argument("--json", action="store_true")
-    p_ctx.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
+    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对 / 对齐")
+    ctx_sub = p_ctx.add_subparsers(dest="ctx_action", required=True)
+    p_cc = ctx_sub.add_parser("check", help="核对（只读，CI 用）")
+    p_cc.add_argument("--json", action="store_true")
+    p_cc.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
+    p_cs = ctx_sub.add_parser("sync", help="把越界的窗口改回来（默认只出计划）")
+    p_cs.add_argument("--yes", action="store_true", help="真的写文件")
+    p_cs.add_argument("--apply-under", action="store_true",
+                      help="顺带把用得偏少的抬到策略值")
+    p_cs.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
     p_test = sub.add_parser(
         "test", help="Standard perf/correctness suite (quick|full|sweep)")
     p_test.add_argument("tier", nargs="?", default="quick",

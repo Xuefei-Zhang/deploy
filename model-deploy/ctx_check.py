@@ -39,6 +39,10 @@ from pathlib import Path
 DEFAULT_OUTPUT = 32768          # 未声明 max_tokens 时的保守预留
 THIN_RATIO = 0.95               # window+output 超过服务端的这个比例 ⇒ 余量过薄
 UNDER_RATIO = 0.5               # 窗口不到可用预算的一半 ⇒ 浪费
+# 交互式会话的窗口上限（策略值，不是服务端能力）。
+# 依据：decode 每步 = 22.3 ms + 24.4 ns×L，把窗口顶到 1M 换来的是延迟不是能力
+# （docs/coder390-1m-acceptance-2026-10-20.md §5.3）。ctx_sync 用它算 target。
+INTERACTIVE_CAP = 262_144
 # Claude Code 不认识自定义模型名时会"假设"一个窗口并强制 auto-compact 在其中。
 # 这个值不在任何配置里、也不由我们控制，只能按观察记录（2026-10，Claude Code 2.1.303）。
 # 覆盖它的唯一办法：settings.json 的 env.CLAUDE_CODE_MAX_CONTEXT_TOKENS。
@@ -246,6 +250,11 @@ def fetch_server(server: str, timeout: float = 4.0) -> tuple[int | None, str | N
 
 # ─────────────────────────── 判定 ───────────────────────────
 
+def _usable(ctx: int, output: int) -> int:
+    """交互式会话真正可用的预算：服务端能力与策略上限取小。"""
+    return max(1, min(ctx - output, INTERACTIVE_CAP))
+
+
 def verdicts(readings: list[Reading], ctx: int | None, served: str | None) -> list[Verdict]:
     out: list[Verdict] = []
     for r in readings:
@@ -281,9 +290,9 @@ def verdicts(readings: list[Reading], ctx: int | None, served: str | None) -> li
         elif need > ctx * THIN_RATIO:
             v.status = "THIN"
             v.detail = f"余量仅 {ctx - need:,} token（<{(1 - THIN_RATIO) * 100:.0f}%）"
-        elif r.window < UNDER_RATIO * (ctx - r.output):
+        elif r.window < UNDER_RATIO * _usable(ctx, r.output):
             v.status = "UNDER"
-            v.detail = (f"只用了 {r.window / (ctx - r.output) * 100:.0f}% 的可用预算"
+            v.detail = (f"只用了 {r.window / _usable(ctx, r.output) * 100:.0f}% 的可用预算"
                         f"（<50% 视为浪费，非危险）")
         else:
             v.status = "OK"

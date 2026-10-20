@@ -177,8 +177,8 @@ jobs:
       - name: Run context-window drift tests (纯离线)
         run: |
           cd "$GITHUB_WORKSPACE"
-          python3 -m py_compile model-deploy/ctx_check.py
-          python3 -m pytest tests/test_ctx_check.py -v --tb=short
+          python3 -m py_compile model-deploy/ctx_check.py model-deploy/ctx_sync.py
+          python3 -m pytest tests/test_ctx_check.py tests/test_ctx_sync.py -v --tb=short
 
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:

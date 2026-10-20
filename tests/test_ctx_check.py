@@ -111,12 +111,22 @@ class TestVerdictLines:
         vs = run(tmp_path)
         assert vs["codex"].status == "THIN"
 
-    def test_under_use_on_big_server(self, tmp_path):
-        """1M 服务端 + 200K agent ⇒ 浪费（这是 2026-10-11 那次实验的形态）。"""
+    def test_200k_on_1m_server_is_ok_not_under(self, tmp_path):
+        """1M 服务端 + 200K agent 不再判浪费：可用预算被 INTERACTIVE_CAP 截到 256K。
+
+        这是策略决定（decode 延迟随上下文线性上涨），不是漏配 —— 判 UNDER 会
+        制造假警报，把人推回去把窗口顶到 1M。
+        """
         all_agents(tmp_path, window=200_000)
         vs = run(tmp_path, ctx=1_048_576)
+        assert vs["grok"].status == "OK"
+
+    def test_under_use_on_big_server(self, tmp_path):
+        """真的用得太少才判 UNDER：可用预算 256K 的一半 = 128K。"""
+        all_agents(tmp_path, window=100_000)
+        vs = run(tmp_path, ctx=1_048_576)
         assert vs["grok"].status == "UNDER"
-        assert "20%" in vs["grok"].detail
+        assert "38%" in vs["grok"].detail
 
 
 # ─────────────────────────── 各读取器 ───────────────────────────

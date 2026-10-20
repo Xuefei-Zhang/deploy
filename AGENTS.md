@@ -127,6 +127,8 @@ deploy test sweep                   # 换配置扫描（默认只出计划）
 #   THIN = 余量 <5%；UNDER = 窗口不到可用预算一半（1M 上线但 agent 还停在 200K）
 #   拿不到服务端事实 ⇒ exit 2，不下结论
 deploy ctx check                    # 人读表格；--json 给 CI
+deploy ctx sync                     # 把越界的窗口改回来（默认只出计划，--yes 才写）
+                                    #   target = min(256K, ctx − 输出 − 32K)，向下对齐 8K
 ```
 
 ---
