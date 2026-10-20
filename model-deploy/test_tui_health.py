@@ -429,3 +429,42 @@ class TestIntegration:
             f"Chain degraded: litellm={topology['litellm']['ok']}, "
             f"vllm={topology['vllm']['ok']}"
         )
+
+
+# ==============================================================================
+# Tests: 加载中 (loading) 不是 degraded —— 2026-10-20 误报回归
+# ==============================================================================
+
+
+class TestLoadingVsDegraded:
+    """生产刚起来时 /v1/models 还没响应，TUI 曾亮黄色 [!]（degraded），
+    用户以为部署失败。判据改为「进程年龄 < LOADING_GRACE ⇒ loading」。"""
+
+    def test_process_age_of_self_is_small(self, tui):
+        age = tui.process_age_seconds(os.getpid())
+        assert age is not None and 0 <= age < 60
+
+    def test_process_age_invalid_pid_is_none(self, tui):
+        assert tui.process_age_seconds(":9070") is None
+        assert tui.process_age_seconds("999999999") is None
+
+    def test_young_unhealthy_profile_is_loading(self, tui, monkeypatch):
+        monkeypatch.setattr(tui, "process_running", lambda pat: str(os.getpid()))
+        monkeypatch.setattr(tui, "check_http_health",
+                            lambda *a, **k: (False, None, "Connection refused"))
+        profiles = {"fake-chain": {"pgrep_pattern": "x", "port": 9070}}
+        st = tui.refresh_status(profiles, {})["fake-chain"]
+        assert st["running"] is True
+        assert st["healthy"] is False
+        assert st.get("loading") is True, "刚起的进程应判 loading，不是 degraded"
+        assert st["error"].startswith("loading")
+
+    def test_old_unhealthy_profile_is_degraded(self, tui, monkeypatch):
+        monkeypatch.setattr(tui, "process_running", lambda pat: str(os.getpid()))
+        monkeypatch.setattr(tui, "process_age_seconds", lambda pid: tui.LOADING_GRACE + 60)
+        monkeypatch.setattr(tui, "check_http_health",
+                            lambda *a, **k: (False, None, "Connection refused"))
+        profiles = {"fake-chain": {"pgrep_pattern": "x", "port": 9070}}
+        st = tui.refresh_status(profiles, {})["fake-chain"]
+        assert st["healthy"] is False
+        assert not st.get("loading"), "超过就绪门仍不可用 = 真 degraded"

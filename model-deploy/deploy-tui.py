@@ -82,6 +82,9 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
                 if st.get("healthy", True):
                     marker = " [+]"
                     color = curses.color_pair(1)
+                elif st.get("loading"):
+                    marker = " […]"
+                    color = curses.color_pair(6)  # 加载中：中性色，不是告警
                 else:
                     marker = " [!]"
                     color = curses.color_pair(5)  # Yellow = degraded
@@ -163,8 +166,12 @@ def render_profile_action_menu(stdscr, profile_name, status):
 
         # Status
         profile_st = status.get(profile_name, {})
-        is_degraded = is_running and not profile_st.get("healthy", True)
-        if is_degraded:
+        is_loading = is_running and profile_st.get("loading")
+        is_degraded = is_running and not profile_st.get("healthy", True) and not is_loading
+        if is_loading:
+            status_sym = f"◌ {profile_st.get('error', 'loading')}"
+            status_color = curses.color_pair(6)
+        elif is_degraded:
             status_sym = f"● degraded — {profile_st.get('error', 'health check failed')}"
             status_color = curses.color_pair(5) | curses.A_BOLD
         elif is_running:
@@ -250,10 +257,14 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     title_text = "  Proxy Chain Topology — Real-time Status"
     if status and profiles:
         active = [n for n, s in status.items() if s.get("running") and s.get("healthy", True)]
-        degraded = [f"{n}!" for n, s in status.items() if s.get("running") and not s.get("healthy", True)]
+        loading = [f"{n}…" for n, s in status.items() if s.get("running") and s.get("loading")]
+        degraded = [f"{n}!" for n, s in status.items()
+                    if s.get("running") and not s.get("healthy", True) and not s.get("loading")]
         parts = []
         if active:
             parts.append(f"Active: {', '.join(active)}")
+        if loading:
+            parts.append(f"Loading: {', '.join(loading)}")
         if degraded:
             parts.append(f"Degraded: {', '.join(degraded)}")
         if parts:
@@ -451,6 +462,30 @@ def _snapshot_procs():
     _PROC_SNAPSHOT["ts"] = now
     _PROC_SNAPSHOT["procs"] = procs
     return procs
+
+
+LOADING_GRACE = 600  # 秒。与 deploy_with_progress 的就绪门同量级：
+# 27B 冷启实测 3–4 min（1M 链路更长），期内 /v1/models 还没起，属于**正常加载**，
+# 不该显示成 [ ! ]（degraded）。2026-10-20: 生产刚起来时 TUI 亮 [!]，
+# 用户以为部署失败，实际只是还在 load_weight。
+
+
+def process_age_seconds(pid):
+    """PID 的存活秒数；拿不到就返回 None（pid 可能是 ':9070' 这种端口占位）。"""
+    try:
+        pid = int(pid)
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            stat = f.read().decode("utf-8", "replace")
+        # comm 里可能带空格/括号，字段编号以最后一个 ')' 之后为准
+        fields = stat[stat.rindex(")") + 2:].split()
+        start_ticks = float(fields[19])          # 第 22 个字段（1-based）
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        hz = os.sysconf("SC_CLK_TCK") or 100
+        age = uptime - start_ticks / hz
+        return age if age >= 0 else None
+    except Exception:
+        return None
 
 
 def process_running(pgrep_pattern):
@@ -684,6 +719,11 @@ def refresh_status(profiles, defaults):
         if not ok:
             st["healthy"] = False
             st["error"] = err or "Health check failed"
+            # 进程刚起、还没到就绪门 → 是「加载中」，不是故障。
+            age = process_age_seconds(st.get("pid"))
+            if age is not None and age < LOADING_GRACE:
+                st["loading"] = True
+                st["error"] = f"loading {int(age)}s (weights/compile), not serving yet"
         else:
             st["healthy"] = True
 
