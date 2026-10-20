@@ -41,7 +41,7 @@ LOG_FILE="/tmp/deploy-watchdog.log"
 # recorded in CURRENT_MODEL_FILE. Hardcoding-only here caused the
 # 2026-10-15 incident (sglang_coder390_mixed unknown -> silent restore of
 # the boot default over a live coder390 load).
-KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
+KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_coder390_1m sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
 
 # Parse arguments
 MODE="run"
@@ -203,9 +203,11 @@ any_model_activating() {
     # （首次 JIT 编译 FP4 kernel >5min）期间 watchdog 认为「无模型在加载」，
     # 直接把开机默认模型拉起来抢 9070，两个加载进程互相 OOM。
     local unit st
+    # 2026-10-20: 补上 sglang-coder390-1m（1M 上下文链路）。它冷启同样是
+    # 分钟级；漏掉它时「无模型在加载」会把开机默认模型拉起来抢 9070。
     for unit in vllm-fp8 vllm-qwen38 vllm-qwen38-fp8 vllm-qwopus vllm-qwen35b \
                 sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
-                sglang-coder390-mixed; do
+                sglang-coder390-mixed sglang-coder390-1m; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
         [[ "$st" == "activating" ]] && return 0
     done
