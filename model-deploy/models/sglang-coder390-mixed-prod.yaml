@@ -102,6 +102,10 @@ sglang:
   # 已回退 float32。接受长度 3.40→4.14 是唯一收益，不值得。
   mamba_ssm_dtype: float32
   enable_metrics: true
+  # 让 SGLang 在 /metrics 里报前缀缓存命中率（decode/prefill 的 cached-token）。
+  # 2026-10-20 实测前缀缓存是 1M 可用的唯一前提（40K 冷/热 4.77s→0.16s，29×），
+  # 没有这个指标就只能事后翻日志。只加观测，不改调度。
+  enable_cache_report: true
   # ── 编译/内存控制 (沿用 nvfp4 profile 2026-08-27 实测结论) ──
   # CUDA graph capture 阶段 Triton 编译 29 秒 +25.6GB 不可回收 →
   # 32GB RAM + 16GB swap 打爆 → 系统挂死。完全禁 graph。

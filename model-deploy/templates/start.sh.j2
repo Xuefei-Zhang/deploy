@@ -192,7 +192,7 @@ sglang serve \
 {% endif %}{% if sglang.speculative.eagle_topk %}  --speculative-eagle-topk {{ sglang.speculative.eagle_topk }} \
 {% endif %}{% if sglang.speculative.draft_kv_cache_dtype %}  --speculative-draft-kv-cache-dtype {{ sglang.speculative.draft_kv_cache_dtype }} \
 {% endif %}{% endif %}{% if sglang.log_requests %}  --log-requests --log-requests-level {{ sglang.log_requests_level | default(2) }} \
-{% endif %}{% if sglang.enable_metrics %}  --enable-metrics
+{% endif %}{% if sglang.enable_metrics %}  --enable-metrics{% if sglang.enable_cache_report %} --enable-cache-report{% endif %}
 {% else %}{% endif %}
 {% elif engine.type == 'freetoken' %}
 guard_port9070 "{{ id }}" || exit 1

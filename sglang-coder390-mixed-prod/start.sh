@@ -49,4 +49,4 @@ sglang serve \
   --speculative-num-draft-tokens 8 \
   --speculative-draft-kv-cache-dtype fp8_e4m3 \
   --log-requests --log-requests-level 2 \
-  --enable-metrics
+  --enable-metrics --enable-cache-report
