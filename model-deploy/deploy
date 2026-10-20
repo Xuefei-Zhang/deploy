@@ -331,27 +331,43 @@ def cmd_test(args):
 
 
 def cmd_ctx(args):
-    """上下文窗口核对 / 对齐。check 只读，sync 会写文件。
+    """上下文窗口核对 / 对齐 / 预览。check 只读，sync 会写文件，plan 是离线矩阵。
 
     为什么单独一条子命令：窗口值散落在 6 个 agent 的配置里，而事实源只有
-    引擎的 max_model_len。check 把两者对上（越线 exit 1），sync 把越界的改回来
-    （默认只出计划，加 --yes 才写）。
+    引擎的 max_model_len（活着）与 profile YAML（声明）。check 把两者对上
+    （越线 exit 1），sync 把越界的改回来（默认只出计划，加 --yes 才写），
+    plan 则回答"切到别的链路会变成什么"——不用先把模型启起来。
     """
     if args.ctx_action == "sync":
         import ctx_sync
         argv = []
-        if getattr(args, "yes", False):
-            argv.append("--yes")
-        if getattr(args, "apply_under", False):
-            argv.append("--apply-under")
+        for flag, key in (("--yes", "yes"), ("--apply-under", "apply_under"),
+                          ("--exact", "exact"), ("--auto", "auto")):
+            if getattr(args, key, False):
+                argv.append(flag)
+        if getattr(args, "from_profile", None):
+            argv += ["--from-profile", args.from_profile]
+        if getattr(args, "cap", None):
+            argv += ["--cap", str(args.cap)]
         if args.server:
             argv += ["--server", args.server]
         return ctx_sync.main(argv)
+
+    if args.ctx_action == "plan":
+        import ctx_plan
+        argv = []
+        if getattr(args, "probe", False):
+            argv.append("--probe")
+        return ctx_plan.main(argv)
 
     import ctx_check
     argv = []
     if getattr(args, "json", False):
         argv.append("--json")
+    if getattr(args, "from_profile", None):
+        argv += ["--from-profile", args.from_profile]
+    if getattr(args, "cap", None):
+        argv += ["--cap", str(args.cap)]
     if args.server:
         argv += ["--server", args.server]
     return ctx_check.main(argv)
@@ -373,16 +389,28 @@ def main():
     p_status.add_argument("--profile", "-p", default=None)
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
-    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对 / 对齐")
+    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对 / 对齐 / 预览")
     ctx_sub = p_ctx.add_subparsers(dest="ctx_action", required=True)
     p_cc = ctx_sub.add_parser("check", help="核对（只读，CI 用）")
     p_cc.add_argument("--json", action="store_true")
     p_cc.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
-    p_cs = ctx_sub.add_parser("sync", help="把越界的窗口改回来（默认只出计划）")
+    p_cc.add_argument("--from-profile", default=None, metavar="ID",
+                      help="按 profile YAML 声明核对（引擎没起也能用）")
+    p_cc.add_argument("--cap", type=int, default=None, help="覆盖策略上限")
+    p_cs = ctx_sub.add_parser("sync", help="把窗口对齐到当前链路（默认只出计划）")
     p_cs.add_argument("--yes", action="store_true", help="真的写文件")
     p_cs.add_argument("--apply-under", action="store_true",
                       help="顺带把用得偏少的抬到策略值")
+    p_cs.add_argument("--exact", action="store_true",
+                      help="两个方向都对齐（切换链路时的语义）")
+    p_cs.add_argument("--auto", action="store_true",
+                      help="自动判定在跑的 profile（隐含 --exact）")
+    p_cs.add_argument("--from-profile", default=None, metavar="ID",
+                      help="按指定 profile 对齐（引擎没起也能算）")
+    p_cs.add_argument("--cap", type=int, default=None, help="覆盖策略上限")
     p_cs.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
+    p_cp = ctx_sub.add_parser("plan", help="各链路对应的 agent 窗口（离线矩阵）")
+    p_cp.add_argument("--probe", action="store_true", help="顺便标记正在跑的链路")
     p_test = sub.add_parser(
         "test", help="Standard perf/correctness suite (quick|full|sweep)")
     p_test.add_argument("tier", nargs="?", default="quick",

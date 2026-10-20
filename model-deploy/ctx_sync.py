@@ -49,14 +49,18 @@ SUFFIX = {
     "jcode": "context_window",
     "openclaw": "contextWindow",
     "codex": "model_context_window",
+    # Claude Code 的窗口不在用户配置里，而在它自己的"未知模型假设"里；
+    # 唯一的覆盖开关是 settings.json 的 env（2.1.303 二进制确认存在）。
+    "claude-code": "env.CLAUDE_CODE_MAX_CONTEXT_TOKENS",
 }
 
 
-def target_window(server_ctx: int, output_reserve: int) -> int | None:
+def target_window(server_ctx: int, output_reserve: int,
+                  cap: int = cc.INTERACTIVE_CAP) -> int | None:
     avail = server_ctx - output_reserve - SAFETY
     if avail <= 0:
         return None
-    return (min(cc.INTERACTIVE_CAP, avail) // FLOOR) * FLOOR
+    return (min(cap, avail) // FLOOR) * FLOOR
 
 
 # ─────────────────────── 结构化 diff（验证"只改了一个叶子"）───────────────────────
@@ -89,22 +93,67 @@ def parse_text(text: str, suffix: str):
 # ─────────────────────────── 各文件的外科式写入 ───────────────────────────
 # 每个 writer 只替换"那一个数字"，其余字节原样保留（注释、缩进、键顺序）。
 
-def _sub_group(text: str, pattern: str, value: int, flags=0) -> str:
-    m = re.search(pattern, text, flags)
+def _scan_object(text: str, start: int):
+    """从 start 扫到所在对象的结束 '}'，收集本对象里所有 `"key": <整数>` 叶子。
+
+    返回 [(key, depth, value_start, value_end)]，depth 相对"当前对象"（0 = 本层）。
+    为什么要手写扫描：JSON 里对象可以嵌套（openclaw 的 model 自带 `cost: {...}`），
+    用 `[^{}]*?` 之类正则会静默匹配失败——2026-10-21 就是这么翻车的。
+    """
+    i, depth, leaves = start, 0, []
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                if text[j] == '"':
+                    break
+                j += 1
+            m = re.match(r'"([^"\\]*)"\s*:\s*(\d+)', text[i:i + 300])
+            if m:
+                leaves.append((m.group(1), depth, i + m.start(2), i + m.end(2)))
+                i += m.end(2)
+                continue
+            i = j + 1
+            continue
+        if ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            if depth == 0:
+                return leaves
+            depth -= 1
+        i += 1
+    return leaves
+
+
+def _set_in_object(text: str, anchor: str, key: str, value: int,
+                   depth: int | None = 0) -> str:
+    m = re.search(anchor, text)
     if not m:
-        raise ValueError(f"找不到写入锚点: {pattern[:60]}")
-    return text[:m.start(2)] + str(value) + text[m.end(2):]
+        raise ValueError(f"找不到写入锚点: {anchor[:60]}")
+    leaves = [l for l in _scan_object(text, m.end()) if l[0] == key]
+    if depth is not None:
+        leaves = [l for l in leaves if l[1] == depth]
+    if not leaves:
+        raise ValueError(f"锚点对象里没有 {key}（depth={depth}）")
+    _, _, vs, ve = leaves[0]
+    return text[:vs] + str(value) + text[ve:]
 
 
 def write_opencode(text: str, model: str, target: int, path=None) -> str:
-    # opencode.json 里 limit.context 只出现在这条本地链路上
-    return _sub_group(text, r'("context"\s*:\s*)(\d+)', target)
+    # 锚到目标模型的键，再改它 limit.context（同一份文件里可能还有别的模型）
+    anchor = r'"' + re.escape(model) + r'"\s*:\s*\{'
+    return _set_in_object(text, anchor, "context", target, depth=None)
 
 
 def write_openclaw(text: str, model: str, target: int, path=None) -> str:
-    # 锚到目标模型的 id，再改它自己对象里的 contextWindow（文件里有 6 个同名键）
-    pat = r'("id"\s*:\s*"' + re.escape(model) + r'"[^{}]*?"contextWindow"\s*:\s*)(\d+)'
-    return _sub_group(text, pat, target, re.S)
+    # id 与 contextWindow 在同一层；中间可能夹着嵌套的 cost/input 对象
+    anchor = r'"id"\s*:\s*"' + re.escape(model) + r'"'
+    return _set_in_object(text, anchor, "contextWindow", target, depth=0)
 
 
 def _sections(lines):
@@ -154,25 +203,47 @@ def write_codex(text: str, model: str, target: int, path=None) -> str:
     return text[:m.start(2)] + str(target) + text[m.end(2):]
 
 
+def write_claude_code(text: str, model: str, target: int, path=None) -> str:
+    """Claude Code 的 settings.json 是纯 JSON，没有注释要保。
+
+    这里用结构化改写而不是正则插字符串：`env` 可能是 `{}` 也可能是 6 个键，
+    手写插入很容易留下尾逗号（JSON 直接坏掉）。
+    """
+    data = json.loads(text)
+    env = data.setdefault("env", {})
+    env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(target)
+    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+
+
 WRITERS = {
     "opencode": (write_opencode, cc.read_opencode),
     "grok": (write_grok, cc.read_grok),
     "jcode": (write_jcode, cc.read_jcode),
     "openclaw": (write_openclaw, cc.read_openclaw),
     "codex": (write_codex, cc.read_codex),
+    "claude-code": (write_claude_code, cc.read_claude_code),
 }
 
 
 # ─────────────────────────── 计划 ───────────────────────────
 
-def make_plan(readings, ctx, served, apply_under=False):
-    vs = cc.verdicts(readings, ctx, served)
+def make_plan(readings, ctx, served, apply_under=False, exact=False,
+              cap: int = cc.INTERACTIVE_CAP):
+    """exact=True ⇒ 把每条窗口**设成** target（切换链路时的语义）。
+
+    保守模式（默认）只修越界的；exact 模式两个方向都对齐 —— 因为"切到哪条链路，
+    agent 就用这条链路的窗口"是个状态同步问题，不是单向告警。
+    """
+    vs = cc.verdicts(readings, ctx, served, cap=cap)
     rows = []
     for v in vs:
         r = v.reading
-        tgt = target_window(ctx, r.output) if ctx else None
+        tgt = target_window(ctx, r.output, cap) if ctx else None
         if r.missing or r.window is None or tgt is None or r.agent not in WRITERS:
             act = "SKIP"
+        elif exact:
+            act = ("CLAMP" if r.window > tgt
+                   else "RAISE" if r.window < tgt else "KEEP")
         elif v.status in ("OVER", "THIN"):
             act = "CLAMP"
         elif v.status == "UNDER" and apply_under:
@@ -215,11 +286,13 @@ def apply_one(row, home: Path):
             f"({changed[0]})  备份 {backup.name}")
 
 
-def render_plan(rows, ctx) -> str:
+def render_plan(rows, ctx, cap=None, source="") -> str:
+    cap = cc.INTERACTIVE_CAP if cap is None else cap
     lines = ["== ctx sync 计划 ==",
-             f"  策略: target = min({cc.INTERACTIVE_CAP:,}, ctx − 输出 − {SAFETY:,})"
+             f"  策略: target = min({cap:,}, ctx − 输出 − {SAFETY:,})"
              f"，向下对齐 {FLOOR // 1024}K",
-             f"  服务端: {ctx:,}" if ctx else "  服务端: 未知",
+             f"  服务端: {ctx:,}" + (f"   （来源: {source}）" if source else "")
+             if ctx else "  服务端: 未知",
              ""]
     for row in rows:
         r = row["verdict"].reading
@@ -233,6 +306,22 @@ def render_plan(rows, ctx) -> str:
     return "\n".join(lines)
 
 
+def _resolve_ctx(args):
+    """把「服务端窗口 / 策略上限 / 来源」定下来。
+
+    规则住在 ctx_profiles.resolve（ctx check / ctx sync / ctx plan 共用一份），
+    这里只负责把 CLI 参数递进去。
+    """
+    import ctx_profiles as cp
+    try:
+        return cp.resolve(
+            profile_id=args.from_profile, auto=args.auto,
+            models_dir=Path(args.models_dir) if args.models_dir else None,
+            server=args.server, cap_override=args.cap)
+    except KeyError as exc:
+        return None, None, None, "", str(exc.args[0])
+
+
 # ─────────────────────────── 入口 ───────────────────────────
 
 def main(argv=None) -> int:
@@ -240,23 +329,43 @@ def main(argv=None) -> int:
     ap.add_argument("--yes", action="store_true", help="真的写（默认只出计划）")
     ap.add_argument("--apply-under", action="store_true",
                     help="把用得偏少的也抬到策略值")
+    ap.add_argument("--exact", action="store_true",
+                    help="两个方向都对齐到 target（切换链路时的语义）")
+    ap.add_argument("--auto", action="store_true",
+                    help="按当前在跑的 profile 自动对齐（隐含 --exact）")
+    ap.add_argument("--from-profile", default=None, metavar="ID",
+                    help="按指定 profile 的声明对齐（引擎没起也能算）")
+    ap.add_argument("--cap", type=int, default=None,
+                    help="覆盖 agent 侧策略上限（默认取 profile 的 agent_ctx_cap）")
+    ap.add_argument("--models-dir", default=None, help="覆盖 models/ 目录（测试用）")
     ap.add_argument("--server", default=os.environ.get("CTX_SERVER", "http://127.0.0.1:9070"))
     ap.add_argument("--server-ctx", type=int, default=None)
     ap.add_argument("--home", default=None)
     args = ap.parse_args(argv)
 
     home = Path(args.home) if args.home else Path(os.path.expanduser("~"))
-    ctx, served = args.server_ctx, None
-    if ctx is None:
-        ctx, served, err = cc.fetch_server(args.server)
-        if ctx is None:
-            print(f"读不到服务端事实（{err}）→ 不同步"
-                  f"（不知道目标值就别猜）", file=sys.stderr)
-            return 2
 
+    if args.server_ctx is not None:
+        ctx, served, cap = args.server_ctx, None, (
+            args.cap if args.cap is not None else cc.INTERACTIVE_CAP)
+        source, note = "命令行 --server-ctx", ""
+    else:
+        ctx, served, cap, source, note = _resolve_ctx(args)
+    if ctx is None:
+        print(f"{note} → 不同步（不知道目标值就别猜）", file=sys.stderr)
+        return 2
+    if note:
+        print(f"  ! {note}", file=sys.stderr)
+
+    # 按某条链路对齐（--auto / --from-profile）本身就是"把窗口设成它的值"，
+    # 两个方向都要走；手工 --exact 也允许。
+    exact = args.exact or args.auto or bool(args.from_profile)
     readings = [fn(home, served) for fn in cc.READERS]
-    rows = make_plan(readings, ctx, served, apply_under=args.apply_under)
-    print(render_plan(rows, ctx))
+    rows = make_plan(readings, ctx, served, apply_under=args.apply_under,
+                     exact=exact, cap=cap)
+    print(render_plan(rows, ctx, cap, source))
+    if exact:
+        print("  （--exact：合规但偏小的窗口也会被抬到策略值）")
 
     todo = [r for r in rows if r["action"] in ("CLAMP", "RAISE")]
     if not todo:
@@ -277,8 +386,8 @@ def main(argv=None) -> int:
     # 收尾：用 check 的判定线复核（同一套规则，避免自说自话）
     print()
     vs, _ctx, _sv, _err = cc.check(home=home, server_ctx=ctx, served=served,
-                                   server=args.server)
-    print(cc.render(vs, ctx, served, args.server))
+                                   server=args.server, cap=cap)
+    print(cc.render(vs, ctx, served, args.server, source))
     return 1 if failed else 0
 
 

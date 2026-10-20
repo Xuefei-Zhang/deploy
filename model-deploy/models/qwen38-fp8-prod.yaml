@@ -14,6 +14,13 @@ description: vLLM with Qwen3.8-27B-FP8 (multimodal), alias Qwen3.6-27B-FP8
 
 # CI tiering (read by run-e2e-all.sh): active | watch | disabled
 ci_status: active
+
+# agent 侧的窗口上限（策略）。与上面的引擎窗口是两件事：引擎窗口是**能力**，
+# 这个是**策略** —— 切换链路时 ctx_sync 按 min(这个值, 引擎窗口−输出−32K) 写进
+# 6 个 agent 的配置。1M 链路仍然把 agent 截在 256K：1M 处 47ms/步、冷启动
+# 19.4 分钟、单条请求吃掉 96.6% KV 池（docs/coder390-1m-acceptance-2026-10-20.md）。
+# 要让 agent 真的用满 1M，把它改成 1048576 —— 那是明确的取舍，不是默认。
+agent_ctx_cap: 262144
 ci_regular: true
 
 # ── Model identity ──────────────────────────────────────────

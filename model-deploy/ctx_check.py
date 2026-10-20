@@ -250,12 +250,17 @@ def fetch_server(server: str, timeout: float = 4.0) -> tuple[int | None, str | N
 
 # ─────────────────────────── 判定 ───────────────────────────
 
-def _usable(ctx: int, output: int) -> int:
-    """交互式会话真正可用的预算：服务端能力与策略上限取小。"""
-    return max(1, min(ctx - output, INTERACTIVE_CAP))
+def _usable(ctx: int, output: int, cap: int = INTERACTIVE_CAP) -> int:
+    """交互式会话真正可用的预算：服务端能力与策略上限取小。
+
+    cap 默认是全局策略值；profile 想放宽/收紧时由 YAML 的 agent_ctx_cap 给
+    （见 ctx_profiles.py —— 事实源只有一份）。
+    """
+    return max(1, min(ctx - output, cap))
 
 
-def verdicts(readings: list[Reading], ctx: int | None, served: str | None) -> list[Verdict]:
+def verdicts(readings: list[Reading], ctx: int | None, served: str | None,
+             cap: int = INTERACTIVE_CAP) -> list[Verdict]:
     out: list[Verdict] = []
     for r in readings:
         v = Verdict(r, "UNKNOWN")
@@ -290,9 +295,9 @@ def verdicts(readings: list[Reading], ctx: int | None, served: str | None) -> li
         elif need > ctx * THIN_RATIO:
             v.status = "THIN"
             v.detail = f"余量仅 {ctx - need:,} token（<{(1 - THIN_RATIO) * 100:.0f}%）"
-        elif r.window < UNDER_RATIO * _usable(ctx, r.output):
+        elif r.window < UNDER_RATIO * _usable(ctx, r.output, cap):
             v.status = "UNDER"
-            v.detail = (f"只用了 {r.window / _usable(ctx, r.output) * 100:.0f}% 的可用预算"
+            v.detail = (f"只用了 {r.window / _usable(ctx, r.output, cap) * 100:.0f}% 的可用预算"
                         f"（<50% 视为浪费，非危险）")
         else:
             v.status = "OK"
@@ -304,11 +309,13 @@ def verdicts(readings: list[Reading], ctx: int | None, served: str | None) -> li
 ICON = {"OK": "✓", "THIN": "!", "OVER": "✗", "UNDER": "·", "UNKNOWN": "?", "MISSING": "-"}
 
 
-def render(vs: list[Verdict], ctx: int | None, served: str | None, server: str) -> str:
+def render(vs: list[Verdict], ctx: int | None, served: str | None, server: str,
+           source: str | None = None) -> str:
     lines = []
     src = f"{ctx:,}" if ctx is not None else "未知（引擎未响应）"
     lines.append(f"== 上下文窗口核对 ==")
-    lines.append(f"  事实源: {server}/v1/models → max_model_len = {src}"
+    origin = source or f"{server}/v1/models"
+    lines.append(f"  事实源: {origin} → max_model_len = {src}"
                  + (f"  (served: {served})" if served else ""))
     lines.append("")
     lines.append(f"  {'':2}{'agent':12}{'窗口':>10}{'+输出':>9}{'合计':>11}  {'状态':8}说明")
@@ -340,7 +347,8 @@ def render(vs: list[Verdict], ctx: int | None, served: str | None, server: str) 
 
 def check(home: Path | None = None, server: str = "http://127.0.0.1:9070",
           server_ctx: int | None = None, served: str | None = None,
-          readers=None) -> tuple[list[Verdict], int | None, str | None, str]:
+          readers=None, cap: int = INTERACTIVE_CAP
+          ) -> tuple[list[Verdict], int | None, str | None, str]:
     home = home or Path(os.path.expanduser("~"))
     if server_ctx is None:
         server_ctx, served_auto, err = fetch_server(server)
@@ -348,7 +356,7 @@ def check(home: Path | None = None, server: str = "http://127.0.0.1:9070",
     else:
         err = ""
     readings = [(fn(home, served)) for fn in (readers or READERS)]
-    return verdicts(readings, server_ctx, served), server_ctx, served, err
+    return verdicts(readings, server_ctx, served, cap=cap), server_ctx, served, err
 
 
 def main(argv=None) -> int:
@@ -357,14 +365,39 @@ def main(argv=None) -> int:
     ap.add_argument("--server", default=os.environ.get("CTX_SERVER", "http://127.0.0.1:9070"))
     ap.add_argument("--server-ctx", type=int, default=None,
                     help="跳过探测，直接用这个服务端窗口做比较（离线核对用）")
+    ap.add_argument("--from-profile", default=None, metavar="ID",
+                    help="按 profile YAML 声明的窗口核对（引擎没起也能用）")
+    ap.add_argument("--cap", type=int, default=None,
+                    help="覆盖 agent 侧策略上限（默认取 profile 的 agent_ctx_cap）")
     ap.add_argument("--home", default=None, help="覆盖 $HOME（测试用）")
     args = ap.parse_args(argv)
+
+    ctx, cap, drift = args.server_ctx, args.cap, ""
+    live_served = None
+    source = None
+    if ctx is None and (args.from_profile or args.cap is not None):
+        import ctx_profiles as cp
+        try:
+            ctx, live_served, cap, _src, drift = cp.resolve(
+                profile_id=args.from_profile, server=args.server,
+                cap_override=args.cap)
+        except KeyError as exc:
+            print(f"ERROR: {exc.args[0]}", file=sys.stderr)
+            return 2
+        if ctx is None:
+            print(f"ERROR: {drift}", file=sys.stderr)
+            return 2
+        source = _src
 
     vs, ctx, served, err = check(
         home=Path(args.home) if args.home else None,
         server=args.server,
-        server_ctx=args.server_ctx,
+        server_ctx=ctx,
+        served=live_served,
+        cap=cap if cap is not None else INTERACTIVE_CAP,
     )
+    if drift:
+        print(f"  ! {drift}")
 
     if args.json:
         print(json.dumps({
@@ -385,7 +418,7 @@ def main(argv=None) -> int:
             } for v in vs],
         }, ensure_ascii=False, indent=1))
     else:
-        print(render(vs, ctx, served, args.server))
+        print(render(vs, ctx, served, args.server, source))
         if err:
             print(f"  (探测失败: {err})")
 
