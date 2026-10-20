@@ -180,6 +180,13 @@ jobs:
           python3 -m py_compile model-deploy/ctx_check.py model-deploy/ctx_sync.py
           python3 -m pytest tests/test_ctx_check.py tests/test_ctx_sync.py -v --tb=short
 
+      # 代理路由判定的正反用例（假阴性会被回滚、假阳性会放过错路由，两边都钉死）
+      - name: Run routing-verdict tests (纯离线)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m py_compile deploy-lib/verify_routing_check.py
+          python3 -m pytest tests/test_verify_routing.py -v --tb=short
+
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:
     name: Prod chain (live, observe-only)

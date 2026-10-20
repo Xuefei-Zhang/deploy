@@ -26,6 +26,7 @@ TEMPLATE="${PROXY_DIR}/litellm-proxy-config.template.yaml"
 CONFIG="${PROXY_DIR}/litellm-proxy-config.yaml"
 LITELLM_PID_FILE="/tmp/litellm-advanced.pid"
 LITELLM_PORT=15721
+ROUTING_CHECK="${DEPLOY_DIR}/deploy-lib/verify_routing_check.py"
 
 kill_proxy_on_port() {
     # Kill ANY process on the proxy port, not just the one in the PID file.
@@ -91,7 +92,7 @@ verify_routing() {
         -d "{
             \"model\": \"${test_model}\",
             \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}],
-            \"max_tokens\": 4
+            \"max_tokens\": 64
         }" \
         "http://localhost:${LITELLM_PORT}/v1/chat/completions" 2>/dev/null) || true
 
@@ -100,24 +101,20 @@ verify_routing() {
         return 1
     fi
 
+    # 判定外置到 verify_routing_check.py（可单测）。旧版只看 message.content，
+    # 而推理模型的 token 会先全落在 reasoning_content 上 ⇒ 假阴性（2026-10-20）。
     local result
-    result=$(echo "$response" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin)
-    content = data.get('choices',[{}])[0].get('message',{}).get('content','')
-    if content:
-        print('OK')
-    else:
-        print('NO_CONTENT')
-except:
-    err = data.get('error',{}).get('message','UNKNOWN')
-    print(f'ERROR: {err[:120]}')
-" 2>/dev/null) || echo "PARSE_FAIL"
+    result=$(printf '%s' "$response" | EXPECTED_MODEL="$test_model" \
+        python3 "$ROUTING_CHECK" 2>/dev/null) || result="PARSE_FAIL"
 
     if [[ "$result" == "OK" ]]; then
         echo "  Routing test passed (model: $test_model)"
         return 0
+    elif [[ "$result" == MISMATCH* ]]; then
+        echo "  ERROR: Routing points at the WRONG model — ${result#MISMATCH }"
+        echo "  Requested: $test_model | Backend: localhost:${backend_port}"
+        grep -E 'model_name|model:|api_base' "$CONFIG" 2>/dev/null | head -10
+        return 1
     else
         echo "  WARNING: Routing test failed — $result"
         echo "  Model: $test_model | Backend: localhost:${backend_port}"

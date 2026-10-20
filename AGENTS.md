@@ -430,6 +430,11 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 - **NEVER trust the PID file** to determine if the proxy is running. Always use `fuser 15721/tcp`.
 - **Always verify routing end-to-end**. A 200 on `/health` or `/v1/models` does NOT mean routing works.
+- **判定的两层是「身份 + 有没有出词」**（`deploy-lib/verify_routing_check.py`）：
+  响应自报的 `model` 必须等于请求的 `model`（这才是 routing），且 `content` /
+  `reasoning_content` / `thinking_blocks` / `usage.completion_tokens` 任一非空。
+  **不要只看 `content`** —— 推理模型会把 token 预算先花在 `reasoning_content` 上，
+  旧判定因此在 2026-10-20 把好链路判成坏的（假阴性 → 会被回滚）。
 - **The template `model_name` is intentionally hardcoded**. `Qwen3.6-27B-FP8` in `litellm-proxy-config.template.yaml` is a fixed alias — it's the name agents use to request the model. The backend routing (`litellm_params.model`) uses `__CURRENT_MODEL__` which is replaced dynamically.
 - **When debugging proxy issues**, check: (1) what's on port 15721 (`fuser`), (2) what config LiteLLM loaded (`/tmp/litellm-advanced.log`), (3) send a real request through the proxy, not just health checks.
 - **`anthropic/` prefix and `api_base` must be changed together**. The template uses `anthropic/__CURRENT_MODEL__` with `api_base: http://localhost:{{BACKEND_PORT}}` (no trailing `/v1`). LiteLLM's anthropic handler appends `/v1/messages` automatically. Changing the prefix without adjusting `api_base` (or vice versa) causes 404 errors on all requests.
