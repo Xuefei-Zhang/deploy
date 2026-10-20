@@ -29,7 +29,8 @@ Claude Code → cc-switch-proxy (15721) → vLLM (9070) → GPU
 deploy/
 ├── model-deploy/            # Unified deployment CLI (start/stop/status/list) + TUI
 │   ├── models/*.yaml       #   ← single source of truth for all deployment artifacts
-│   ├── config.yaml          #   (generated view — do not edit by hand)
+│   ├── config.yaml          #   (TUI/deploy registry — hand-maintained, NOT generated;
+│   │                        #    gated by tests/test_config_registry.py)
 │   └── generate-artifacts.py  # YAML → start.sh/service/e2e/proxy profile
 ├── proxy-switch/            # Health check framework + LiteLLM proxy
 ├── vllm-prod/               # vLLM + Qwen3.6-27B-FP8 (primary Claude Code model)

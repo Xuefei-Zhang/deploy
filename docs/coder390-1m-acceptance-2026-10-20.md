@@ -325,6 +325,22 @@ sglang_coder390_1m stop && sglang_coder390_mixed start
 curl -s http://127.0.0.1:9070/v1/models   # 应回到 max_model_len=262144
 ```
 
+### 9.1 用 TUI 切换（2026-10-20 补）
+
+```bash
+deploy-tui        # 按 P 打开 profile 选择器
+#   sglang-coder390-mixed-prod   262K 生产
+#   sglang-coder390-1m-prod      1M（互斥，同一个 9070）
+```
+
+选中 1M 后 deploy：TUI 会先 Stop other profiles（停 mixed → 写 desired-state=stopped，
+watchdog 加载期间不会插手），再清端口、启动、等 `/v1/models` 就绪（600 s 门）。
+
+⚠️ 这条链路**曾经在 TUI 里不存在**：`models/*.yaml` 只驱动生成物，TUI/`deploy`
+读的是 `model-deploy/config.yaml` 的手写条目。已补条目并加门禁
+`tests/test_config_registry.py`（条目齐备 + start_script 存在 + pattern 能匹配
+自己那条真实 cmdline + 与 mixed 的 pattern 互不命中）。
+
 ## 10. 未做 / 边界
 
 - 未做 1M **质量**评测（needle 只证明"能取回中段信息"，不证明推理与代码能力；
