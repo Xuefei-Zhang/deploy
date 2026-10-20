@@ -100,10 +100,11 @@ jobs:
 
       # 门 0（长上下文 RoPE 配置正确性）：纯逻辑层不依赖 torch/sglang，
       # 所以它在云 runner 上也能编译/单测 —— 这是设计约束，不是巧合。
-      - name: Python syntax check (rope config gate)
+      - name: Python syntax check (rope config gate + longctx config generator)
         run: |
           python3 -m py_compile scripts/rope_config_gate.py
-          echo "✅ rope config gate compiles"
+          python3 -m py_compile scripts/make_longctx_config.py
+          echo "✅ rope config gate + longctx generator compile"
 
       - name: Run pure-unit tests (never touch 9070/15721)
         run: |
@@ -161,6 +162,15 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE"
           python3 -m pytest tests/test_chain_identity.py -v --tb=short
+
+      # 长上下文 config 生成器的回归网（2026-10-20 事故）：
+      # --json-model-override-args 是浅 setattr，会把 text_config 整体替换
+      # （34 键 → 1），启动崩在 draft 的 get_hf_text_config。
+      # 这里钉死「生成结果保留全部键 + 只改 3 个 rope 键 + 结构不满足就 REFUSED」。
+      - name: Run long-context config generator tests
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_longctx_config.py -v --tb=short
 
   # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
   prod-chain:

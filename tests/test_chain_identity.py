@@ -194,23 +194,50 @@ class TestNewChainPattern:
             "watchdog 会把生产记成 1M，e2e teardown 的 pkill 也会打到生产"
         )
 
-    def test_1m_pattern_is_longer_than_sibling_pattern(self):
-        """最长胜：本链路的 pattern 必须比兄弟长，否则会被兄弟抢走。"""
+    def test_patterns_are_mutually_exclusive(self):
+        """兄弟互斥：各自只命中自己（长度不再是判据，路径前缀让它们分叉）。"""
         own = PROFILES[NEW_CHAIN]["model"]["pgrep_pattern"]
-        sibling = PROFILES[SIBLING_PAIR[0]]["model"]["pgrep_pattern"]
-        assert len(own) > len(sibling)
+        sib = PROFILES[SIBLING_PAIR[0]]["model"]["pgrep_pattern"]
+        assert re.search(own, CMDLINES[NEW_CHAIN])
+        assert not re.search(own, CMDLINES[SIBLING_PAIR[0]])
+        assert re.search(sib, CMDLINES[SIBLING_PAIR[0]])
+        assert not re.search(sib, CMDLINES[NEW_CHAIN])
 
-    def test_1m_pattern_discriminator_exists_only_in_this_chain(self):
-        """判别子必须是「只有本链路才有的结构特征」，不是可调值。"""
+    def test_1m_pattern_anchors_the_shadow_model_dir(self):
+        """判别子 = 影子模型目录（结构特征）。
+
+        为什么不是这些（都试过/分析过）：
+          · 检查点路径 —— 与生产完全相同 → "stop" 会停生产；
+          · "--port 9070 --tp-size 1 " —— 实测命中在跑的生产；
+          · --kv-cache-dtype —— 是生产 --speculative-draft-kv-cache-dtype 的子串；
+          · --context-length —— 可调值，验收期会变；
+          · --json-model-override-args —— 2026-10-20 已废弃（浅 setattr 会整体
+            替换 text_config，启动即崩）。
+        影子目录是本链路独有的结构产物，且与任何调参无关。
+        """
         pat = PROFILES[NEW_CHAIN]["model"]["pgrep_pattern"]
-        assert "--json-model-override-args" in pat
-        sibling_cl = CMDLINES[SIBLING_PAIR[0]]
-        assert "--json-model-override-args" not in sibling_cl
-        # 值锚点（验收期会调）+ 子串陷阱（生产的 --speculative-draft-kv-cache-dtype
-        # 里也含 "kv-cache-dtype"）都不该出现在判别子里
+        shadow = PROFILES[NEW_CHAIN]["sglang"]["shadow_model_dir"]
+        assert shadow, "1M profile 必须有 sglang.shadow_model_dir"
+        assert shadow in pat, f"判别子必须锚定影子目录 {shadow}"
+        assert shadow not in CMDLINES[SIBLING_PAIR[0]]
         for fragile in ("--context-length", "--mem-fraction-static",
-                        "--mamba-full-memory-ratio", "--kv-cache-dtype"):
-            assert fragile not in pat, f"{fragile} 是可调值/子串陷阱，不能做判别子"
+                        "--mamba-full-memory-ratio", "--kv-cache-dtype",
+                        "--json-model-override-args"):
+            assert fragile not in pat, f"{fragile} 是可调值/子串陷阱/废弃机制，不能做判别子"
+
+    def test_legacy_override_mechanism_is_gone_everywhere(self):
+        """报废的机制不许从任何门缝里回来（YAML / 生成物 / 模板）。"""
+        profile = PROFILES[NEW_CHAIN]
+        assert "json_model_override_args" not in profile["sglang"]
+        start_sh = os.path.join(ROOT, profile["folder"], "start.sh")
+        body = open(start_sh).read()
+        assert "--json-model-override-args" not in body.replace(
+            "不用 --json-model-override-args", "").replace(
+            "--json-model-override-args（", ""), (
+            "生成的 start.sh 里仍有 --json-model-override-args（只允许注释里提到）")
+        # 影子目录必须真的被用作 --model-path
+        assert "--model-path \"$SERVE_MODEL_PATH\"" in body
+        assert "make_longctx_config.py" in body
 
     def test_generated_kill_patterns_do_not_match_the_sibling(self):
         """同一个 pattern 也流进 e2e 的 force_kill_pattern（pkill 用）。

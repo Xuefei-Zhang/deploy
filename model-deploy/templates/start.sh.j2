@@ -56,13 +56,32 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
   echo "WARN: torch version $TORCH_VER does not match cu130"
 fi
 # ─────────────────────────────────────────────────────────────
+{% if sglang.shadow_model_dir %}
+# 模型路径：长上下文 profile 用「影子模型目录」
+# ─────────────────────────────────────────────────────────────
+# 不用 --json-model-override-args: transformers PretrainedConfig.update() 是浅
+# setattr，{"text_config": {...rope...}} 会把 text_config **整体替换**
+# （实测 34 键 → 1 键）。主模型因此丢结构参数，DFlash2 草稿 config 也被污染，
+# 启动时直接崩在草稿的配置解析:
+#   AttributeError: 'PreTrainedConfig' object has no attribute
+#                   'max_position_embeddings'
+# 正确做法: 把「完整 config（只改 rope_parameters 三个键）」落成真文件，其余
+# 条目 symlink 到检查点，--model-path 指影子目录。草稿模型走自己的路径，
+# 完全不受影响。生成器: scripts/make_longctx_config.py（幂等）
+SERVE_MODEL_PATH="{{ sglang.shadow_model_dir }}"
+python3 "$(cd "$(dirname "$0")" && pwd)/../scripts/make_longctx_config.py" \
+    --base "{{ model.path }}/config.json" \
+    --out "$SERVE_MODEL_PATH/config.json" \
+    --context-length {{ sglang.context_length }} \
+    --shadow-from "{{ model.path }}" || exit 1
+{% endif %}
 {% if sglang.allow_longer_context %}
 # context_length 超过 checkpoint 原生 max_position_embeddings 时必须显式放行。
-# ⚠️ 该 env 只放行长度，**不会**把 native RoPE 变成 YaRN —— YaRN 由
-# --json-model-override-args 提供。两者缺一不可：
-#   缺 env  → ModelConfig._derive_context_length 直接 ValueError 拒绝启动（响）
-#   缺 override → 启动了但位置编码仍是 native（静默错，见
-#                 docs/coder390-1m-enablement-plan-2026-10-19.md §3）
+# ⚠️ 该 env 只放行长度，**不会**把 native RoPE 变成 YaRN —— YaRN 由上面影子目录
+# 里 config.json 的 rope_parameters 提供。两者缺一不可：
+#   缺 env    → ModelConfig._derive_context_length 直接 ValueError 拒绝启动（响）
+#   缺 shadow → 启动了但位置编码仍是 native（静默错，见
+#               docs/coder390-1m-enablement-plan-2026-10-19.md §3）
 # 门禁：scripts/rope_config_gate.py
 export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1
 {% endif %}
@@ -135,14 +154,17 @@ exec "$BUILD_DIR/bin/llama-server" \
 {% elif engine.type == 'sglang' %}
 guard_port9070 "{{ id }}" || exit 1
 sglang serve \
+{% if sglang.shadow_model_dir %}
+  --model-path "$SERVE_MODEL_PATH" \
+{% else %}
   --model-path "{{ model.path }}" \
+{% endif %}
   --host {{ network.host }} \
   --port {{ network.port }} \
   --tp-size {{ sglang.tp_size }} \
   --mem-fraction-static {{ sglang.mem_fraction_static }} \
   --context-length {{ sglang.context_length }} \
-{% if sglang.json_model_override_args %}  --json-model-override-args '{{ sglang.json_model_override_args | tojson }}' \
-{% endif %}  --trust-remote-code \
+  --trust-remote-code \
   --served-model-name {{ model.served_name }} \
 {% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
 {% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \

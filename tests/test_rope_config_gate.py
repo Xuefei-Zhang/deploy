@@ -28,6 +28,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPTS = os.path.join(ROOT, "scripts")
 sys.path.insert(0, SCRIPTS)
 
+import make_longctx_config as ML  # noqa: E402
 import rope_config_gate as G  # noqa: E402
 
 # ──────────────────────────────────────────────────────────────
@@ -47,6 +48,24 @@ NATIVE_ROPE_PARAMS = {
 }
 NATIVE_MAX_POSITION = 262144
 NATIVE_EXPECTED = {k: v for k, v in NATIVE_ROPE_PARAMS.items() if k != "type"}
+
+# 冻结的原生 text_config（只保留生成器关心的键 + 两个结构键用于「键不丢」断言）
+NATIVE_TEXT_CONFIG = {
+    "hidden_size": 5120,
+    "num_hidden_layers": 64,
+    "num_attention_heads": 40,
+    "num_key_value_heads": 4,
+    "head_dim": 256,
+    "layer_types": ["full_attention"] * 4,
+    "max_position_embeddings": NATIVE_MAX_POSITION,
+    "rope_parameters": dict(NATIVE_ROPE_PARAMS),
+}
+
+
+def frozen_base_config():
+    """最小可用的完整 config（结构同检查点：text_config 嵌套）。"""
+    return {"model_type": "qwen3_5", "text_config": dict(NATIVE_TEXT_CONFIG)}
+
 
 # 「贴对了」的完整 override（7 key）
 FULL_OVERRIDE = G.expected_rope_params(NATIVE_ROPE_PARAMS, NATIVE_MAX_POSITION, 4.0)
@@ -78,6 +97,13 @@ def facts_1m(**over):
         draft={"polluted": True, "clean_text_type": "NoneType",
                "polluted_text_type": "dict"},
         num_draft_tokens_explicit=True,
+        # 影子目录机制（2026-10-20 起）
+        shadow_model_dir="/tmp/shadow-1m",
+        legacy_override=None,
+        text_config_keys_native=34,
+        text_config_keys_effective=34,
+        hf_text_config_ok=True,
+        shadow_current=True,
     )
     f.update(over)
     return f
@@ -415,31 +441,49 @@ class TestProfileYamlIsConsistent:
     def test_profile_exists(self):
         assert os.path.isfile(PROFILE_1M)
 
-    def test_context_length_is_native_times_factor(self, profile):
+    def test_uses_shadow_model_dir_not_legacy_override(self, profile):
+        """机制必须是影子目录：浅 setattr 的 override 会整体替换 text_config。"""
         sglang = profile["sglang"]
-        params = sglang["json_model_override_args"]["text_config"]["rope_parameters"]
-        assert params["factor"] * NATIVE_MAX_POSITION == sglang["context_length"]
-        # 冻结的 fixture 断言原生值没变（变了就该重新核对整份 profile）
+        assert sglang.get("shadow_model_dir"), "长上下文必须走 shadow_model_dir"
+        assert "json_model_override_args" not in sglang, (
+            "--json-model-override-args 会把 text_config 整体替换（34 键→1），"
+            "2026-10-20 实测启动即崩，不许回来"
+        )
+
+    def test_context_length_is_native_times_integer_factor(self, profile):
+        ctx = profile["sglang"]["context_length"]
+        assert ctx % NATIVE_MAX_POSITION == 0
+        assert ctx // NATIVE_MAX_POSITION == 4
+
+    def test_generated_config_is_complete_yarn(self, profile):
+        """生成器产出的 rope_parameters 必须 7 key 齐、且非 rope 值照抄原生。"""
+        cfg = ML.build_longctx_config(frozen_base_config(),
+                                      profile["sglang"]["context_length"])
+        params = cfg["text_config"]["rope_parameters"]
+        for key in ("rope_type", "factor", "original_max_position_embeddings",
+                    "rope_theta", "mrope_interleaved", "mrope_section",
+                    "partial_rotary_factor"):
+            assert key in params, f"生成的 rope_parameters 缺 {key}"
+        assert params["rope_type"] == "yarn"
+        assert params["factor"] == 4.0
         assert params["original_max_position_embeddings"] == NATIVE_MAX_POSITION
-
-    def test_override_is_complete(self, profile):
-        params = profile["sglang"]["json_model_override_args"]["text_config"][
-            "rope_parameters"]
-        for key in G.OVERRIDE_ROPE_KEYS:
-            assert key in params, f"profile override 缺 {key}"
-
-    def test_override_matches_checkpoint_native_values(self, profile):
-        params = profile["sglang"]["json_model_override_args"]["text_config"][
-            "rope_parameters"]
         for key in ("rope_theta", "mrope_interleaved", "mrope_section",
                     "partial_rotary_factor"):
             assert params[key] == NATIVE_ROPE_PARAMS[key], key
 
+    def test_generation_preserves_every_text_config_key(self, profile):
+        """这就是 2026-10-20 那个 bug 的回归网：键一个都不能少。"""
+        base = frozen_base_config()
+        cfg = ML.build_longctx_config(base, profile["sglang"]["context_length"])
+        assert set(cfg["text_config"]) == set(base["text_config"])
+        assert len(cfg["text_config"]) == len(base["text_config"])
+        assert cfg["text_config"]["max_position_embeddings"] == NATIVE_MAX_POSITION
+
     def test_profile_audits_as_pass_offline(self, profile):
-        """用 profile 的 override + 冻结原生 fixture 复算：应 PASS。"""
-        params = profile["sglang"]["json_model_override_args"]["text_config"][
-            "rope_parameters"]
+        """用生成的 rope 参数 + 冻结原生 fixture 复算：应 PASS（云 runner 可跑）。"""
         ctx = profile["sglang"]["context_length"]
+        params = ML.build_longctx_config(frozen_base_config(), ctx)[
+            "text_config"]["rope_parameters"]
         spec = profile["sglang"]["speculative"]
         checks = G.audit(dict(
             facts_1m(),

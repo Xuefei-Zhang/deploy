@@ -12,4 +12,14 @@ if [ ! -f "$E2E_FRAMEWORK" ]; then
     exit 1
 fi
 
+{% if sglang is defined and sglang.shadow_model_dir %}
+# 长上下文 profile: e2e 框架自己拉起进程，不经过 start.sh，所以影子模型目录
+# 必须在这里先建好（完整 config + symlink），否则被测进程用原生 config 起，
+# context-length 超原生 max 时位置编码仍是 native。
+python3 "$SCRIPT_DIR/../scripts/make_longctx_config.py" \
+    --base "{{ model.path }}/config.json" \
+    --out "{{ sglang.shadow_model_dir }}/config.json" \
+    --context-length {{ sglang.context_length }} \
+    --shadow-from "{{ model.path }}"
+{% endif %}
 exec python3 "$E2E_FRAMEWORK" --profile {{ id }} "$@"

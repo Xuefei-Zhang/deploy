@@ -15,26 +15,29 @@
 #       live production chain over: 9070 must be free (i.e. production was
 #       deliberately stopped and a restore target recorded) before we start.
 #
-#   [B] MODEL_PATH_PGREP = "--json-model-override-args", NOT the model-path
-#       substring "Coder390-EfficientThink" used by the sibling wrapper, and
-#       NOT a shared prefix, and NOT "Coder390-EfficientThink".
-#       Both chains serve the identical model directory on the identical port,
-#       9070, and their command lines differ ONLY in tunable values
-#       (--mem-fraction-static / --context-length / --mamba-full-memory-ratio).
-#       So:
-#         · the path substring matches EITHER process — "stop" would stop
-#           production from the 1M CLI;
-#         · any pattern built from the shared prefix + tunable values matches
-#           production too (measured 2026-10-19: "... --port 9070 --tp-size 1 "
-#           matches the LIVE production process);
-#         · "--context-length 1048576" is unique but is this profile's *defining
-#           value* (may be tuned during acceptance) and is not contiguous with
-#           the engine prefix, so it would lose longest-match to the sibling.
-#       "--json-model-override-args" exists only in this chain's command line
-#       (it *is* the structural mark of a context-extended chain) and survives
-#       any tuning. The YAML pgrep_pattern uses the same discriminator (see the
-#       profile's 身份消歧 comment); the invariant "exactly one profile matches
-#       a given cmdline" is locked by tests/test_chain_identity.py.
+#   [B] MODEL_PATH_PGREP = the SHADOW MODEL DIR, NOT the checkpoint path.
+#       Both chains serve the same checkpoint on the same port (9070) and their
+#       command lines differ only in tunable values, so any path-based or
+#       tunable-value-based pattern matches EITHER process:
+#         · the checkpoint path substring matches production too — "stop" would
+#           stop production from the 1M CLI;
+#         · "... --port 9070 --tp-size 1 " *did* match live production
+#           (measured 2026-10-19);
+#         · "--context-length 1048576" is this profile's defining value (may be
+#           tuned during acceptance) and is not contiguous with the engine
+#           prefix, so it loses longest-match to the sibling.
+#       The shadow model dir (--model-path .../sglang-coder390-1m-prod/model-1m)
+#       is a *structural* mark: this chain is the only one that can have it,
+#       because only a context-extended chain needs a derived config. It also
+#       survives any tuning of mem-fraction/context/mamba ratios.
+#       History: the first discriminator was "--json-model-override-args"
+#       (2026-10-19) — that mechanism was dropped on 2026-10-20 because
+#       transformers' PretrainedConfig.update() is a shallow setattr and
+#       replaced text_config wholesale (34 keys -> 1), crashing the draft
+#       config load. See model-deploy/models/sglang-coder390-1m-prod.yaml.
+#       The YAML pgrep_pattern uses the same discriminator; the invariant
+#       "exactly one profile matches a given cmdline" is locked by
+#       tests/test_chain_identity.py.
 #
 #   [C] KV CAPACITY REPORT. After ready, the startup log's
 #       max_total_num_tokens is printed with a ✓/✗ against 1,048,576. That
@@ -60,7 +63,7 @@ PORT=9070
 SERVICE_NAME="sglang-coder390-1m"
 PROFILE_ID="sglang-coder390-1m-prod"
 MODEL_NAME="Qwen3.8-27B-Coder390-W4A4-W8A8 1M (SGLang + DFlash2, YaRN 4.0)"
-MODEL_PATH_PGREP="--json-model-override-args"
+MODEL_PATH_PGREP="/sglang-coder390-1m-prod/model-1m"
 LOG_FILE="$HOME/deploy/logs/sglang-coder390-1m/serve.log"
 TARGET_TOKENS=1048576
 

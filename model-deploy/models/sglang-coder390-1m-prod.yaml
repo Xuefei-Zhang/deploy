@@ -77,7 +77,14 @@ model:
   # 本链路，也就是**把生产换成 1M**。这不是显示问题，是事故。
   # 回归网：tests/test_chain_identity.py（对每条真实 cmdline 验证「只有一个
   # profile 命中」）。
-  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9070 .*--json-model-override-args"
+  # 判别子 = 影子模型目录（结构特征，不是可调值）。历史上的两个坑：
+  #   ① 用 "--port 9070 --tp-size 1 " 收尾 → 实测命中在跑的生产进程
+  #      （watchdog last-healthy-wins 会把生产记成 1M；e2e 的
+  #      force_kill_pattern 会 pkill 掉生产）
+  #   ② 用 --kv-cache-dtype / --context-length 当判别子 → 前者是生产
+  #      profile 里 --speculative-draft-kv-cache-dtype 的子串，后者是可调值
+  # 影子目录路径只有本链路才有，且与生产 --model-path 前缀不同。
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m --host 0.0.0.0 --port 9070 "
 
 # ── Service identity ────────────────────────────────────────
 
@@ -143,7 +150,10 @@ sglang:
   #   ③ 继续降 mamba_full_memory_ratio（0.5）
   # ⚠️ 不许把「8 并发」当作 1M 的能力: 1M 下并发必然是 1，保持与生产同值
   #    只是为了单变量对比。
-  mem_fraction_static: 0.86
+  ## 0.86→0.88（2026-10-20 实测校准）：0.86 时 max_total_num_tokens=963,180，
+  # 把 mamba 份额降到 0.45 只多拿到 28,636（991,816）—— mamba 池占比很小，
+  # 真正的大头在 static 总预算。+0.02 ≈ +1.96 GiB ≈ +64K token ⇒ 目标 1.09M。
+  mem_fraction_static: 0.88
 
   # ── 1M 上下文（本 profile 的存在理由）────────────────────
   # = text_config.max_position_embeddings(262144) × factor(4.0)。
@@ -155,32 +165,33 @@ sglang:
   # 两处，同源同一个 YAML key。语义见模板注释：env 只放行长度，不提供 YaRN。
   allow_longer_context: true
 
-  # ── YaRN override（replacement 语义，7 个 key 一个都不能少）──
-  # 由 sglang.srt.configs.model_config 的 --json-model-override-args 施加到
-  # HF text config 上。检查点原生 text_config 里 rope_theta 与
-  # partial_rotary_factor 都在（top-level 也有 partial_rotary_factor），
-  # 而 rope_scaling 不存在 → 必须由这里提供完整 rope_parameters。
+  # ── YaRN：影子模型目录（不要改回 --json-model-override-args）──────
+  # 2026-10-20 实测结论：--json-model-override-args 走 transformers
+  # PretrainedConfig.update()，那是**浅 setattr** —— {"text_config": {...}}
+  # 会把 text_config **整体替换**（原生 34 个键 → 只剩 1 个 rope_parameters）。
+  # 后果不是「位置编码偏一点」，而是启动即崩：
+  #   主模型丢 hidden_size/num_hidden_layers（本来也加载不了），且更早触发
+  #   DFlash2 草稿 config 解析 —— 草稿本来没有 text_config，被塞进一个只含
+  #   rope_parameters 的 dict 后 get_hf_text_config() 会把它
+  #   PretrainedConfig(**dict) 化，transformers 的 yarn 校验再读
+  #   max_position_embeddings：
+  #     AttributeError: 'PreTrainedConfig' object has no attribute
+  #                     'max_position_embeddings'
+  #   （真实日志 logs/sglang-coder390-1m/serve.log，2026-10-20 15:42）
   #
-  # ⚠️ transformers 5.12.1 的 PretrainedConfig.update 是**浅 setattr**，
-  #    嵌套 dict 是整体替换而不是递归合并（sglang 侧
-  #    utils/hf_transformers/config.py:324-336 也不做递归合并，
-  #    上游 PR #27983 未进本地构建）。所以:
-  #      - 少写 rope_theta       → base 静默变 1e4（位置编码错，不报错）
-  #      - 只写 yarn 三元组      → mrope_section 丢失 → 退化成 1-D
-  #                                YaRNScalingRotaryEmbedding（mrope 静默失效）
-  #      - 少写 partial_rotary_factor → 旋转维度错
-  #    门 0 会逐 key 校验，并把「从检查点原生参数生成的完整 override」打出来
-  #    （--print-override），改这里时用它对照。
-  json_model_override_args:
-    text_config:
-      rope_parameters:
-        rope_type: yarn
-        factor: 4.0
-        original_max_position_embeddings: 262144
-        rope_theta: 10000000
-        mrope_interleaved: true
-        mrope_section: [11, 11, 10]
-        partial_rotary_factor: 0.25
+  # 所以改成：由 scripts/make_longctx_config.py 从检查点原生 config.json
+  # 派生**完整** config（只改 rope_parameters 的三个键：rope_type/factor/
+  # original_max_position_embeddings），落成影子目录里的真文件，其余条目
+  # symlink 回检查点，--model-path 指影子目录。
+  #   - 主模型：34 个键原样保留（生成器断言）
+  #   - 草稿模型：走自己的 model path，**零污染**
+  #   - max_position_embeddings 保持 262144（YaRN 覆盖它，不是改它）
+  #   - 不需要引擎补丁，也不需要写检查点目录（冻结产物保持只读）
+  # 生成器幂等（每次 start 重算），可 --check 比对：
+  #   python3 scripts/make_longctx_config.py \
+  #     --base "$MODEL_PATH/config.json" --out <此目录>/config.json \
+  #     --context-length 1048576 --shadow-from "$MODEL_PATH" --check
+  shadow_model_dir: /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m
 
   # 1M 的硬前提：bf16 KV 需要 64 GiB/序列，装不下。
   # 门 0 不校验它；质量影响由验收 §5 A/B#4 覆盖。
@@ -192,7 +203,13 @@ sglang:
   schedule_policy: fcfs
   max_running_requests: 8
   chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
-  mamba_full_memory_ratio: 0.6  # 0.8→0.6：1M 的 KV 池需要更多份额（推导见上）
+  ## 0.8→0.6→0.45（2026-10-20 实测校准）
+  # 0.6 时实测 max_total_num_tokens=963,180（KV 池 29.4 GiB），差 1,048,576 的 8.2%。
+  # KV 份额 = 1/(1+ratio)，rest 不变 ⇒ 要 1,048,576 需 share≈68% ⇒ ratio≈0.45。
+  # 选它而不是把 mem_fraction_static 提到 0.90：总预留不变，留给激活/cuda graph
+  # 的 ~11.5 GiB 不动（1M prefill 的激活峰值不可压缩）。
+  # 代价：mamba 状态槽变少（8×0.45≈3 个）——1M 下并发必然是 1，够用。
+  mamba_full_memory_ratio: 0.45
   mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
   # config.json 明示 float32。2026-10-14 A/B#1 实测 bfloat16 为负优化
   # （solo 88.1→68.7, c4 224.6→187.1）。保持与生产一致。
@@ -214,10 +231,10 @@ sglang:
   # watchdog 会误判卡死自杀；调大到 900s（内核缓存落盘后不需要）。
   watchdog_timeout: 900
   # ── 投机解码: DFlash2 (与包内 MTP 互斥) ──────────────────
-  # ⚠️ num_draft_tokens 必须**显式**保留: override 里的 text_config 一并进了
-  #    DFlash2 草稿 config 加载路径（arg_groups/speculative_hook.py:355,855-858），
-  #    草稿 config 本来没有 text_config，被塞进去是个 dict（实测），
-  #    依赖默认值推理的地方可能因此取到错的分支。显式值让行为不依赖默认。
+  # num_draft_tokens **显式**写死（不依赖默认值）：1M 下草稿步数是吞吐/
+  # 验收率的直接变量，A/B 时必须是个写在纸面上的数，不能随引擎默认漂移。
+  # 注：影子目录方案下草稿 config 完全独立，不再有「被 target override 污染」
+  # 这条路（2026-10-20 之前的方案会）。
   speculative:
     algorithm: DFLASH
     draft_model_path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8/DFlash2-FP8

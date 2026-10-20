@@ -362,6 +362,71 @@ def check_draft(draft: Optional[dict],
                  "（本脚本无法离线复算该分支，需看启动日志）")
 
 
+def check_mechanism(shadow_model_dir: Optional[str],
+                    legacy_override: Optional[dict],
+                    target_context: int, native_max: int) -> Check:
+    """机制选择：长上下文只能走影子目录，不能走 --json-model-override-args。
+
+    2026-10-20 实测：后者是 transformers PretrainedConfig.update()（浅 setattr），
+    把 text_config 整体替换（34 键 → 1 键），启动即崩。这条检查的意义是
+    「别再悄悄回去」。
+    """
+    if legacy_override:
+        return Check("mechanism", FAIL,
+                     "profile 仍在使用 --json-model-override-args",
+                     "该机制会整体替换 text_config（实测 34 键→1），启动崩在 draft 的 "
+                     "get_hf_text_config；改用 sglang.shadow_model_dir + "
+                     "scripts/make_longctx_config.py")
+    if native_max and target_context > native_max and not shadow_model_dir:
+        return Check("mechanism", FAIL,
+                     f"context_length {target_context} > 原生 {native_max}，但无影子目录",
+                     "补 sglang.shadow_model_dir：否则 YaRN 无处落地（能启动但仍是 native RoPE）")
+    if shadow_model_dir:
+        return Check("mechanism", PASS, f"影子模型目录: {shadow_model_dir}")
+    return Check("mechanism", WARN, "未扩上下文且无 override → 机制检查不适用")
+
+
+def check_text_config_intact(native_keys: Optional[int],
+                             effective_keys: Optional[int]) -> Check:
+    """生效 text_config 的键数不能少于原生 —— 这是浅替换事故的直接指纹。"""
+    if not native_keys or not effective_keys:
+        return Check("text_config_intact", WARN, "未取得 text_config 键数")
+    if effective_keys < native_keys:
+        return Check("text_config_intact", FAIL,
+                     f"生效 text_config 只剩 {effective_keys}/{native_keys} 个键",
+                     "浅 setattr 把 text_config 整体替换了：主模型会丢 "
+                     "hidden_size/num_hidden_layers 等结构参数")
+    return Check("text_config_intact", PASS,
+                 f"text_config {effective_keys} 个键（原生 {native_keys}）")
+
+
+def check_text_config_resolvable(ok: Optional[bool],
+                                 error: Optional[str] = None) -> Check:
+    """get_hf_text_config() 必须不抛异常 —— 2026-10-20 的崩溃就发生在这里。"""
+    if ok is None:
+        return Check("text_config_resolvable", WARN, "未执行 get_hf_text_config()")
+    if not ok:
+        return Check("text_config_resolvable", FAIL,
+                     f"get_hf_text_config() 抛异常: {error or ''}",
+                     "真实崩溃路径：draft config 被塞入残缺 text_config 后 "
+                     "PretrainedConfig(**dict) 化，yarn 校验读 max_position_embeddings")
+    return Check("text_config_resolvable", PASS, "get_hf_text_config() 正常（与引擎同路径）")
+
+
+def check_shadow_current(current: Optional[bool],
+                         shadow_dir: Optional[str]) -> Check:
+    """影子 config 必须与「从检查点现算」的结果逐字节一致（防手改/防检查点漂移）。"""
+    if current is None:
+        return Check("shadow_config_current", WARN, "无影子目录 → 不适用")
+    if not current:
+        return Check("shadow_config_current", FAIL,
+                     f"{shadow_dir}/config.json 与派生结果不一致",
+                     "重跑 scripts/make_longctx_config.py --shadow-from <ckpt> "
+                     "（启动脚本每次都会重算，手改过的影子文件会被覆盖）")
+    return Check("shadow_config_current", PASS,
+                 "影子 config 与从检查点派生的结果逐字节一致")
+
+
 def audit(facts: dict) -> list[Check]:
     """纯函数：事实字典 → 检查清单。（tests/test_rope_config_gate.py 的主入口）"""
     target_context = int(facts["target_context"])
@@ -391,6 +456,13 @@ def audit(facts: dict) -> list[Check]:
         check_positive_test(facts.get("positive_ok"), facts.get("positive_ctx"),
                             target_context, expect_yarn),
         check_draft(facts.get("draft"), bool(facts.get("num_draft_tokens_explicit"))),
+        check_mechanism(facts.get("shadow_model_dir"), facts.get("legacy_override"),
+                        target_context, native_max),
+        check_text_config_intact(facts.get("text_config_keys_native"),
+                                 facts.get("text_config_keys_effective")),
+        check_text_config_resolvable(facts.get("hf_text_config_ok"),
+                                     facts.get("hf_text_config_error")),
+        check_shadow_current(facts.get("shadow_current"), facts.get("shadow_model_dir")),
     ]
     return checks
 
@@ -477,7 +549,8 @@ def _native_expectations(text, rope_params: dict) -> dict:
 
 def probe(model_path: str, override: Optional[dict], context_length: int,
           draft_path: Optional[str] = None,
-          expected_override: Optional[dict] = None) -> dict:
+          expected_override: Optional[dict] = None,
+          shadow_model_dir: Optional[str] = None) -> dict:
     """抽出 audit() 需要的事实。任何一步跑不起来都抛 ProbeUnavailable（→ REFUSED）。"""
     sg = _load_sglang()
     path = Path(model_path)
@@ -521,20 +594,59 @@ def probe(model_path: str, override: Optional[dict], context_length: int,
     except Exception:  # noqa: BLE001
         facts["negative_raises"] = None
 
-    # ── 生效配置（带 override）───────────────────────────────
-    if override:
+    # ── 生效配置 ──────────────────────────────────────────────
+    # 机制 A（现行）: 引擎 --model-path 指影子目录，config.json 是完整配置。
+    # 机制 B（历史）: --json-model-override-args —— 浅 setattr，整体替换
+    #   text_config。保留读取路径只为把它判成 FAIL（check_mechanism）。
+    facts["legacy_override"] = override
+    if shadow_model_dir:
+        if not Path(shadow_model_dir).is_dir():
+            raise ProbeUnavailable(
+                f"影子模型目录不存在: {shadow_model_dir}（先跑 "
+                f"scripts/make_longctx_config.py --shadow-from <ckpt>）")
+        facts["shadow_model_dir"] = shadow_model_dir
+        eff_cfg = sg["get_config"](shadow_model_dir, trust_remote_code=True)
+        # 影子 config 必须与「从检查点现算」的结果逐字节一致
+        try:
+            sys.path.insert(0, str(Path(__file__).resolve().parent))
+            from make_longctx_config import build_longctx_config, dumps
+            base_dict = json.loads((Path(model_path) / "config.json").read_text())
+            want = dumps(build_longctx_config(base_dict, context_length))
+            have = (Path(shadow_model_dir) / "config.json").read_text()
+            facts["shadow_current"] = (want == have)
+        except Exception as exc:  # noqa: BLE001
+            facts["shadow_current"] = None
+            facts["shadow_error"] = f"{type(exc).__name__}: {exc}"
+    elif override:
         eff_cfg = sg["get_config"](model_path, trust_remote_code=True,
                                    model_override_args=override)
     else:
         eff_cfg = sg["get_config"](model_path, trust_remote_code=True)
-    eff_text = sg["get_hf_text_config"](eff_cfg)
-    eff = _rope_facts(eff_cfg, sg)
+
+    facts["text_config_keys_native"] = len(native_text.to_dict())
+    # get_hf_text_config() 是 2026-10-20 的真实崩溃点。它抛异常不能变成
+    # REFUSED（那是「没测到」），而是要如实记成 FAIL 事实。
+    try:
+        eff_text = sg["get_hf_text_config"](eff_cfg)
+        facts["hf_text_config_ok"] = True
+        facts["text_config_keys_effective"] = len(eff_text.to_dict())
+    except Exception as exc:  # noqa: BLE001
+        facts["hf_text_config_ok"] = False
+        facts["hf_text_config_error"] = f"{type(exc).__name__}: {exc}"
+        facts["text_config_keys_effective"] = None
+        eff_text = getattr(eff_cfg, "text_config", None) or eff_cfg
+
+    try:
+        eff = _rope_facts(eff_cfg, sg)
+    except Exception as exc:  # noqa: BLE001
+        eff = {}
+        facts["effective_error"] = f"{type(exc).__name__}: {exc}"
     facts.update({
-        "effective_rope": eff["rope_params"],
-        "effective_max_position": eff["max_position"],
-        "rope_class": eff["rope_class"],
-        "base": eff["base"],
-        "cache_rows": eff["cache_rows"],
+        "effective_rope": eff.get("rope_params"),
+        "effective_max_position": eff.get("max_position"),
+        "rope_class": eff.get("rope_class"),
+        "base": eff.get("base"),
+        "cache_rows": eff.get("cache_rows"),
     })
 
     # ── 正向测试：override + env 放行 → 必须成功且等于目标 ──────
@@ -598,16 +710,19 @@ def load_profile(profile_id: str) -> dict:
 
 def profile_to_args(profile: dict) -> dict:
     sglang = profile.get("sglang") or {}
-    override = {"text_config": {"rope_parameters": sglang["json_model_override_args"]
-                                ["text_config"]["rope_parameters"]}} \
-        if sglang.get("json_model_override_args") else None
+    # 旧机制：只解析、不使用 —— 出现即 FAIL（见 check_mechanism）
+    legacy = sglang.get("json_model_override_args")
+    override = legacy if legacy else None
+    shadow = sglang.get("shadow_model_dir")
     spec = sglang.get("speculative") or {}
     return {
         "model_path": profile["model"]["path"],
         "context_length": int(sglang.get("context_length", 0)),
         "override": override,
-        "factor": ((override or {}).get("text_config", {})
-                   .get("rope_parameters", {}).get("factor", 4.0)),
+        "shadow_model_dir": shadow,
+        # factor 的权威来源是「生效的 rope_parameters」（probe 读出来），
+        # 不在 YAML 里另设一个可漂移的副本。
+        "factor": None,
         "draft_path": spec.get("draft_model_path"),
         "num_draft_tokens_explicit": spec.get("num_draft_tokens") is not None,
         "allow_longer_context": bool(sglang.get("allow_longer_context")),
@@ -626,6 +741,8 @@ def _print_report(profile_id: Optional[str], facts: dict, checks: list[Check]) -
           f"class={facts.get('native_rope_class')}")
     print(f"  目标       : context_length={facts.get('target_context')} "
           f"factor={facts.get('factor')}")
+    if facts.get("shadow_model_dir"):
+        print(f"  机制       : 影子模型目录 {facts.get('shadow_model_dir')}")
     print(f"  生效       : class={facts.get('rope_class')} base={facts.get('base')} "
           f"cache_rows={facts.get('cache_rows')}")
     print()
@@ -651,6 +768,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--factor", type=float, help="YaRN factor")
     ap.add_argument("--override-json", help="--json-model-override-args 的 JSON")
     ap.add_argument("--draft-model-path", help="草稿模型目录（观测草稿侧耦合）")
+    ap.add_argument("--shadow-dir", help="影子模型目录（长上下文的 --model-path）")
     ap.add_argument("--expect-config-sha", help="期望的 config.json sha256")
     ap.add_argument("--print-override", action="store_true",
                    help="打印从检查点原生参数生成的完整 override，然后退出")
@@ -669,6 +787,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         factor = args.factor or pa["factor"]
         draft_path = args.draft_model_path or pa["draft_path"]
         num_draft_explicit = pa["num_draft_tokens_explicit"]
+        shadow = args.shadow_dir or pa["shadow_model_dir"]
     else:
         if not args.model_path:
             ap.error("需要 --profile 或 --model-path")
@@ -679,6 +798,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             (override or {}).get("text_config", {}).get("rope_parameters", {}).get("factor", 4.0))
         draft_path = args.draft_model_path
         num_draft_explicit = True  # 手工模式下不评草稿风险
+        shadow = args.shadow_dir
 
     if args.print_override:
         # 只读检查点原生参数，生成完整 override
@@ -698,7 +818,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     try:
         facts = probe(model_path, override, context_length,
-                      draft_path=draft_path)
+                      draft_path=draft_path, shadow_model_dir=shadow)
     except ProbeUnavailable as exc:
         payload = {
             "profile": args.profile, "model_path": model_path,

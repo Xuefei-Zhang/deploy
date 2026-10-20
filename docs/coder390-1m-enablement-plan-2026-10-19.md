@@ -73,7 +73,15 @@ CPU 实测（`get_config` + `get_rope`，零 GPU 成本）：
 | C 全量 7 键（推荐） | `YaRNScalingMRotaryEmbedding` | 1e7 | 1048576 | ✅ 正确 |
 | D 保 mrope 但漏 `rope_theta` | `YaRNScalingMRotaryEmbedding` | **1e4** | 1048576 | 静默错（频率错） |
 
-**结论**：override 串必须写全。不能依赖任何"引擎会帮我合并"的假设。
+**结论（2026-10-19）**：override 串必须写全 7 个 key，不能依赖任何"引擎会帮我合并"的假设。
+
+**结论修正（2026-10-20，真机启动后作废）**：上表 C 行只保证了 **rope 参数**正确，没有保证
+**config 结构**正确。`{"text_config": {...}}` 这个容器本身就是被整体替换的对象 —— 7 键写得再全，
+`text_config` 里另外 27 个键（`hidden_size` / `num_hidden_layers` / `layer_types` …）一样会消失，
+服务**启动即崩**。完整经过与证据见 **§3.7**。这条机制已被放弃，现行实现是「完整 config 文件 + 影子
+模型目录」（§3.5）。上表仍有价值：它量化了"rope 参数少写 key"的静默错法，门 0 的对应判据保留。
+
+（历史形态，**不要再使用**：
 
 ```json
 {"text_config": {"rope_parameters": {
@@ -82,7 +90,7 @@ CPU 实测（`get_config` + `get_rope`，零 GPU 成本）：
   "mrope_section": [11, 11, 10], "partial_rotary_factor": 0.25}}}
 ```
 
-（512K 用 `factor: 2.0`、768K 用 `3.0`；其余键恒定。factor 与 context_length 必须成对，见验收文档 §6.2。）
+512K 用 `factor: 2.0`、768K 用 `3.0`；factor 与 context_length 必须成对，见验收文档 §6.2。）
 
 ### 3.2 三个条件必须同时成立
 
@@ -119,10 +127,71 @@ CPU 实测（`get_config` + `get_rope`，零 GPU 成本）：
   - `ci_status: disabled`（带注释）：本链路启动需要先 offload 生产，绝不许任何 CI 档位自动选中它；`disabled` 语义 = 显式选中即 exit 2。
 - **不碰 `model-deploy/config.yaml`**（已知在漂移的第二事实源）。
 - **一个 YAML 键渲染到两处**：`sglang.allow_longer_context: true` → `start.sh` 里 `export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1` **和** `service.j2` 的 systemd `Environment=`。只在一处写，避免"命令行有、systemd 没有"这类半生效。
-- **override 串写在 YAML**（`sglang.json_model_override_args`，dict → `| tojson` 渲染），**不手改生成物**；生成物由 `generate-artifacts.py` 产出。
-- **e2e 工具链同步扩展**：`e2e-test.py` 新增 `DeployConfig.env`（配置 → 进程环境）与 override 参数渲染。原因：e2e runner **自己拉起服务**，没有这条链路它无法启动一个"上下文超过原生 max"的 profile。
-- 与生产 profile 的差异**只有 1M 相关位**：`context_length`、`json_model_override_args`、`kv_cache_dtype`、`mem_fraction_static`、`mamba_full_memory_ratio`（§4）—— 干净的 A/B 单变量。
-- **生成器改动已落地并使全局门禁保持绿**：改完 `python3 model-deploy/generate-artifacts.py --check` exits 0，且对**其它所有 profile 零漂移**（模板改动向后兼容）。
+- **YaRN 的落地方式 = 影子模型目录**（`sglang.shadow_model_dir`），不是命令行 override：
+  - `scripts/make_longctx_config.py` 从**检查点原生 config.json** 派生完整 config，只把
+    `text_config.rope_parameters` 的 `rope_type/factor/original_max_position_embeddings` 改成 YaRN，
+    其余键（含 `max_position_embeddings`）逐字节保留；
+  - 影子目录里 `config.json` 是真文件，其余条目 symlink 回检查点；`--model-path` 指影子目录；
+  - `start.sh` **每次启动都重算**（幂等），因此不存在"影子 config 悄悄过期"；
+  - 草稿模型走它自己的 `draft_model_path`，**完全不受 target 配置影响**（§3.4 的污染问题从
+    "依赖显式参数规避"变成"结构上不存在"）。
+  - 为什么不用 `--decrypted-config-file`：它最终落到 transformers 的 `_get_config_dict`，只有
+    `pretrained_model_name_or_path` **本身是文件**时才直接用；给它一个绝对路径会被 `cached_file()`
+    当相对文件名解析，**静默回落到原生 config.json**（实测：`rope_type` 仍是 `default`）。
+    往检查点目录里写文件又不该做（冻结产物）。
+- **e2e 工具链同步扩展**：`e2e-test.py` 新增 `DeployConfig.env`（配置 → 进程环境）；
+  `e2e-test-config.j2` 的 `model_path` 指向影子目录，`e2e-test.sh.j2` 在拉起被测进程前先跑生成器。
+  原因：e2e runner **自己拉起服务**，既没有 `start.sh` 的生成步骤，也读不到 systemd 的 `Environment=`。
+- 与生产 profile 的差异**只有 1M 相关位**：`context_length`、`shadow_model_dir`、`kv_cache_dtype`、
+  `mem_fraction_static`、`mamba_full_memory_ratio`（§4）—— 干净的 A/B 单变量。
+- **生成器改动已落地并使全局门禁保持绿**：`generate-artifacts.py --check` exits 0，且对**其它所有 profile 零漂移**（模板改动向后兼容）。
+
+### 3.7 2026-10-20 首次真机启动：浅 setattr 把 `text_config` 整体替换，启动即崩
+
+这是本文档最重要的实测结论 —— 它证明 §3.1 那套「把 7 个 key 写全」的思路**从根上不成立**。
+
+**症状**（`logs/sglang-coder390-1m/serve.log`，16:41:51 起，7 秒后退出）：
+
+```
+Warning: User-specified context_length (1048576) is greater than the derived (262144).
+Scheduler hit an exception: Traceback (most recent call last):
+  ...
+  File ".../model_executor/model_runner_components/spec_aux_hidden_state.py", line 140, in _resolve_dflash_aux_hidden_state
+    draft_model_config = ModelConfig.from_server_args(...)
+  File ".../configs/model_config.py", line 497, in __init__
+    self.hf_text_config = get_hf_text_config(self.hf_config)
+  File ".../utils/hf_transformers/common.py", line 554, in get_hf_text_config
+    _converted = PretrainedConfig(**_sub)
+  File ".../transformers/modeling_rope_utils.py", line 882, in _validate_yarn_rope_parameters
+    implicit_factor = self.max_position_embeddings / original_max_position_embeddings
+AttributeError: 'PreTrainedConfig' object has no attribute 'max_position_embeddings'
+```
+
+**根因链**（每一环都实测过，不是推理）：
+
+1. `ModelConfig.from_server_args` 对**任何**模型都用同一个 `cfg.json_model_override_args`
+   （`configs/model_config.py:802`）——草稿模型也不例外；
+2. `PretrainedConfig.update()` 是**浅 setattr**（`configuration_utils.py:697-706`），
+   所以 `{"text_config": {...}}` 把 `text_config` **整体替换**。实测：原生 **34 键 → 1 键**；
+3. 草稿 config 本来**没有** `text_config`，被塞进一个只含 `rope_parameters` 的 dict；
+4. `get_hf_text_config()`（`common.py:546-556`）看到 dict 就 `PretrainedConfig(**_sub)` 化；
+5. transformers 的 yarn 校验要读 `max_position_embeddings` —— 那个临时对象上没有 → `AttributeError`。
+
+**为什么门 0 当时没拦住**：它只复算了 rope 参数（class/base/cache），没有断言
+「生效 config 的 `text_config` 键集合与原生一致」。rope 参数是对的，结构已经塌了 ——
+这是判据设计上的漏洞，不是疏忽。**教训：配置类门禁必须同时验值与容器。**
+
+**修法**（§3.5 的影子目录）+ 门 0 新增四条判据：
+
+| 新判据 | 拦的是什么 |
+|---|---|
+| `mechanism` | 又回去用 `--json-model-override-args`；或抬了 `context_length` 却没有影子目录 |
+| `text_config_intact` | 生效 `text_config` 键数 < 原生（浅替换事故的直接指纹） |
+| `text_config_resolvable` | `get_hf_text_config()` 抛异常（与引擎同一调用），并把异常文本记进报告 |
+| `shadow_config_current` | 影子 `config.json` 与「从检查点现算」的结果不一致（手改 / 检查点漂移） |
+
+关键实现细节：`get_hf_text_config()` 抛异常时**不能**让整轮 probe 变成 REFUSED（那是"没测到"），
+必须当成一条 FAIL 事实抓下来 —— 否则崩溃会被"没测到"掩盖。
 
 ### 3.6 链路身份消歧（同模型同端口）—— 原文没有的新失败类
 
@@ -141,14 +210,28 @@ CPU 实测（`get_config` + `get_rope`，零 GPU 成本）：
 1. `deploylib.models.detect_cli_name`（**watchdog 用**，`scripts/watchdog.sh:126-152`）靠它记「最后健康模型」（last-healthy-wins）。pattern 误命中生产 → 当前模型被记成 `sglang_coder390_1m` → **真出故障时 watchdog「恢复」的是 1M，也就是把生产换掉**。仓库里上一次同类事故就是把 Coder390 记成了 `vllm_fp8`。
 2. 同一个 pattern 会流进**生成物**的 `force_kill_pattern` / `stop_force_kill_pattern`（e2e teardown 当 `pkill` 用）→ 误命中 = **e2e 收尾拆掉生产实例**。
 
-**修法**：判别子必须是**只有本链路才有的结构特征**，而不是可调值 —— 取 `--json-model-override-args`（它的存在**就是**「这是一条做了上下文扩展的链路」这一语义），并用 `.*` 把引擎前缀与判别子桥起来，使 pattern 严格长于兄弟（满足最长胜）。最终的 `pgrep_pattern` 与包装脚本的 `MODEL_PATH_PGREP` 用同一个判别子，语义上也不随验收期的调参而变。
+**修法**：判别子必须是**只有本链路才有的结构特征**，而不是可调值。
+
+**2026-10-20 第二次修正**：原判别子 `--json-model-override-args` 随该机制一起废弃（§3.7）。
+现行判别子是**影子模型目录**：
+
+```
+pgrep_pattern: "sglang serve --model-path <chain>/model-1m --host 0.0.0.0 --port 9070 "
+```
+
+它满足全部约束：只有做了上下文扩展的链路才会有影子目录；与生产 `--model-path` 前缀不同，
+两者**互斥**（不再是"谁更长"的问题）；且与任何调参无关（fraction / context / mamba 都不会碰它）。
+包装脚本的 `MODEL_PATH_PGREP`（`/sglang-coder390-1m-prod/model-1m`）与 YAML 用同一个锚点。
 
 **回归网**：`tests/test_chain_identity.py` —— 从**生成物本身**（每条链路 `start.sh` 的 serve 段，含 shell 变量展开）复算出真实 cmdline，然后断言：
 
 - 每条链路 `detect_cli_name` 认得出**自己**；
-- 命中本链路的外来 pattern 一律**更短**（永远轮不到它胜 → 不会被指错链路）；
-- 1M 的 pattern **不命中**生产兄弟的 cmdline（本次事故的直接钉死）；
-- 生成物里的 e2e kill pattern 也**不命中**生产兄弟。
+- 兄弟 pattern **互斥**（各自只命中自己）—— 取代了原来的"长度比较"，
+  因为路径前缀让它们分叉，长度不再是安全属性；
+- 1M 的 pattern 锚定影子目录，且**不命中**生产兄弟的 cmdline（本次事故的直接钉死）；
+- 生成物里的 e2e kill pattern 也**不命中**生产兄弟；
+- 废弃机制不许回来：YAML 里没有 `json_model_override_args`，生成的 `start.sh` 里
+  没有 `--json-model-override-args`（注释除外），且 `--model-path` 确实指向 `$SERVE_MODEL_PATH`。
 
 > 为什么用生成物而不是 YAML 复述：模板一改、命令行顺序一变，测试跟着变，不会悄悄失真。
 
@@ -180,10 +263,33 @@ max_total_num_tokens = 416,459
 2. **同一个池换 fp8 KV** → token 数恰好翻倍 = `832,918`（每 token 字节数减半，与 GiB 换算无关，这个关系更稳）；
 3. `832,918 < 1,048,576` → **差 20.6%**；要把 1,048,576 装进去，池子至少要长到 `1,048,576 × 32 KiB = 32 GiB`，即比现役多约 **+6.6 GiB**。
 
-### 4.2 落到 profile 的两个旋钮（待启动日志复核）
+### 4.2 落到 profile 的旋钮 —— 实测校准（2026-10-20，三次启动）
 
-- `mem_fraction_static: 0.75 → 0.86`：静态池从 ≈72 GB 抬到 ≈82.5 GB，多出的 ~10.5 GB 主要给 KV；
-- `mamba_full_memory_ratio: 0.8 → 0.6`：把 GDN/Mamba state pool 的一部分预算让给 KV（与上一条是两笔独立预算，必须一起看）。
+**外推只是起点，真值只能来自本实例自己的启动日志。** 实测记录（每次只改一个/一组旋钮，
+每次都重算影子 config，`context_len=1048576` 恒定）：
+
+| # | `mem_fraction_static` | `mamba_full_memory_ratio` | `max_total_num_tokens` | 距 1,048,576 |
+|---|---|---|---|---|
+| 1 | 0.86 | 0.60 | **963,180** | −8.2% |
+| 2 | 0.86 | 0.45 | **991,816** | −5.4% |
+| 3 | 0.88 | 0.45 | 见下方验收记录 | — |
+
+两条被实测否掉的直觉：
+
+1. **mamba 份额不是主旋钮**：0.60→0.45 只多拿到 **+28,636 token（+0.87 GiB）**。
+   `mamba_full_memory_ratio` 分管的那块池子比"KV 份额 = 1/(1+ratio)"的估算小得多 ——
+   按 1/(1+ratio) 外推本来该多 ~2.6 GiB，实际只有 1/3。
+2. **真正的大头是 static 总预算**：`+0.02 fraction ≈ +1.96 GiB ≈ +64K token`，
+   与"KV 池 = token × 32 KiB"的几何关系一致。所以主旋钮是 `mem_fraction_static`。
+
+**为什么不把 mamba 份额继续往下压**：它在 0.45 时已只剩 3 个状态槽（8×0.45），
+而收益只有 0.87 GiB；1M 单序列的并发必然是 1，但把槽位压到 2 以下会让
+"2×256K"这类后续实验直接不可做，性价比不对。
+
+**为什么不直接把 fraction 顶到 0.90**：0.86 时启动日志报 `available_gpu_mem=11.48 GB`，
+那是留给激活 / allocator / decode graph 的余量。0.90 会把它压到 ~7.5 GB，
+而 1M prefill 的激活峰值是不可压缩的（`chunked_prefill_size=2048` 只压分块，
+不压单块峰值）。0.88 是"够用 + 留 ~9.5 GB"的折中。
 
 **接受的判据（AC）**：启动日志 `max_total_num_tokens ≥ 1,048,576`。包装脚本把它**打印**出来并做 ✓/✗ 对照，但**不据此判成败** —— 容量够不够是验收会的判决（`docs/coder390-long-context-acceptance-2026-10-15.md`），不是 exit code。**不接受"配置里写了 fraction"当容量证明**；上面两个值都是待日志复核的估计，不够就继续调，不靠 BF16 硬凑。
 
@@ -228,17 +334,17 @@ python3 scripts/rope_config_gate.py --model-path <ckpt> --override-json '<串>' 
 
 | 输入 | 结果 |
 |---|---|
-| `--profile sglang-coder390-1m-prod` | **exit 0**（9 条中 8 PASS + `draft_config` WARN，与 §3.4 一致） |
+| `--profile sglang-coder390-1m-prod`（影子机制） | **exit 0**，**13 条全 PASS**（含 `text_config_intact` 54/54 键、`text_config_resolvable`、`shadow_config_current`） |
 | `--profile sglang-coder390-mixed-prod`（未扩上下文） | **exit 0**（负/正测试记 WARN「不适用」，不是 FAIL） |
 | 手喂 **朴素 3 键** override | **exit 1**，4 条 FAIL 精确指出 mrope 丢失 + `rope_theta` 1e7→1e4 回落 |
-| `--print-override` | 输出与 YAML 里的 override **逐键一致**（对单一事实源的独立复现） |
+| **浅替换 override**（`{"text_config": {...}}`） | **exit 1**：`mechanism` + `text_config_intact` 双 FAIL —— 这就是 2026-10-20 崩溃的那份配置 |
 
 **顺带发现（写进判据，避免假红）**：本机 transformers 5.12.1 会把 `rope_type` **镜像**进一个 legacy `type` 键（原生 `rope_parameters` 里两者并存），因此门在比较时**容忍 `type`/`rope_type` 同时变化** —— 否则一个正确的 7 键 override 会被误判成「改了原生值」。
 
 **接线**：
 - `sglang_coder390_1m start` 的 **pre-flight 第 2 步** 就跑门 0（零 GPU、只读），且**排在端口检查之前**。顺序是有意的：若排在端口检查之后，它只会在生产**已经被停掉**之后才跑 —— 恰好在该发挥作用的时候没用。可现在它能在操作者动生产之前先否决。
 - 独立 dry-run 入口（不启动任何东西）：`sglang_coder390_1m check-config`。逃生开关 `SKIP_ROPE_GATE=1`。
-- 云 CI（`.github/workflows/ci.yml`）：`py_compile scripts/rope_config_gate.py` + `pytest tests/test_rope_config_gate.py`（68 例：逐条反向用例 + profile YAML 的 override 钉死）+ `pytest tests/test_chain_identity.py`（37 例）。云 runner 没有模型权重也能拦「少写一个 key」这类静默错配置。
+- 云 CI（`.github/workflows/ci.yml`）：`py_compile`（门 + 生成器）+ `pytest tests/test_rope_config_gate.py`（69 例：逐条反向用例 + 用生成器复算 profile）+ `pytest tests/test_chain_identity.py`（38 例）+ `pytest tests/test_longctx_config.py`（26 例：生成器的键保留/拒绝/幂等/影子目录）。云 runner 没有模型权重也能拦「少写一个 key」和「浅替换把结构抹掉」这两类。
 
 ### 5.1 两条必须提前认定的纪律冲突
 
@@ -297,15 +403,18 @@ python3 scripts/rope_config_gate.py --model-path <ckpt> --override-json '<串>' 
 
 | # | 风险 | 触发条件 | 缓解 |
 |---|---|---|---|
-| R1 | **静默错误 RoPE**（最高风险） | override 只写 yarn 三键 → 1-D RoPE + base 1e4；或漏 `rope_theta` → base 1e4 | **已实现**门 0（`scripts/rope_config_gate.py`）：断言实际类名 + base + cache 行数 + 负/正测试；启动前 pre-flight |
-| R2 | 草稿层 backend 被 override 串污染 | 去掉显式 `num_draft_tokens`，或草稿 backend 变为 `trtllm_mha` | §3.4（实测确认污染为真）；门 0 的 `draft_config` 判据；不要去掉显式 `num_draft_tokens` |
+| R1 | **静默错误 RoPE**（最高风险） | 只改 yarn 三键 → 1-D RoPE + base 1e4；或漏 `rope_theta` → base 1e4 | **已实现**门 0（`scripts/rope_config_gate.py`）：断言实际类名 + base + cache 行数 + 负/正测试；启动前 pre-flight。现行机制下由生成器从原生参数**照抄**非 YaRN 键，人不必手写 |
+| R2 | 草稿层 backend 被 target 配置污染 | 去掉显式 `num_draft_tokens`，或草稿 backend 变为 `trtllm_mha` | **结构上已消除**（影子目录下草稿走自己的 `--model-path`，不共享 target config）；门 0 的 `draft_config` 判据保留为回归网 |
 | R3 | `SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN` 被误当成"开 YaRN" | 只抬 context 不设 rope override | 门 0 的负测试：只有 env 时判失败 |
-| R4 | 显存/状态池实际装不下 | 照抄 0.75 fraction，或忽略 GDN state 池 | §4.1 用现役实测锚反推；AC = `max_total_num_tokens ≥ 1,048,576`；装不下即 No-go，不降到 BF16 硬凑 |
+| R4 | 显存/状态池实际装不下 | 照抄 0.75 fraction，或忽略 GDN state 池 | §4.2 三次实测算出主旋钮是 `mem_fraction_static`（mamba 份额只值 0.87 GiB）；AC = `max_total_num_tokens ≥ 1,048,576`；装不下即 No-go，不降到 BF16 硬凑 |
 | R5 | 在共卡/有外来负载时出性能数字 | 9071 与生产并行、机上有别的进程 | ADR-0002 环境门；脏即 REFUSED，数字不采信 |
 | R6 | 客户端与引擎窗口不一致造成 400 风暴 | 客户端先于引擎改 | §2 顺序铁律 + §6.2 清单 |
 | R7 | 180s 硬门与 1M 冷 prefill 冲突被当成"失败"误记 | 未单列冷 1M cell | §5.1；如实记 FAIL/超时 |
-| R8 | **链路身份互相污染**（同模型同端口） | pattern 由「共享前缀 + 可调值」构成，或用了子串陷阱（`--kv-cache-dtype`） | §3.6：判别子用 `--json-model-override-args`；`tests/test_chain_identity.py` 对生成物复算 |
+| R8 | **链路身份互相污染**（同模型同端口） | pattern 由「共享前缀 + 可调值」构成，或用了子串陷阱（`--kv-cache-dtype`） | §3.6：判别子用**影子模型目录**（2026-10-20 起，原 `--json-model-override-args` 随机制废弃）；`tests/test_chain_identity.py` 硬断言兄弟 pattern **互斥** |
 | R9 | 新链路被 CI/自动化自动选中而 offload 生产 | profile 未标 `disabled` | `ci_status: disabled` + 9070 端口互斥守卫（起不来，而不是抢端口） |
+| **R10** | **影子 config 与检查点漂移**（检查点被重新下载/量化后键集合变了，影子仍用旧 dict） | 手工改过 `model-1m/config.json`，或检查点被替换 | `start.sh` 每次启动都重算（幂等，不缓存）；门 0 `shadow_config_current` 逐字节比对；生成器对 `text_config` 缺键/缺 rope 键直接 REFUSED |
+| **R11** | **浅 setattr 类配置错误再次静默发生**（本次真机事故） | 有人觉得"override 更方便"又改回去，或引入了新的 nested-dict 覆盖路径 | 门 0 `mechanism` + `text_config_intact` + `text_config_resolvable` 三判据；`tests/test_longctx_config.py` 断言键保留；`--json-model-override-args` 在 YAML/生成物里被判红 |
+| **R12** | KV 池差一点点却被当成"1M 可用" | 只看 `max_model_len=1048576`（那是配置值，不是容量） | 包装脚本把 `max_total_num_tokens` 打出来并显式判 ✗；AC 以启动日志为准（实测 963,180 → 991,816 → 校准中） |
 
 ---
 
@@ -315,21 +424,24 @@ python3 scripts/rope_config_gate.py --model-path <ckpt> --override-json '<串>' 
 
 | 路径 | 内容 |
 |---|---|
-| `model-deploy/models/sglang-coder390-1m-prod.yaml` | **新链路的事实源**：7 键 override、`context_length: 1048576`、`allow_longer_context`、`kv_cache_dtype: fp8_e4m3`、0.86/0.6、`pgrep_pattern`（§3.6）、`ci_status: disabled`、fail_safe 恢复目标 = `sglang-coder390-mixed` |
+| `model-deploy/models/sglang-coder390-1m-prod.yaml` | **新链路的事实源**：`shadow_model_dir`（§3.5/§3.7）、`context_length: 1048576`、`allow_longer_context`、`kv_cache_dtype: fp8_e4m3`、0.88/0.45（§4.2 实测校准）、`pgrep_pattern`（§3.6）、`ci_status: disabled`、fail_safe 恢复目标 = `sglang-coder390-mixed` |
 | `sglang-coder390-1m-prod/sglang_coder390_1m` | CLI 包装（`start/stop/status/restart` + `check-config` dry-run）：**门 0 先行**（第 2 步，排在端口检查之前）、9070 预检（当场拒绝并报出持有者，而不是干等 600s）、身份消歧的 pgrep、启动后打印 KV 容量对照 |
-| `scripts/rope_config_gate.py` | 门 0（§5.0） |
-| `tests/test_rope_config_gate.py` | 门 0 的离线回归网（68 例） |
-| `tests/test_chain_identity.py` | 链路身份不变式（37 例，§3.6） |
+| `scripts/make_longctx_config.py` | **长上下文 config 生成器**（纯标准库）：从检查点原生 config 派生完整 config（只改 3 个 rope 键），并建影子目录（config 真文件 + 其余 symlink）；`--check` 逐字节比对；结构不满足前提一律 REFUSED(3) |
+| `scripts/rope_config_gate.py` | 门 0（§5.0，13 条判据） |
+| `tests/test_rope_config_gate.py` | 门 0 的离线回归网（69 例） |
+| `tests/test_chain_identity.py` | 链路身份不变式（38 例，§3.6） |
+| `tests/test_longctx_config.py` | 生成器回归网（26 例：键保留 / 三类 REFUSED / 幂等 / 影子目录安全） |
 
 ### 9.2 修改（生成器 + e2e 工具链 + CI）
 
 | 路径 | 内容 |
 |---|---|
-| `model-deploy/templates/start.sh.j2` | `--json-model-override-args`（紧跟 `--context-length`）+ `allow_longer_context` → `export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1` |
+| `model-deploy/templates/start.sh.j2` | **影子目录生成 + `SERVE_MODEL_PATH`**（`--model-path "$SERVE_MODEL_PATH"`；override 渲染块已删）+ `allow_longer_context` → `export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1` |
 | `model-deploy/templates/service.j2` | 同一开关渲染进 systemd `Environment=`（避免"命令行有、systemd 没有"的半生效） |
-| `model-deploy/templates/e2e-test-config.j2` | sglang `env:` 块 + override 参数 |
+| `model-deploy/templates/e2e-test-config.j2` | sglang `env:` 块；`model_path` → 影子目录（`sglang is defined and sglang.shadow_model_dir`，对非 sglang profile 无影响） |
+| `model-deploy/templates/e2e-test.sh.j2` | 拉起被测进程**之前**先跑生成器（e2e runner 不走 `start.sh`，否则会用原生 config 起） |
 | `model-deploy/e2e-test.py` | `DeployConfig.env` + loader + `start_model` 里的 `env.update(config.env)` |
-| `.github/workflows/ci.yml` | 门 0 的 `py_compile` + 两个新测试文件的 pytest 步骤 |
+| `.github/workflows/ci.yml` | `py_compile`（门 + 生成器）+ 三个测试文件的 pytest 步骤 |
 
 ### 9.3 生成物（由 `generate-artifacts.py` 产出，非手写）
 

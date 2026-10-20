@@ -52,7 +52,13 @@ hardware:
 
 deploy:
   engine: {{ engine.type }}
+{% if sglang is defined and sglang.shadow_model_dir %}
+  # 长上下文 profile: 被测进程必须吃影子目录里的完整 config（YaRN），
+  # 否则 context-length 超原生 max 时位置编码仍是 native。
+  model_path: {{ sglang.shadow_model_dir }}
+{% else %}
   model_path: {{ model.path }}
+{% endif %}
   port: {{ network.port }}
 {% if engine.venv %}
   venv: {{ engine.venv }}
@@ -121,12 +127,6 @@ deploy:
     tp-size: {{ sglang.tp_size }}
     mem-fraction-static: {{ sglang.mem_fraction_static }}
     context-length: {{ sglang.context_length }}
-{% if sglang.json_model_override_args %}
-    # YaRN override 是「能在 1M 启动」的必要条件，不是可选项：
-    # 少了它 context_length > 原生 max_position_embeddings 时位置编码错
-    # （原生 RoPE 配 1M 上下文）。门禁 scripts/rope_config_gate.py
-    json-model-override-args: {{ sglang.json_model_override_args | tojson }}
-{% endif %}
 {% if sglang.quantization %}
     quantization: {{ sglang.quantization }}
 {% endif %}
