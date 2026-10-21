@@ -1,0 +1,1225 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>上下文窗口的物理代价 · KV Cache 成本白皮书</title>
+<style>
+:root{
+  --paper:#f7f4ed;
+  --paper-2:#efeade;
+  --paper-3:#e6dfd0;
+  --ink:#17140f;
+  --ink-2:#3a332a;
+  --muted:#6d6355;
+  --rule:#d9cfbd;
+  --rule-strong:#bdb19b;
+  --rust:#b2472a;
+  --rust-soft:#f0dfd7;
+  --teal:#21554d;
+  --teal-soft:#dbe7e3;
+  --gold:#a87a12;
+  --mono:"JetBrains Mono","SF Mono",ui-monospace,"Cascadia Mono","DejaVu Sans Mono",monospace;
+  --sans:"Noto Sans CJK SC","PingFang SC","Hiragino Sans GB","Microsoft YaHei",-apple-system,"Segoe UI",Roboto,"Helvetica Neue",sans-serif;
+  --serif:"Iowan Old Style","Palatino Linotype","Source Han Serif SC","Songti SC",Georgia,"DejaVu Serif",serif;
+  --measure:68ch;
+  --shadow:none;
+}
+html[data-theme="dark"]{
+  --paper:#141210;
+  --paper-2:#1c1916;
+  --paper-3:#26221d;
+  --ink:#efe9dc;
+  --ink-2:#cfc5b4;
+  --muted:#9a8f7e;
+  --rule:#3a332b;
+  --rule-strong:#4d4438;
+  --rust:#e0785a;
+  --rust-soft:#3a241d;
+  --teal:#6fb3a5;
+  --teal-soft:#1b3330;
+  --gold:#d6a63a;
+}
+@media (prefers-color-scheme: dark){
+  html:not([data-theme="light"]){
+    --paper:#141210; --paper-2:#1c1916; --paper-3:#26221d;
+    --ink:#efe9dc; --ink-2:#cfc5b4; --muted:#9a8f7e;
+    --rule:#3a332b; --rule-strong:#4d4438;
+    --rust:#e0785a; --rust-soft:#3a241d;
+    --teal:#6fb3a5; --teal-soft:#1b3330;
+    --gold:#d6a63a;
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{
+  margin:0; background:var(--paper); color:var(--ink);
+  font-family:var(--sans); font-size:17px; line-height:1.78;
+  font-feature-settings:"kern" 1; text-rendering:optimizeLegibility;
+  -webkit-font-smoothing:antialiased;
+}
+::selection{background:var(--rust-soft); color:var(--ink)}
+a{color:var(--rust); text-decoration-thickness:1px; text-underline-offset:3px}
+a:focus-visible,button:focus-visible,input:focus-visible,summary:focus-visible{
+  outline:2px solid var(--rust); outline-offset:3px; border-radius:2px;
+}
+code,kbd,samp,.num{font-family:var(--mono); font-variant-numeric:tabular-nums}
+code{font-size:.88em; background:var(--paper-2); padding:.12em .38em; border-radius:2px; border:1px solid var(--rule)}
+
+/* ---------- shell ---------- */
+.shell{max-width:1140px; margin:0 auto; padding:0 28px}
+@media (min-width:1180px){
+  .shell{display:grid; grid-template-columns:192px minmax(0,1fr); column-gap:56px}
+}
+main{min-width:0; padding-bottom:96px}
+
+/* ---------- toc ---------- */
+.rail{display:none}
+@media (min-width:1180px){
+  .rail{display:block; position:sticky; top:0; align-self:start; height:100vh; padding:44px 0 40px; overflow:auto}
+}
+.rail h2{
+  font-family:var(--mono); font-size:10.5px; letter-spacing:.18em; text-transform:uppercase;
+  color:var(--muted); margin:0 0 14px; font-weight:500;
+}
+.rail ol{list-style:none; margin:0; padding:0; font-size:13px; line-height:1.5}
+.rail li{margin:0 0 2px}
+.rail a{
+  display:block; padding:4px 0 4px 10px; color:var(--muted); text-decoration:none;
+  border-left:2px solid transparent; transition:color .15s,border-color .15s;
+}
+.rail a:hover{color:var(--ink)}
+.rail a.active{color:var(--ink); border-left-color:var(--rust)}
+.rail a .n{font-family:var(--mono); font-size:10.5px; color:var(--rule-strong); margin-right:6px}
+
+/* ---------- hero ---------- */
+.hero{padding:72px 0 0}
+.eyebrow{
+  font-family:var(--mono); font-size:11px; letter-spacing:.2em; text-transform:uppercase;
+  color:var(--muted); margin:0 0 22px; line-height:1.7;
+}
+.eyebrow .sep{color:var(--rust); margin:0 .7em; letter-spacing:0}
+h1{
+  font-family:var(--serif); font-weight:600; margin:0 0 20px;
+  font-size:clamp(2.1rem,4.6vw,3.3rem); line-height:1.14; letter-spacing:-.018em;
+}
+h1 em{font-style:normal; color:var(--rust)}
+.deck{
+  font-size:clamp(1.02rem,1.6vw,1.2rem); line-height:1.66; color:var(--ink-2);
+  max-width:60ch; margin:0 0 30px;
+}
+.meta{
+  display:flex; flex-wrap:wrap; gap:8px 26px; font-family:var(--mono);
+  font-size:11.5px; color:var(--muted); letter-spacing:.02em;
+}
+.meta b{color:var(--ink-2); font-weight:500}
+
+/* ---------- stat strip ---------- */
+.stats{
+  display:grid; grid-template-columns:repeat(2,1fr);
+  gap:1px; background:var(--rule);
+  border-top:1px solid var(--rule-strong); border-bottom:1px solid var(--rule-strong);
+  margin:44px 0 0;
+}
+.stat{background:var(--paper); padding:22px 18px 22px 0}
+.stat:nth-child(even){padding-left:18px}
+.stat:last-child{padding-right:0}
+@media (min-width:620px){
+  .stats{grid-template-columns:repeat(4,1fr)}
+  .stat:nth-child(n+2){padding-left:18px}
+}
+@media (max-width:520px){
+  body{font-size:16px}
+  .stat .k{font-size:21px}
+  .meta{gap:6px 18px}
+}
+.stat .k{font-family:var(--mono); font-size:24px; letter-spacing:-.02em; color:var(--ink); display:block; line-height:1.2}
+.stat .k small{font-size:13px; color:var(--muted); letter-spacing:0}
+.stat .l{display:block; margin-top:8px; font-size:12.5px; color:var(--muted); line-height:1.45}
+
+/* ---------- typography ---------- */
+section{padding-top:64px}
+h2{
+  font-family:var(--serif); font-weight:600; letter-spacing:-.012em;
+  font-size:clamp(1.5rem,2.6vw,1.92rem); line-height:1.26; margin:0 0 8px;
+  scroll-margin-top:24px;
+}
+h2 .idx{
+  font-family:var(--mono); font-size:11px; font-weight:400; color:var(--rust);
+  letter-spacing:.16em; display:block; margin-bottom:10px;
+}
+h3{
+  font-family:var(--sans); font-weight:700; font-size:1.06rem; letter-spacing:.002em;
+  margin:38px 0 10px; line-height:1.5;
+}
+h4{font-family:var(--sans); font-weight:700; font-size:.95rem; margin:26px 0 6px; color:var(--ink-2)}
+p,ul,ol{max-width:var(--measure)}
+p{margin:0 0 16px}
+ul,ol{margin:0 0 18px; padding-left:1.15em}
+li{margin:0 0 7px}
+li::marker{color:var(--rule-strong)}
+strong{font-weight:700; color:var(--ink)}
+em{font-style:italic}
+.lead{font-size:1.06rem; color:var(--ink-2); max-width:62ch}
+
+/* ---------- rules & callouts ---------- */
+hr{border:0; border-top:1px solid var(--rule); margin:44px 0}
+.note{
+  border-left:2px solid var(--rust); background:var(--paper-2);
+  padding:16px 20px; margin:24px 0; max-width:none; font-size:.95rem; color:var(--ink-2);
+}
+.note p:last-child{margin-bottom:0}
+.note .tag{
+  font-family:var(--mono); font-size:10px; letter-spacing:.16em; text-transform:uppercase;
+  color:var(--rust); display:block; margin-bottom:7px;
+}
+.note.teal{border-left-color:var(--teal)}
+.note.teal .tag{color:var(--teal)}
+
+/* ---------- tables ---------- */
+.tw{overflow-x:auto; margin:22px 0 10px; border-top:1px solid var(--rule-strong)}
+table{border-collapse:collapse; width:100%; font-size:14.5px; min-width:520px}
+caption{
+  caption-side:top; text-align:left; font-family:var(--mono); font-size:10.5px;
+  letter-spacing:.14em; text-transform:uppercase; color:var(--muted); padding:12px 0 10px;
+}
+th,td{text-align:left; padding:11px 16px 11px 0; border-bottom:1px solid var(--rule); vertical-align:top}
+th{
+  font-family:var(--mono); font-weight:500; font-size:10.5px; letter-spacing:.12em;
+  text-transform:uppercase; color:var(--muted); border-bottom-color:var(--rule-strong);
+  white-space:nowrap;
+}
+td.n,th.n{text-align:right; font-family:var(--mono); font-variant-numeric:tabular-nums; white-space:nowrap}
+.n .sub{text-align:right}
+tbody tr:hover{background:var(--paper-2)}
+.sub{display:block; font-size:12px; color:var(--muted); font-family:var(--sans); line-height:1.45; margin-top:3px; white-space:normal}
+.hi{color:var(--rust)}
+.ok{color:var(--teal)}
+.mut{color:var(--muted)}
+
+/* ---------- formula block ---------- */
+.formula{
+  background:var(--paper-2); border:1px solid var(--rule); padding:20px 22px; margin:24px 0;
+  font-family:var(--mono); font-size:14px; line-height:1.95; overflow-x:auto; color:var(--ink);
+  white-space:pre; -webkit-overflow-scrolling:touch;
+}
+.formula .c{color:var(--muted); font-family:var(--sans); font-size:13px}
+
+/* ---------- bars ---------- */
+.bars{margin:24px 0; max-width:760px}
+.bar-row{display:grid; grid-template-columns:minmax(140px,220px) 1fr 112px; gap:14px; align-items:center; margin-bottom:9px}
+.bar-row .lbl{font-size:13px; color:var(--ink-2); line-height:1.35}
+.bar-row .lbl small{display:block; color:var(--muted); font-family:var(--mono); font-size:10.5px; letter-spacing:.06em}
+.track{height:16px; background:var(--paper-3); position:relative; overflow:hidden}
+.fill{height:100%; background:var(--teal); display:block}
+.fill.rust{background:var(--rust)}
+.fill.mut{background:var(--rule-strong)}
+.bar-row .val{font-family:var(--mono); font-size:12.5px; text-align:right; color:var(--ink-2); font-variant-numeric:tabular-nums}
+@media (max-width:640px){
+  .bar-row{grid-template-columns:1fr 96px; grid-template-areas:"lbl val" "track track"; row-gap:6px}
+  .bar-row .lbl{grid-area:lbl}
+  .bar-row .val{grid-area:val}
+  .bar-row .track{grid-area:track}
+}
+
+/* ---------- figures ---------- */
+figure{margin:30px 0; max-width:none}
+figure svg{width:100%; height:auto; display:block; overflow:visible}
+figcaption{
+  font-size:12.5px; color:var(--muted); margin-top:18px; line-height:1.55; max-width:64ch;
+  padding-top:10px; border-top:1px solid var(--rule);
+}
+figcaption b{color:var(--ink-2)}
+.svg-frame{border:1px solid var(--rule); background:var(--paper-2); padding:18px 20px 10px}
+.grid-line{stroke:var(--rule); stroke-width:1}
+.axis{stroke:var(--rule-strong); stroke-width:1}
+.tick{fill:var(--muted); font-family:var(--mono); font-size:10px}
+.axis-label{fill:var(--muted); font-family:var(--mono); font-size:10px; letter-spacing:.1em; text-transform:uppercase}
+.series{fill:none; stroke:var(--rust); stroke-width:2.25; stroke-linejoin:round}
+.series-2{fill:none; stroke:var(--teal); stroke-width:1.5; stroke-dasharray:5 4}
+.pt{fill:var(--paper); stroke:var(--rust); stroke-width:2}
+.pt-label{fill:var(--ink-2); font-family:var(--mono); font-size:10.5px}
+.annotation{fill:var(--rust); font-family:var(--mono); font-size:10px; letter-spacing:.06em}
+
+/* ---------- calculator ---------- */
+.calc{border:1px solid var(--rule-strong); background:var(--paper-2); margin:32px 0; padding:26px 26px 22px}
+.calc h3{margin-top:0}
+.calc-grid{display:grid; grid-template-columns:1fr 1fr; gap:26px 34px; align-items:start}
+@media (max-width:760px){.calc-grid{grid-template-columns:1fr}}
+.field{margin-bottom:18px}
+.field label{display:block; font-family:var(--mono); font-size:10.5px; letter-spacing:.13em; text-transform:uppercase; color:var(--muted); margin-bottom:7px}
+.field .readout{font-family:var(--mono); font-size:13px; color:var(--rust); float:right; letter-spacing:0}
+input[type=range]{width:100%; accent-color:var(--rust); margin:6px 0 0}
+select{
+  width:100%; font-family:var(--mono); font-size:13px; padding:7px 9px;
+  background:var(--paper); color:var(--ink); border:1px solid var(--rule-strong); border-radius:0;
+}
+.out{border-top:1px solid var(--rule-strong); margin-top:6px}
+.out-row{display:flex; justify-content:space-between; gap:16px; padding:10px 0; border-bottom:1px solid var(--rule); font-size:13.5px}
+.out-row span:first-child{color:var(--muted)}
+.out-row span:last-child{font-family:var(--mono); font-variant-numeric:tabular-nums; color:var(--ink); text-align:right}
+.verdict{margin-top:16px; font-size:13px; line-height:1.6; color:var(--ink-2); border-left:2px solid var(--rust); padding-left:12px}
+.calc-note{font-size:11.5px; color:var(--muted); margin:14px 0 0; line-height:1.6}
+
+/* ---------- misc ---------- */
+.kv{font-family:var(--mono); font-size:.9em}
+.tag-row{display:flex; flex-wrap:wrap; gap:8px; margin:18px 0 0}
+.pill{
+  font-family:var(--mono); font-size:10.5px; letter-spacing:.08em; text-transform:uppercase;
+  border:1px solid var(--rule-strong); color:var(--muted); padding:3px 9px;
+}
+.pill.r{border-color:var(--rust); color:var(--rust)}
+.pill.t{border-color:var(--teal); color:var(--teal)}
+footer{
+  margin-top:80px; padding:28px 0 60px; border-top:1px solid var(--rule-strong);
+  font-size:12.5px; color:var(--muted); max-width:none;
+}
+footer p{max-width:70ch}
+.theme-btn{
+  position:fixed; top:18px; right:18px; z-index:20;
+  font-family:var(--mono); font-size:10.5px; letter-spacing:.12em; text-transform:uppercase;
+  background:var(--paper); color:var(--muted); border:1px solid var(--rule-strong);
+  padding:6px 11px; cursor:pointer;
+}
+.theme-btn:hover{color:var(--ink); border-color:var(--ink-2)}
+details.mobile-toc{border:1px solid var(--rule); background:var(--paper-2); margin:24px 0 0; padding:12px 16px}
+@media (min-width:1180px){details.mobile-toc{display:none}}
+details.mobile-toc summary{cursor:pointer; font-family:var(--mono); font-size:11px; letter-spacing:.14em; text-transform:uppercase; color:var(--muted)}
+details.mobile-toc ol{margin:12px 0 4px; font-size:13.5px}
+
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important; transition:none!important; scroll-behavior:auto!important}
+}
+html{scroll-behavior:smooth}
+/* 窄屏：pre 不能换行会把公式截断在没有提示的位置，允许软换行但保留缩进与换行 */
+@media (max-width:640px){
+  .formula{white-space:pre-wrap; overflow-wrap:anywhere; font-size:12.5px; padding:16px 16px}
+  table{font-size:13px; min-width:0}
+  th,td{padding:9px 12px 9px 0}
+  .tw{-webkit-overflow-scrolling:touch; scrollbar-width:thin}
+  .svg-frame{overflow-x:auto; -webkit-overflow-scrolling:touch}
+  figure svg{min-width:560px}
+}
+@media print{
+  :root{--paper:#fff;--paper-2:#fff;--paper-3:#eee;--ink:#000;--ink-2:#222;--muted:#555;--rule:#ccc;--rule-strong:#999;--rust:#8b2f14;--teal:#1d4a43}
+  .rail,.theme-btn,.calc,.mobile-toc{display:none!important}
+  .shell{display:block; max-width:none; padding:0}
+  section{padding-top:28px; page-break-inside:auto}
+  h2{page-break-after:avoid}
+  table,figure,.note,.formula{page-break-inside:avoid}
+  a{color:#000; text-decoration:none}
+  body{font-size:10.5pt}
+}
+</style>
+</head>
+<body>
+<button class="theme-btn" id="themeBtn" aria-label="切换明暗主题">Theme</button>
+
+<div class="shell">
+  <nav class="rail" aria-label="目录">
+    <h2>Contents</h2>
+    <ol id="toc">
+      <li><a href="#summary"><span class="n">00</span>摘要</a></li>
+      <li><a href="#three-numbers"><span class="n">01</span>三个数字</a></li>
+      <li><a href="#kv-math"><span class="n">02</span>KV 怎么算</a></li>
+      <li><a href="#budget"><span class="n">03</span>显存预算</a></li>
+      <li><a href="#concurrency"><span class="n">04</span>并发上限</a></li>
+      <li><a href="#speed"><span class="n">05</span>速度模型</a></li>
+      <li><a href="#fraction"><span class="n">06</span>0.88 的来历</a></li>
+      <li><a href="#yarn"><span class="n">07</span>YaRN 改了什么</a></li>
+      <li><a href="#quality"><span class="n">08</span>质量怎么测</a></li>
+      <li><a href="#decision"><span class="n">09</span>决策与现状</a></li>
+      <li><a href="#appendix"><span class="n">10</span>附录</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="hero">
+      <p class="eyebrow">Infra Decision Record<span class="sep">/</span>deploy · 9070<span class="sep">/</span>2026-10-21</p>
+      <h1>上下文窗口的<br><em>物理代价</em></h1>
+      <p class="deck">
+        1M 上下文不是「把数字改大」。它是一笔显存账、一笔带宽账、一笔 19 分钟的 prefill 账。
+        这份文档把三笔账算到底：每个 token 的 KV 到底占多少、一张 96 GB 的卡能同时开几条长会话、
+        以及为什么 1M 那条链路必须把 <code>mem_fraction_static</code> 从 0.75 提到 0.88。
+      </p>
+      <div class="meta">
+        <span><b>硬件</b> RTX PRO 6000 Blackwell · 96 GB</span>
+        <span><b>模型</b> Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 + DFlash2</span>
+        <span><b>引擎</b> SGLang</span>
+        <span><b>实测来源</b> 两份启动日志 + 1M 验收报告</span>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="k">32 <small>KiB</small></span><span class="l">每 token 的主 KV（fp8）<br>bf16 时翻倍到 64 KiB</span></div>
+        <div class="stat"><span class="k">47.2 <small>ms</small></span><span class="l">1M 上下文下每步耗时<br>≈ 54.7 tok/s</span></div>
+        <div class="stat"><span class="k">1,035,320</span><span class="l">1M 链路的 KV 池容量<br>0.88 fraction 下实测</span></div>
+        <div class="stat"><span class="k">19.4 <small>min</small></span><span class="l">一条 1M 请求的冷 prefill<br>且全程不是匀速</span></div>
+      </div>
+    </header>
+
+    <details class="mobile-toc">
+      <summary>目录</summary>
+      <ol>
+        <li><a href="#summary">摘要</a></li>
+        <li><a href="#three-numbers">三个数字：能力、策略、实际用量</a></li>
+        <li><a href="#kv-math">KV cache 怎么算</a></li>
+        <li><a href="#budget">显存预算</a></li>
+        <li><a href="#concurrency">并发上限</a></li>
+        <li><a href="#speed">速度模型</a></li>
+        <li><a href="#fraction">0.88 的来历</a></li>
+        <li><a href="#yarn">YaRN 改了什么</a></li>
+        <li><a href="#quality">质量怎么测</a></li>
+        <li><a href="#decision">决策与现状</a></li>
+        <li><a href="#appendix">附录</a></li>
+      </ol>
+    </details>
+
+    <!-- ============ 00 ============ -->
+    <section id="summary">
+      <h2><span class="idx">00 / SUMMARY</span>摘要</h2>
+      <p class="lead">五条结论。每条都在后面有算法和实测数字支撑。</p>
+
+      <ol>
+        <li><strong>窗口是上限，不是常态。</strong>983,040 这个值表示「最多能装这么多」，不代表每轮对话都在付这个钱。日常一个文件几千 token，攒到 98 万需要连续读 300 多个整文件。</li>
+        <li><strong>速度只跟实际长度有关，跟 <code>max_model_len</code> 无关。</strong>把上限从 262K 调到 1M，前 200K 的每步耗时一模一样。1M 处慢，是因为真的要在显存里读 1M 份 KV。</li>
+        <li><strong>KV 比多数人以为的大得多。</strong>fp8 下 32 KiB/token，bf16 下 64 KiB/token。一个顶满 200K 的会话就是 14.5 GiB 显存，不是几 MB。</li>
+        <li><strong>96 GB 的卡并不是「50 GB 随便开」。</strong>权重 + GDN 状态 + CUDA graph 先吃掉约 42 GiB 固定成本，剩下才是 KV 池。262K 链路实测池子 416,528 token，1M 链路 1,035,320 token。</li>
+        <li><strong>1M 与 0.88 是绑定的。</strong>一条 1M 请求要 32 GiB 主 KV + 9.9 GiB 草稿 KV，0.75 的预算装不下，0.86 还差 8.5 万 token，0.88 刚好过线。</li>
+      </ol>
+
+      <div class="note">
+        <span class="tag">一句话</span>
+        <p>1M 链路的正确用法是「一次性长文档摄入后立刻停掉」，不是「日常挂着的聊天后端」。代价不在启动，在你真的把那 100 万 token 塞进去的那一刻。</p>
+      </div>
+    </section>
+
+    <!-- ============ 01 ============ -->
+    <section id="three-numbers">
+      <h2><span class="idx">01 / THREE NUMBERS</span>三个数字，别混在一起</h2>
+      <p>所有关于「上下文够不够」的争论，一半来自把下面三个数字当成同一个。</p>
+
+      <div class="tw">
+        <table>
+          <caption>三个不同层面的「窗口」</caption>
+          <thead>
+            <tr><th>数字</th><th>含义</th><th class="n">当前值</th><th>由谁决定</th></tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>引擎窗口</strong><span class="sub">max_model_len / context_length</span></td>
+              <td>服务端允许的<strong>单条请求</strong>最大 token 数</td>
+              <td class="n">1,048,576</td>
+              <td>profile YAML + 模型位置编码</td>
+            </tr>
+            <tr>
+              <td><strong>agent 窗口</strong><span class="sub">agent_ctx_cap 派生</span></td>
+              <td>客户端配置里的上下文上限，到达即压缩</td>
+              <td class="n">983,040</td>
+              <td>策略：<code>min(cap, 引擎窗口 − 输出 − 32K)</code></td>
+            </tr>
+            <tr>
+              <td><strong>实际用量</strong><span class="sub">prompt + 已生成</span></td>
+              <td>这一次请求真正塞了多少 token</td>
+              <td class="n">2K – 983K</td>
+              <td>你读了多少文件</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        只有第三个数字花显存、花时间。<strong>前两个都是纸面上的上限。</strong>
+        这就是为什么「切到 1M 链路之后聊天会变慢」这个担心不成立：你没塞满的时候，它跟 262K 链路跑的是同一份计算。
+      </p>
+
+      <div class="note teal">
+        <span class="tag">换算</span>
+        <p>983,040 token ≈ 140 万汉字 ≈《三体》三部曲的 1.5 倍。一个 agent 每读一个文件产生几千 token，要撞到这个上限，需要连续读 300 多个整文件且中间不压缩。日常对话永远到不了。</p>
+      </div>
+    </section>
+
+    <!-- ============ 02 ============ -->
+    <section id="kv-math">
+      <h2><span class="idx">02 / KV MATH</span>KV cache 每个 token 到底占多少</h2>
+      <p class="lead">这是整份文档的地基。一个公式，四个数字。</p>
+
+      <h3>2.1 公式</h3>
+      <div class="formula">
+KV<span class="c">/token</span> = 2 × L<span class="c">full</span> × H<span class="c">kv</span> × D<span class="c">head</span> × B
+
+  <span class="c">2      </span>K 和 V 各存一份
+  <span class="c">Lfull  </span>全注意力层数 —— 64 层里只有 16 层
+  <span class="c">Hkv    </span>KV 头数（GQA 的分组数，不是查询头数）
+  <span class="c">Dhead  </span>head 维度 —— 256
+  <span class="c">B      </span>每元素字节数 —— fp8_e4m3 是 1，bf16 是 2
+      </div>
+
+      <p>
+        两个容易看错的地方：
+      </p>
+      <ul>
+        <li><strong>只有全注意力层进 KV。</strong>线性注意力（GDN / Mamba 系）的状态大小固定，不随长度增长。本模型 64 层里只有 16 层是全注意力（<code>full_attention_interval=4</code>），另外 48 层不产生 KV。</li>
+        <li><strong>GQA 已经把 KV 压缩过了。</strong>查询头可能是 32 个，但 KV 头只有 4 个。所以每层每 token 只有 <span class="kv">2 × 4 × 256 = 2,048 B</span>，不是 16 KB。</li>
+      </ul>
+
+      <h3>2.2 代入本模型</h3>
+      <div class="formula">
+每层：2 × 4 头 × 256 维 × 1 B = 2,048 B = 2 KiB
+总计：16 层 × 2 KiB = <strong>32 KiB / token</strong>   （fp8_e4m3）
+                      = <strong>64 KiB / token</strong>   （bf16，正好翻倍）
+草稿模型（DFlash2，独立 fp8 池）
+  5 层 × 2 × 8 头 × 128 维 × 1 B = 10,240 B = <strong>10.0 KiB / token</strong>
+      </div>
+
+      <div class="bars" aria-label="每 token KV 占用对比">
+        <div class="bar-row">
+          <div class="lbl">主模型 · bf16<small>262K 生产链路</small></div>
+          <div class="track"><span class="fill mut" style="width:100%"></span></div>
+          <div class="val">64 KiB</div>
+        </div>
+        <div class="bar-row">
+          <div class="lbl">主模型 · fp8<small>1M 链路</small></div>
+          <div class="track"><span class="fill" style="width:50%"></span></div>
+          <div class="val">32 KiB</div>
+        </div>
+        <div class="bar-row">
+          <div class="lbl">草稿模型 · fp8<small>DFlash2，两条链路都有</small></div>
+          <div class="track"><span class="fill rust" style="width:15.6%"></span></div>
+          <div class="val">10.0 KiB</div>
+        </div>
+      </div>
+
+      <p>
+        草稿模型那 10 KiB 常被忽略，但它和主 KV <strong>各有一个池子，两边都按同一个 token 数分配</strong>。
+        所以真实预算要按 <span class="kv">32 + 10 = 42 KiB/token</span>（fp8）或
+        <span class="kv">64 + 10 = 74 KiB/token</span>（bf16）算。
+      </p>
+
+      <h3>2.3 一条请求的总占用</h3>
+      <div class="tw">
+        <table>
+          <caption>单条请求的 KV 总量（主 KV + 草稿 KV）</caption>
+          <thead>
+            <tr><th class="n">上下文</th><th class="n">bf16 链路</th><th class="n">fp8 链路</th><th>参照</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">2 K</td><td class="n">0.14 GiB</td><td class="n">0.08 GiB</td><td>一次普通问答</td></tr>
+            <tr><td class="n">40 K</td><td class="n">2.89 GiB</td><td class="n">1.64 GiB</td><td>一个中等会话</td></tr>
+            <tr><td class="n">200 K</td><td class="n">14.5 GiB</td><td class="n">8.2 GiB</td><td>顶满 262K 链路的窗口</td></tr>
+            <tr><td class="n">983 K</td><td class="n">—</td><td class="n">39.4 GiB</td><td>顶满 1M 链路的 agent 窗口</td></tr>
+            <tr><td class="n">1,048 K</td><td class="n">—</td><td class="n">42.0 GiB</td><td>理论满窗（池子差 1.3% 装不下）</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="tag">直觉修正</span>
+        <p>「KV cache 应该很小」这个印象来自短上下文的时代。KV 的成本是<strong>线性</strong>的：每多一个 token 就多 32 KiB，一百万 token 就是 32 GiB。它不是缓存，它是这个模型在这个长度下的<strong>工作集</strong>。</p>
+      </div>
+    </section>
+
+    <!-- ============ 03 ============ -->
+    <section id="budget">
+      <h2><span class="idx">03 / BUDGET</span>96 GB 是怎么被分掉的</h2>
+      <p class="lead"><code>mem_fraction_static</code> 不是「给 KV 的比例」，是「给整块静态分配的比例」——里面还包括权重。</p>
+
+      <h3>3.1 这块预算里装了什么</h3>
+      <p>
+        SGLang 启动时先按 <code>mem_fraction_static × 显存</code> 划出一大块，然后在里面依次放：模型权重、线性注意力（GDN）的状态池、
+        CUDA graph 捕获的缓冲、以及剩下全部给 KV 池。所以当你说「提高 fraction」，实际是<strong>从空闲区挪给 KV</strong>，不是凭空变出来。
+      </p>
+      <p>
+        这里的分母是 <strong>94.97 GiB</strong>（<code>torch.cuda.get_device_properties(0).total_memory</code> 实测 101,973,491,712 B），
+        不是标称的 96 GiB —— <code>nvidia-smi</code> 报 97,887 MiB = 95.6 GiB，torch 能看到的还要少 0.6 GiB，是固件与驱动保留。
+        这个细节值得写下来：0.88 × 0.6 GiB ≈ 0.5 GiB，和「差 0.405 GiB 装不下 1M」是同一量级。
+      </p>
+
+      <div class="tw">
+        <table>
+          <caption>两条链路的显存账（两条独立算出来，互相印证）</caption>
+          <thead>
+            <tr><th>项目</th><th class="n">262K 生产链路</th><th class="n">1M 链路</th><th>说明</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>静态预算</td><td class="n">71.2 GiB</td><td class="n">83.6 GiB</td><td class="mut">0.75 / 0.88 × 94.97</td></tr>
+            <tr><td>权重 + GDN 状态 + graph</td><td class="n">≈ 41.8 GiB</td><td class="n">≈ 42.1 GiB</td><td class="mut">反推：预算 − KV 池<br>权重文件 25 GiB</td></tr>
+            <tr><td>KV 池（主 + 草稿）</td><td class="n">29.4 GiB</td><td class="n">41.5 GiB</td><td class="mut">日志 K + V 逐位相加</td></tr>
+            <tr><td><strong>池容量</strong></td><td class="n"><strong>416,528</strong></td><td class="n"><strong>1,035,320</strong></td><td class="mut">max_total_num_tokens</td></tr>
+            <tr><td><strong>卡上剩余</strong></td><td class="n"><strong>22.19 GiB</strong></td><td class="n"><strong>9.61 GiB</strong></td><td class="mut">available_gpu_mem，给激活/allocator</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        两条链路各自反推出来的「固定成本」是 <strong>41.8 与 42.1 GiB</strong>，差 0.3 GiB。这个一致性说明账没算错：
+        <strong>那张卡有 42 GiB 是动不了的</strong>，剩下的才叫「KV 池」。
+
+        顺带一个坑：SGLang 启动日志把 GiB 打印成 <code>GB</code>。1M 链路那行 <code>K size: 15.80 GB</code>，
+        按十进制读会得到 15.3 KiB/token，按 GiB 读才是 16.0 KiB/token —— 也就是 16 层 × 4 头 × 256 维 × 1 B。
+        按十进制 GB 读会系统性低估 7%，本文一律用 GiB，并在表里标明。
+      </p>
+
+      <h3>3.2 为什么 262K 链路的池子反而更小</h3>
+      <p>
+        直觉上 262K 应该「更省」，但实测它只有 416,528 token，比 1M 链路的 1,035,320 小一半。原因是<strong>两件事叠在一起</strong>：
+      </p>
+      <div class="tw">
+        <table>
+          <thead>
+            <tr><th>因素</th><th>262K 链路</th><th>1M 链路</th><th class="n">倍率</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>KV 精度</td><td>bf16（默认值）</td><td>fp8_e4m3</td><td class="n">2×</td></tr>
+            <tr><td>mem_fraction_static</td><td>0.75</td><td>0.88</td><td class="n">1.17×</td></tr>
+            <tr><td><strong>池容量（实测）</strong></td><td class="n">416,528</td><td class="n">1,035,320</td><td class="n"><strong>2.49×</strong></td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <p>
+        注意 2.49× <strong>不等于上面两行相乘</strong>（2× × 1.17× = 2.34×）。因为固定成本那 42 GiB 不随 fraction 变化，
+        提上去的预算全部落进 KV 池，所以 fraction 那一份是被放大的。
+      </p>
+      <p>
+        反过来也一样：<strong>把 KV 精度减半，池子并不会翻倍。</strong>262K 链路若改用 fp8，同样 71.7 GiB 预算下
+        KV 池从 29.4 GiB 涨到约 73.4 万 token（1.76×），而不是 2×——一半预算被固定成本吃掉了。
+      </p>
+      <p>
+        bf16 是历史默认值，从来没人动过。<strong>这也是一个可以单独拿去做 A/B 的机会</strong>：如果 fp8 KV 在 262K 上质量不掉，生产链路的池子能直接翻倍。
+      </p>
+    </section>
+
+    <!-- ============ 04 ============ -->
+    <section id="concurrency">
+      <h2><span class="idx">04 / CONCURRENCY</span>能同时开几条长会话</h2>
+      <p class="lead">答案是「取决于每条多长」，而不是「取决于显存多大」。</p>
+
+      <h3>4.1 算法</h3>
+      <div class="formula">
+并发上限 = min( ⌊KV 池容量 ÷ 每条实际长度⌋, max_running_requests )
+<span class="c">           └─ 池子是全局共享的，先到先占</span>
+      </div>
+
+      <h3>4.2 两条链路的实测上限</h3>
+      <div class="tw">
+        <table>
+          <caption>按实际长度算的并发数（262K 链路池 416,528 / 1M 链路池 1,035,320）</caption>
+          <thead>
+            <tr><th class="n">每条会话长度</th><th class="n">262K 链路</th><th class="n">1M 链路</th><th>典型场景</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">40 K</td><td class="n ok">10 条</td><td class="n ok">25 条<span class="sub">实际被 8 卡住</span></td><td>日常开一堆标签页</td></tr>
+            <tr><td class="n">100 K</td><td class="n">4 条</td><td class="n">10 条</td><td>读了几个大文件</td></tr>
+            <tr><td class="n">200 K</td><td class="n hi">2 条</td><td class="n">5 条</td><td>顶满 262K 窗口</td></tr>
+            <tr><td class="n">983 K</td><td class="n mut">—</td><td class="n hi">1 条</td><td>灌进整个仓库</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="tag">硬顶</span>
+        <p>两条链路都配了 <code>max_running_requests: 8</code>。所以「25 条」只是内存允许，引擎最多同时跑 8 条，其余排队。1M 链路虽然保留了这个 8，但它在长上下文下并发必然是 1 —— 一条 983K 请求要吃 96.6% 的池子。</p>
+      </div>
+
+      <h3>4.3 「我模型才 20 多 GB，剩 50 GB 随便开吧」</h3>
+      <p>这个推理少算了两笔：</p>
+      <ul>
+        <li>剩给 KV 的不是 50 GB，是 <strong>29.4 GiB</strong>（262K 链路）。权重占 25 GiB，另外约 17 GiB 是 GDN 状态池、graph 缓冲与激活。</li>
+        <li>一个 200K 会话不是「几十 MB」，是 <strong>14.5 GiB</strong>。3 条就 43 GiB，而整个池子只有 29.4 GiB。</li>
+      </ul>
+      <p>
+        但「十几个二十个」这个直觉<strong>在真实长度下是对的</strong>：如果每条只有 40K，262K 链路能开 10 条。
+        差别不在你会开多少个，在于每个有多长。
+      </p>
+
+      <h3>4.4 一条会话占 200K 意味着什么</h3>
+      <p>
+        200K 的会话在 262K 链路上占掉池子的一半。这意味着<strong>第二条 200K 会话进来时，前缀缓存（radix cache）开始互相淘汰</strong>。
+        表现是：不报错，但下一次请求的 <code>#cached-token</code> 变 0，你重新付一遍 prefill。
+        在 1M 尺度上这个代价是 19 分钟，所以「并发」在长上下文里不是吞吐问题，是<strong>前缀复用被破坏</strong>的问题。
+      </p>
+    </section>
+
+    <!-- ============ 05 ============ -->
+    <section id="speed">
+      <h2><span class="idx">05 / SPEED</span>KV 的字节数直接变成延迟</h2>
+      <p class="lead">为什么「每 token 占多少显存」和「每秒出多少词」是同一件事。</p>
+
+      <h3>5.1 每步耗时的公式</h3>
+      <div class="formula">
+t_step(L) = 22.3 ms + 24.4 ns × L
+
+  <span class="c">22.3 ms  </span>固定开销 —— 权重读 + 8 次草稿前向 + 调度
+  <span class="c">24.4 ns  </span>每 token 读一遍 KV（fp8，逐 token 线性）
+
+校验：22.3 + 24.4e-6 × 1,000,061 = 46.7 ms（实测 47.2）
+      </div>
+
+      <p>
+        decode 每生成一步，注意力都要把<strong>全部历史 KV 从显存重新读一遍</strong>。所以 KV 越大 → 读得越久 → 每步越慢。
+        这不是一个可以被优化的实现细节，是注意力的定义。
+      </p>
+
+      <figure>
+        <div class="svg-frame">
+          <svg viewBox="0 0 720 300" role="img" aria-label="每步耗时随上下文线性增长">
+            <line class="grid-line" x1="60" y1="250" x2="700" y2="250"/>
+            <line class="grid-line" x1="60" y1="173.3" x2="700" y2="173.3"/>
+            <line class="grid-line" x1="60" y1="96.7" x2="700" y2="96.7"/>
+            <line class="grid-line" x1="60" y1="20" x2="700" y2="20"/>
+            <text class="axis-label" x="700" y="288" text-anchor="end">ctx (K tok)</text>
+            <text class="tick" x="48" y="253" text-anchor="end">20</text>
+            <text class="tick" x="48" y="176" text-anchor="end">30</text>
+            <text class="tick" x="48" y="100" text-anchor="end">40</text>
+            <text class="tick" x="48" y="24" text-anchor="end">50</text>
+            <text class="axis-label" x="60" y="8">ms / step</text>
+            <text class="tick" x="60" y="268">0</text>
+            <text class="tick" x="217.5" y="268" text-anchor="middle">256</text>
+            <text class="tick" x="375" y="268" text-anchor="middle">512</text>
+            <text class="tick" x="532.5" y="268" text-anchor="middle">768</text>
+            <text class="tick" x="690" y="268" text-anchor="middle">1024</text>
+            <polyline class="series" points="61.2,232.4 79.7,226.2 138.8,208.6 217.5,183.3 375,133.5 690,41.5"/>
+            <circle class="pt" cx="61.2" cy="232.4" r="3.5"/>
+            <circle class="pt" cx="79.7" cy="226.2" r="3.5"/>
+            <circle class="pt" cx="138.8" cy="208.6" r="3.5"/>
+            <circle class="pt" cx="217.5" cy="183.3" r="3.5"/>
+            <circle class="pt" cx="375" cy="133.5" r="3.5"/>
+            <circle class="pt" cx="690" cy="41.5" r="3.5"/>
+            <text class="pt-label" x="206" y="172" text-anchor="end">28.7</text>
+            <text class="pt-label" x="364" y="124" text-anchor="end">35.2</text>
+            <text class="pt-label" x="676" y="33" text-anchor="end">47.2</text>
+            <text class="annotation" x="106" y="230">22.3</text>
+          </svg>
+        </div>
+        <figcaption>
+          <b>图 1</b> · 每步耗时对上下文长度严格线性。拟合式 <code>t ≈ 22.3 ms + 24.4 ns×L</code> 在 128 K 预测 25.5（实测 25.4）、512 K 预测 35.1（实测 35.2）、1 M 预测 46.7（实测 47.2），误差 1%。
+        </figcaption>
+      </figure>
+
+      <h3>5.2 带宽自洽性</h3>
+      <p>这个 24.4 ns 不是拟合出来的魔数，它对应一个可验证的带宽：</p>
+      <div class="formula">
+32 KiB ÷ 24.4 ns = <strong>1.34 TB/s</strong>  ≈ 峰值带宽 1.79 TB/s 的 <strong>75%</strong>
+<span class="c">整步有效带宽（1M，只算主 KV）：32 GiB ÷ 47.2 ms = 0.73 TB/s —— 因为约一半时间花在不碰 KV 的固定开销上</span>
+      </div>
+      <p>
+        也就是说：decode 阶段这个卡基本是<strong>被 KV 读取打满的</strong>。想让它更快，只有三个方向——减小 KV 字节数（fp8 / 更激进的量化）、减小上下文、或者接受它。
+      </p>
+
+      <h3>5.3 实测曲线</h3>
+      <div class="tw">
+        <table>
+          <caption>单请求流式实测（每档生成 512 token，取热态 ITL）</caption>
+          <thead>
+            <tr><th class="n">上下文</th><th class="n">TTFT</th><th class="n">每步</th><th class="n">接受长度</th><th class="n">tok/s</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">2 K</td><td class="n">0.27 s</td><td class="n">22.3 ms</td><td class="n">2.0–3.3</td><td class="n">113.5</td></tr>
+            <tr><td class="n">32 K</td><td class="n">3.48 s</td><td class="n">23.1 ms</td><td class="n">~8</td><td class="n">338.6</td></tr>
+            <tr><td class="n">128 K</td><td class="n">24.2 s</td><td class="n">25.4 ms</td><td class="n">8.00</td><td class="n">308.6</td></tr>
+            <tr><td class="n">256 K</td><td class="n">65.3 s</td><td class="n">28.7 ms</td><td class="n">8.00</td><td class="n">272.6</td></tr>
+            <tr><td class="n">512 K</td><td class="n">242.8 s</td><td class="n">35.2 ms</td><td class="n">2.65</td><td class="n">76.4</td></tr>
+            <tr><td class="n">1 M</td><td class="n hi">1163 s</td><td class="n hi">47.2 ms</td><td class="n">2.38–2.60</td><td class="n hi">54.7</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mut" style="font-size:13.5px">
+        tok/s 那一列不是单调的，因为「接受长度」由内容可预测性决定，不由长度决定：128K/256K 那两轮草稿 8/8 全中，512K 那轮是正常技术散文只中 2.65 个。同一个上下文长度，token 率可以差 3 倍。
+      </p>
+
+      <h3>5.4 prefill 不是匀速的</h3>
+      <p>
+        这是最容易被误算的一段。1M 请求的总耗时 1163 秒，如果按「1163 ÷ 1,000,061 ≈ 860 tok/s 的匀速」去估任何别的长度，<strong>都会低估</strong>。
+      </p>
+      <figure>
+        <div class="svg-frame">
+          <svg viewBox="0 0 720 300" role="img" aria-label="prefill 累计耗时随长度超线性增长">
+            <line class="grid-line" x1="60" y1="250" x2="700" y2="250"/>
+            <line class="grid-line" x1="60" y1="175.3" x2="700" y2="175.3"/>
+            <line class="grid-line" x1="60" y1="100.6" x2="700" y2="100.6"/>
+            <line class="grid-line" x1="60" y1="26" x2="700" y2="26"/>
+            <text class="tick" x="48" y="253" text-anchor="end">1 s</text>
+            <text class="tick" x="48" y="178" text-anchor="end">10 s</text>
+            <text class="tick" x="48" y="104" text-anchor="end">100 s</text>
+            <text class="tick" x="48" y="29" text-anchor="end">1000 s</text>
+            <text class="axis-label" x="60" y="8">prefill 累计耗时 · 对数轴</text>
+            <text class="tick" x="79.7" y="268" text-anchor="middle">32</text>
+            <text class="tick" x="138.8" y="268" text-anchor="middle">128</text>
+            <text class="tick" x="217.5" y="268" text-anchor="middle">256</text>
+            <text class="tick" x="375" y="268" text-anchor="middle">512</text>
+            <text class="tick" x="532.5" y="268" text-anchor="middle">768</text>
+            <text class="tick" x="690" y="268" text-anchor="middle">1024</text>
+            <text class="axis-label" x="700" y="288" text-anchor="end">已读前缀 (K tok)</text>
+            <polyline class="series" points="79.7,205 138.8,142 217.5,102.6 375,61.1 532.5,33.4 690,21"/>
+            <circle class="pt" cx="79.7" cy="205" r="3.5"/>
+            <circle class="pt" cx="138.8" cy="142" r="3.5"/>
+            <circle class="pt" cx="217.5" cy="102.6" r="3.5"/>
+            <circle class="pt" cx="375" cy="61.1" r="3.5"/>
+            <circle class="pt" cx="532.5" cy="33.4" r="3.5"/>
+            <circle class="pt" cx="690" cy="21" r="3.5"/>
+            <text class="pt-label" x="92" y="199">4.0 s</text>
+            <text class="pt-label" x="230" y="96">94 s</text>
+            <text class="pt-label" x="388" y="55">337 s</text>
+            <text class="pt-label" x="676" y="16" text-anchor="end">1163 s</text>
+          </svg>
+        </div>
+        <figcaption>
+          <b>图 2</b> · 一条 1M 请求自己的 prefill 曲线（不是拟合，是从 <code>#pending-token</code> 逐块反解的实测）。纵轴取对数：长度每翻一倍，时间涨约 3.5 倍。
+        </figcaption>
+      </figure>
+      <div class="formula">
+T(L) ≈ 28.0 s × (L / 131072)<sup>1.79</sup>
+<span class="c">128K→1M 是 8 倍长度、41.5 倍时间。边际吞吐从 6,938 tok/s 衰减到 535 tok/s。</span>
+      </div>
+      <p>
+        机理很直白：<code>chunked_prefill_size=2048</code>，每一块都要 attend 到它前面<strong>全部</strong>的 KV。
+        前缀越长，这一块越慢。所以 prefill 的成本是<strong>二次</strong>的，而 decode 是线性的。
+      </p>
+
+      <h3>5.5 那「切到 1M 会不会让前 200K 变慢」？</h3>
+      <div class="note teal">
+        <span class="tag">结论</span>
+        <p><strong>不会。</strong>同一个上下文长度，两条链路的每步耗时几乎一样。变的只有两件事：一是这条链路<strong>能不能</strong>长到 1M，二是从第一个 token 起位置编码就走 YaRN（质量层面，见第 07 节）。速度上，200K 的请求在两条链路上都是 200K 份 KV 要读。</p>
+      </div>
+    </section>
+
+    <!-- ============ 06 ============ -->
+    <section id="fraction">
+      <h2><span class="idx">06 / THE 0.88</span>0.88 是怎么试出来的</h2>
+      <p class="lead">它是「让一条 1M 请求装得下」的最低门槛，不是调优偏好。</p>
+
+      <p>一条满窗请求的 KV 需求是固定的：</p>
+      <div class="formula">
+主 KV：32 KiB × 1,048,576 = 32.0 GiB
+草稿：10 KiB × 1,048,576 = 10.0 GiB
+                        合计 = <strong>42.0 GiB</strong>
+      </div>
+
+      <div class="bars" aria-label="不同 mem_fraction_static 下的 KV 池容量">
+        <div class="bar-row">
+          <div class="lbl">0.75 · 0.60<small>生产值，未实测于 1M</small></div>
+          <div class="track"><span class="fill mut" style="width:70.0%"></span></div>
+          <div class="val">~734 K<span class="sub">外推</span></div>
+        </div>
+        <div class="bar-row">
+          <div class="lbl">0.86 · 0.60<small>第一次尝试</small></div>
+          <div class="track"><span class="fill rust" style="width:91.9%"></span></div>
+          <div class="val">963,180<span class="sub">差 8.2%</span></div>
+        </div>
+        <div class="bar-row">
+          <div class="lbl">0.86 · 0.45<small>压 mamba 份额</small></div>
+          <div class="track"><span class="fill rust" style="width:94.6%"></span></div>
+          <div class="val">991,816<span class="sub">只多 2.9 万</span></div>
+        </div>
+        <div class="bar-row">
+          <div class="lbl">0.88 · 0.45<small>采用</small></div>
+          <div class="track"><span class="fill" style="width:98.7%"></span></div>
+          <div class="val">1,035,320<span class="sub">差 1.3%</span></div>
+        </div>
+      </div>
+
+      <div class="tw">
+        <table>
+          <caption>三次启动的实测（目标 1,048,576）</caption>
+          <thead>
+            <tr><th class="n">fraction</th><th class="n">mamba ratio</th><th class="n">max_total_num_tokens</th><th class="n">距目标</th><th class="n">卡上剩余</th></tr>
+          </thead>
+          <tbody>
+            <tr><td class="n">0.86</td><td class="n">0.60</td><td class="n hi">963,180</td><td class="n">−8.2%</td><td class="n">11.48 GiB</td></tr>
+            <tr><td class="n">0.86</td><td class="n">0.45</td><td class="n hi">991,816</td><td class="n">−5.4%</td><td class="n">—</td></tr>
+            <tr><td class="n"><strong>0.88</strong></td><td class="n">0.45</td><td class="n ok"><strong>1,035,320</strong></td><td class="n">−1.3%</td><td class="n hi">9.61 GiB</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>6.1 两条被实测否掉的直觉</h3>
+      <ul>
+        <li><strong>「压 mamba 份额能省出大空间」</strong>：0.60→0.45 只多 28,636 token（+0.87 GiB）。按「KV 份额 = 1/(1+ratio)」外推本该多 2.6 GiB，实际只有 1/3。mamba 池在总预算里占比很小。</li>
+        <li><strong>「再提一点 fraction 就刚好」</strong>：还差 13,256 token ≈ 0.405 GiB，对应 <code>0.886</code>。但再涨会把激活余量压到 9 GiB 以下，而 1M prefill 的激活峰值压不动（<code>chunked_prefill_size</code> 只压分块，不压单块峰值）。</li>
+      </ul>
+
+      <h3>6.2 还差 1.3%，意味着什么</h3>
+      <p>
+        池子 1,035,320 装不下完整的 1,048,576。<strong>所以「1M 上下文」的准确说法是「约 100 万 token 的提示词 + 约 1.3 万 token 的输出」</strong>。
+        实测那次用的是 1,000,061 token 的提示词，正好落在 96.6% 的占用上。
+      </p>
+      <p>
+        agent 侧那个 983,040 的窗口也正好落在这里：<span class="kv">983,040 × 42 KiB ≈ 39.4 GiB</span>，
+        占池子 <strong>95.0%</strong>，只留 5% 给输出增长与碎片。这不是巧合，是照着实测容量倒推的。
+      </p>
+
+      <div class="note">
+        <span class="tag">代价</span>
+        <p>0.88 的代价是卡上只剩 9.61 GiB。这条链路运行时，旁边不能再跑编译、另一个模型或监控容器，否则激活峰值会把卡打爆。这也是它在配置里标成「CI 禁止自动选中」的原因。</p>
+      </div>
+    </section>
+
+    <!-- ============ 07 ============ -->
+    <section id="yarn">
+      <h2><span class="idx">07 / YARN</span>YaRN 改的是位置编码，不是上限</h2>
+      <p class="lead">这是「跟速度有啥关系」这个问题的正确答案：<strong>没有关系</strong>。但跟质量有关系。</p>
+
+      <h3>7.1 参数</h3>
+      <div class="formula">
+"rope_parameters": {
+  "rope_type": "yarn",
+  "factor": 4.0,
+  "original_max_position_embeddings": 262144,
+  "partial_rotary_factor": 0.25,
+  "mrope_interleaved": true
+}
+<span class="c">原始训练长度 262,144 × 4.0 = 1,048,576</span>
+      </div>
+
+      <h3>7.2 它到底做了什么</h3>
+      <p>
+        RoPE 用旋转角编码位置。YaRN 的做法是<strong>把旋转频率整体放慢</strong>，让第 100 万个位置落在原来第 25 万个位置的相位上。
+        这样模型就能「接受」更长的序列——代价是<strong>位置分辨率被拉伸了 4 倍</strong>，相邻 token 在模型眼里变得更接近。
+      </p>
+      <div class="tw">
+        <table>
+          <thead><tr><th>问题</th><th>答案</th><th>原因</th></tr></thead>
+          <tbody>
+            <tr><td>影响速度吗</td><td class="ok">不影响</td><td>多一张 cos/sin 表，几 MB；每步的算力占比可忽略</td></tr>
+            <tr><td>影响短上下文的计算吗</td><td class="hi">影响</td><td>YaRN 写进模型 config，<strong>所有请求</strong>都用拉伸后的编码，2K 也一样</td></tr>
+            <tr><td>影响质量吗</td><td class="hi">有，且未量化</td><td>262K–1M 这段距离模型从没训练过；短距离的相位也被改了</td></tr>
+            <tr><td>能不能只对长请求生效</td><td class="mut">不能</td><td>位置编码是模型属性，不是请求参数</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note">
+        <span class="tag">这就是取舍</span>
+        <p>「1M 链路」不是「同一个模型 + 更大的上限」。它是「同一个模型 + 被拉伸的位置编码」。想在短上下文上拿到原生行为，就回 262K 链路；想要 1M 的容量，就接受这层拉伸。两条链路互斥，正好让这个选择变成一次显式的切换。</p>
+      </div>
+
+      <h3>7.3 还有一层：混合注意力的远程记忆</h3>
+      <p>
+        这个模型 64 层里只有 16 层是全注意力，另外 48 层是线性注意力（GDN），状态大小<strong>固定</strong>、不随长度增长。
+        换句话说，能记住「第 5 万 token 说了什么」的只有那 16 层。1M 尺度上这 16 层要扛全部远程检索，压力和 262K 时完全不是一个量级。
+      </p>
+    </section>
+
+    <!-- ============ 08 ============ -->
+    <section id="quality">
+      <h2><span class="idx">08 / QUALITY</span>「质量没人验证过」是什么意思</h2>
+      <p class="lead">不是测了不合格，是几乎没测。</p>
+
+      <h3>8.1 深度埋针</h3>
+      <p>
+        长上下文最基础的测法是 <strong>Needle in a Haystack</strong>（大海捞针）：在超长填充文本的某个位置插入一句唯一事实，最后提问。
+      </p>
+      <div class="formula">
+[ 填充文本 900K token ]
+    … 某处：「王工的工位编号是 7742。」   ← 针
+[ 填充文本 100K token ]
+问：王工的工位编号是多少？
+      </div>
+      <ul>
+        <li><strong>深度</strong>：针的位置占全文的百分比。0% 贴开头，50% 正中央，100% 贴结尾。</li>
+        <li>为什么看深度：模型普遍有 <em>lost in the middle</em>，开头结尾记得住，中间最容易漏。</li>
+        <li>所以「能答对」没有意义，要看<strong>在哪个深度开始答错</strong>。</li>
+      </ul>
+
+      <h3>8.2 我们实际做了什么</h3>
+      <p>
+        在 1M 那次验收里，90% 深度埋了一根针，问了一次，答对了。<strong>n=1</strong>。
+      </p>
+      <div class="tw">
+        <table>
+          <caption>一次抽查 vs 一次评测</caption>
+          <thead><tr><th>维度</th><th>已做</th><th>要做到才算数</th></tr></thead>
+          <tbody>
+            <tr><td>深度</td><td class="hi">1 个（90%）</td><td>6–10 个，覆盖 0/25/50/75/100%</td></tr>
+            <tr><td>重复</td><td class="hi">1 次</td><td>每档 ≥3 次（采样有随机性）</td></tr>
+            <tr><td>针数</td><td class="hi">1 根</td><td>多根，含易混淆对照</td></tr>
+            <tr><td>任务类型</td><td class="hi">原文复述</td><td>复述 / 跨段比较 / 多跳 / 汇总</td></tr>
+            <tr><td>结果形态</td><td class="hi">对或错</td><td>每个深度的准确率曲线</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>8.3 为什么这么贵</h3>
+      <p>
+        换一个深度就等于换一个前缀，而前缀缓存只对<strong>逐字节相同</strong>的前缀生效。1M 上一个新前缀就是一次 19 分钟的 prefill。
+      </p>
+      <div class="formula">
+6 深度 × 3 次 = 18 个独立前缀 ≈ 6 小时（不含 decode）
+折中：一份 1M 文本埋 6 根针，问 6 个问题 → 1 次 prefill（19 min）+ 10 min
+<span class="c">折中的缺点：多根针同场互相干扰，不算独立测试</span>
+      </div>
+    </section>
+
+    <!-- ============ 09 ============ -->
+    <section id="decision">
+      <h2><span class="idx">09 / DECISION</span>决定了什么，现在是什么状态</h2>
+
+      <h3>9.1 agent 窗口的派生公式</h3>
+      <div class="formula">
+target = floor_8K( min( cap , 引擎窗口 − 输出预留 − 32768 ) )
+<span class="c">cap  = profile YAML 的 agent_ctx_cap（策略）</span>
+<span class="c">引擎窗口 = profile 声明的能力（1M 链路 = 1,048,576）</span>
+<span class="c">8K 对齐：避免非整页的 KV 分块碎片</span>
+      </div>
+
+      <h3>9.2 当前 1M 链路下的六个 agent</h3>
+      <div class="tw">
+        <table>
+          <caption>cap = 1,048,576 时的派生窗口</caption>
+          <thead><tr><th>agent</th><th class="n">输出预留</th><th class="n">窗口</th><th class="n">窗口 + 输出</th><th class="n">余量</th></tr></thead>
+          <tbody>
+            <tr><td>opencode</td><td class="n">32 K</td><td class="n">983,040</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+            <tr><td>grok</td><td class="n">32 K</td><td class="n">983,040</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+            <tr><td>codex</td><td class="n">32 K</td><td class="n">983,040</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+            <tr><td>claude-code</td><td class="n">32 K</td><td class="n">983,040</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+            <tr><td>jcode</td><td class="n">8 K</td><td class="n">1,007,616</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+            <tr><td>openclaw</td><td class="n">8 K</td><td class="n">1,007,616</td><td class="n">1,015,808</td><td class="n">32,768</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="mut" style="font-size:13.5px">
+        两条「窗口 + 输出」都收敛到 1,015,808，比引擎上限 1,048,576 少 32,768。jcode 与 openclaw 的窗口比别的高 8K，是因为它们的输出预留小 8K —— 同一个公式的必然结果，不是另挑的数。
+      </p>
+
+      <h3>9.3 切链路会自动改，但不会自动切链路</h3>
+      <p>
+        六个 agent 的窗口跟着<strong>当前运行的那条链路</strong>走：wrapper 在 <code>wait_for_ready</code> 之后把状态从 <code>stopped</code> 翻到 <code>running</code>，
+        这个跳变触发一次对齐（<code>deploy ctx sync --auto --yes</code>）。只在跳变时触发，重复的 <code>running</code> 不会重写。
+      </p>
+      <ul>
+        <li><code>CI=true</code> 跳过；<code>DEPLOY_CTX_SYNC=0</code> 关闭。</li>
+        <li>失败不阻断启动，日志在 <code>/tmp/ctx-sync-last.log</code>。</li>
+        <li><code>systemctl --user start</code> 直起不经过这条路径，需要手工 <code>deploy ctx sync</code>。</li>
+      </ul>
+
+      <h3>9.4 用这条链路的正确姿势</h3>
+      <div class="tw">
+        <table>
+          <thead><tr><th>场景</th><th>可用性</th><th>说明</th></tr></thead>
+          <tbody>
+            <tr><td>一次性长文档摄入，只问一次</td><td class="ok">可用</td><td>19 分钟换一次完整理解，比切块拼接更可信</td></tr>
+            <tr><td>同一会话多轮追问</td><td class="ok">可用</td><td>增量 prefill 5K ≈ 10 秒，前提是前缀不被淘汰</td></tr>
+            <tr><td>跨会话 / 前缀被淘汰后重进</td><td class="hi">等于重付 19 分钟</td><td>缓存是唯一把 1M 变成可用的东西</td></tr>
+            <tr><td>每轮都大改 system prompt</td><td class="hi">不可用</td><td>每轮退化为冷 prefill</td></tr>
+            <tr><td>多开 agent 并行</td><td class="hi">不可用</td><td>一条 983K 请求吃 96.6% 池子，第二条就挤掉前缀</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note teal">
+        <span class="tag">日常</span>
+        <p>平时用 262K 链路：原生位置编码、卡上剩 22.19 GiB、并发 2 条 200K 会话。要读超大文件时切 1M，读完停掉，再切回来。</p>
+      </div>
+    </section>
+
+    <!-- ============ 10 ============ -->
+    <section id="appendix">
+      <h2><span class="idx">10 / APPENDIX</span>附录</h2>
+
+      <h3>10.1 容量计算器</h3>
+      <p class="mut" style="font-size:13.5px">改数字看结果。用于回答「这条链路能不能多开一个」「这段代码值不值得塞进去」。</p>
+
+      <div class="calc">
+        <div class="calc-grid">
+          <div>
+            <div class="field">
+              <label for="ctx">上下文长度 <span class="readout" id="ctxOut">200 K</span></label>
+              <input type="range" id="ctx" min="2048" max="1048576" step="2048" value="204800">
+            </div>
+            <div class="field">
+              <label for="dtype">KV 精度</label>
+              <select id="dtype">
+                <option value="32">fp8_e4m3（32 KiB/token）</option>
+                <option value="64">bf16（64 KiB/token）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="pool">KV 池容量</label>
+              <select id="pool">
+                <option value="1035320">1M 链路 · 0.88 · 1,035,320</option>
+                <option value="416528">262K 链路 · 0.75 · 416,528</option>
+                <option value="963180">1M 链路 · 0.86 · 963,180</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div class="out">
+              <div class="out-row"><span>单条请求 KV</span><span id="oKv">—</span></div>
+              <div class="out-row"><span>池子占用</span><span id="oUse">—</span></div>
+              <div class="out-row"><span>可并发条数</span><span id="oConc">—</span></div>
+              <div class="out-row"><span>每步耗时</span><span id="oStep">—</span></div>
+              <div class="out-row"><span>冷 prefill</span><span id="oPre">—</span></div>
+              <div class="out-row"><span>理论 tok/s</span><span id="oTok">—</span></div>
+            </div>
+            <div class="verdict" id="oVerdict">—</div>
+          </div>
+        </div>
+        <p class="calc-note">
+          假设：主 KV + 草稿 KV 共 42 KiB/token（fp8）或 74 KiB/token（bf16）；每步 <code>22.3 ms + 24.4 ns×L</code>（fp8）或 <code>22.3 ms + 35 ns×L</code>（bf16）；
+          prefill <code>28.0 s × (L/131072)^1.79</code>，这是 1M 那次实测的拟合，冷前缀口径。并发数不扣 <code>max_running_requests=8</code>。
+        </p>
+      </div>
+
+      <h3>10.2 公式速查</h3>
+      <div class="formula">
+KV/token      = 2 × 全注意力层 × KV头 × head_dim × 字节
+              = 2 × 16 × 4 × 256 × 1 = 32 KiB          (fp8)
+              = 64 KiB                                  (bf16)
+总 KV         = KV/token × L  (+ 草稿 10 KiB × L)
+并发          = floor(池容量 / L)
+每步耗时      = 22.3 ms + 24.4 ns × L                   (fp8, 128K–1M 拟合)
+prefill 时间  = 28.0 s × (L/131072)^1.79
+带宽校验      = 32 KiB / 24.4 ns = 1.34 TB/s ≈ 峰值 75%
+      </div>
+
+      <h3>10.3 复现命令</h3>
+      <div class="formula">
+# 当前跑的是哪条链路
+ss -tlnp | grep 9070
+
+# 池容量（唯一可信来源：启动日志）
+grep -E "max_total_num_tokens|KV Cache is allocated" logs/&lt;profile&gt;/serve.log | tail -3
+
+# 能力 vs 策略
+deploy ctx check
+deploy ctx plan
+deploy ctx sync --from-profile &lt;profile&gt;     # 只出计划，--yes 才写
+      </div>
+
+      <h3>10.4 数据来源</h3>
+      <ul style="font-size:14px">
+        <li><code>logs/sglang-coder390-mixed/serve.log</code> · 262K 链路启动与运行日志（池 416,528，available 22.19 GiB）</li>
+        <li><code>logs/sglang-coder390-1m/serve.log</code> · 1M 链路启动与 1M 请求日志（池 1,035,320，available 9.61 GiB，KV usage 0.97）</li>
+        <li><code>docs/coder390-1m-acceptance-2026-10-20.md</code> · §3 容量阶梯、§5.2 prefill 曲线、§5.3 decode 口径、§5.4 增量 prefill</li>
+        <li><code>docs/coder390-perf-report-2026-10-14.md</code> · §7 上下文长度 → 速度曲线</li>
+        <li><code>model-deploy/models/sglang-coder390-1m-prod.yaml</code> · 显存预算推导与单变量原则的注释</li>
+      </ul>
+
+      <h3>10.5 术语</h3>
+      <div class="tw">
+        <table>
+          <thead><tr><th>术语</th><th>含义</th></tr></thead>
+          <tbody>
+            <tr><td>KV cache</td><td>注意力为了不重算历史，缓存每个 token 的 Key 和 Value 向量。decode 每步都要把它整个读一遍。</td></tr>
+            <tr><td>GQA</td><td>Grouped Query Attention。多个查询头共享一组 KV 头，把 KV 体积压到 1/N。</td></tr>
+            <tr><td>radix cache</td><td>按前缀树复用已算过的 KV。命中则不用重算 prefill；被淘汰就要重付。</td></tr>
+            <tr><td>prefill / decode</td><td>prefill 一次性处理整个提示词（算力密集，二次成本）；decode 逐 token 生成（带宽密集，线性成本）。</td></tr>
+            <tr><td>YaRN</td><td>一种 RoPE 外推方法，通过拉伸旋转频率把可用位置范围放大。</td></tr>
+            <tr><td>mem_fraction_static</td><td>启动时预留给「权重 + 状态池 + graph + KV 池」的显存比例。</td></tr>
+            <tr><td>投机解码 / accept len</td><td>草稿模型先猜若干 token，主模型一次验证。accept len 就是每步真正被接受的 token 数。</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer>
+      <p>
+        本文所有数字来自本机两条链路的真实启动日志与一次 1M 请求的实测，未使用厂商宣传值。
+        标注「外推」的格子为线性外推，未实测，仅用于量级判断。
+      </p>
+      <p class="mut" style="margin-top:10px">
+        生成于 2026-10-21 · 依据 <code>docs/coder390-1m-acceptance-2026-10-20.md</code> 与 <code>docs/coder390-perf-report-2026-10-14.md</code>
+      </p>
+    </footer>
+  </main>
+</div>
+
+<script>
+(function(){
+  // ---- theme ----
+  var btn = document.getElementById('themeBtn');
+  var root = document.documentElement;
+  var saved = null;
+  try { saved = localStorage.getItem('doc-theme'); } catch(e){}
+  if (saved) root.setAttribute('data-theme', saved);
+  btn.addEventListener('click', function(){
+    var cur = root.getAttribute('data-theme');
+    var next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark' : (matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark'));
+    root.setAttribute('data-theme', next);
+    try { localStorage.setItem('doc-theme', next); } catch(e){}
+  });
+
+  // ---- scroll spy ----
+  var links = Array.prototype.slice.call(document.querySelectorAll('#toc a'));
+  var secs = links.map(function(a){ return document.querySelector(a.getAttribute('href')); });
+  function spy(){
+    var pos = window.scrollY + 140, best = 0;
+    for (var i=0;i<secs.length;i++){
+      if (secs[i] && secs[i].offsetTop <= pos) best = i;
+    }
+    links.forEach(function(a,i){ a.classList.toggle('active', i===best); });
+  }
+  var raf = null;
+  window.addEventListener('scroll', function(){
+    if (raf) return;
+    raf = requestAnimationFrame(function(){ spy(); raf = null; });
+  }, {passive:true});
+  spy();
+
+  // ---- calculator ----
+  var ctx = document.getElementById('ctx');
+  var dtype = document.getElementById('dtype');
+  var pool = document.getElementById('pool');
+  var out = {
+    ctx: document.getElementById('ctxOut'),
+    kv: document.getElementById('oKv'),
+    use: document.getElementById('oUse'),
+    conc: document.getElementById('oConc'),
+    step: document.getElementById('oStep'),
+    pre: document.getElementById('oPre'),
+    tok: document.getElementById('oTok'),
+    verdict: document.getElementById('oVerdict')
+  };
+  var KIB = 1024, MIB = KIB*KIB, GIB = 1024*MIB;
+  function fmt(n){ return n.toLocaleString('en-US'); }
+  function giB(bytes){ return (bytes/GIB); }
+
+  function compute(){
+    var L = +ctx.value;
+    var perTok = (+dtype.value) * 1024;      // bytes, 主 KV
+    var draft = 10 * 1024;                   // bytes
+    var totalBytes = (perTok + draft) * L;
+    var poolN = +pool.value;
+
+    out.ctx.textContent = (L/1024).toFixed(0) + ' K';
+
+    var g = giB(totalBytes);
+    out.kv.textContent = g >= 1 ? g.toFixed(1) + ' GiB' : (totalBytes/MIB).toFixed(0) + ' MiB';
+
+    var usePct = L / poolN * 100;
+    out.use.textContent = usePct.toFixed(1) + '%';
+
+    var conc = Math.floor(poolN / L);
+    out.conc.textContent = conc === 0 ? '装不下' : conc + ' 条';
+
+    var slope = (+dtype.value === 32) ? 24.4e-6 : 35e-6;   // ms per token
+    var step = 22.3 + slope * L;
+    out.step.textContent = step.toFixed(1) + ' ms';
+
+    var pre = 28.0 * Math.pow(L/131072, 1.79);
+    out.pre.textContent = pre >= 90 ? (pre/60).toFixed(1) + ' min' : pre.toFixed(1) + ' s';
+
+    var accept = 2.5;
+    out.tok.textContent = (accept / (step/1000)).toFixed(0) + ' tok/s';
+
+    var v;
+    if (conc === 0) {
+      v = '这条长度装不进所选池子。要么缩短上下文，要么提高 mem_fraction_static，要么换 fp8 KV。';
+    } else if (usePct > 90) {
+      v = '占池 ' + usePct.toFixed(0) + '%，等于独占。此时并发必然是 1，第二条请求会挤掉前缀缓存 —— 在 1M 尺度上就是重付一次 prefill。';
+    } else if (conc >= 8) {
+      v = '内存允许 ' + conc + ' 条，但引擎 max_running_requests=8，实际同时跑 8 条，其余排队。';
+    } else {
+      v = '可以同时跑 ' + conc + ' 条这个长度的会话，池子还有余量做前缀复用。';
+    }
+    out.verdict.textContent = v;
+  }
+
+  [ctx, dtype, pool].forEach(function(el){
+    el.addEventListener('input', compute);
+    el.addEventListener('change', compute);
+  });
+  compute();
+})();
+</script>
+</body>
+</html>
