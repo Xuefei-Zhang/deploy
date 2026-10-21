@@ -45,6 +45,20 @@ def _pgrep_of(profile: dict) -> Optional[str]:
     return (profile.get("model") or {}).get("pgrep_pattern")
 
 
+def is_chain(profile: dict) -> bool:
+    """Is this profile a *chain* (a switchable model CLI) or a sidecar?
+
+    ``kind: embedding`` profiles (e.g. the RAG sidecar on 9075) are attach-only:
+    they have a pgrep_pattern so status can see them, but they are NOT
+    switchable chains. Including them in chain identity has a real failure mode:
+    the watchdog takes ``pgrep -af 'sglang serve|...' | head -1`` and restores
+    whatever CLI that resolves to — if the sidecar wins that race, the watchdog
+    would try to restore a CLI that does not exist, i.e. exactly the
+    2026-10-15 "silently restored the wrong model" incident in a new outfit.
+    """
+    return profile.get("kind") != "embedding"
+
+
 def _cli_name(profile: dict, profile_id: str) -> str:
     return (profile.get("service") or {}).get("cli_name") or profile_id
 
@@ -59,6 +73,8 @@ def known_cli_names(models: Optional[Dict[str, dict]] = None) -> List[str]:
         models = load_models()
     seen = set()
     for pid, prof in models.items():
+        if not is_chain(prof):
+            continue  # sidecar（kind: embedding）不可被 watchdog「恢复」
         seen.add(_cli_name(prof, pid))
     return sorted(seen)
 
@@ -79,6 +95,8 @@ def detect_cli_name(cmdline: str, models: Optional[Dict[str, dict]] = None) -> O
     best_cli: Optional[str] = None
     best_len = -1
     for pid, prof in models.items():
+        if not is_chain(prof):
+            continue  # sidecar 不会被读成「当前链路」
         pat = _pgrep_of(prof)
         if not pat:
             continue

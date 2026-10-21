@@ -330,6 +330,35 @@ def cmd_test(args):
     return subprocess.call(cmd, cwd=str(scripts_dir))
 
 
+def cmd_embed(args):
+    """RAG 嵌入 sidecar（9075 / 15721 /v1/embeddings）的活体冒烟。
+
+    唯一实现处是 scripts/embed-smoke.py，这里只是简单入口（与 `deploy test`
+    委托给 perfcheck 同一套做法）。判据落在数据上，不是「进程活着」：
+    维度 / 向量非常数 / 语义排序 / 检索 top-1 / 过代理时的路由身份。
+
+    退出码：0 = PASS / 3 = NO-DATA（服务没跑，不下结论）/ 1 = FAIL。
+    """
+    script = Path(__file__).resolve().parent.parent / "scripts" / "embed-smoke.py"
+    if not script.exists():
+        print(f"ERROR: {script} not found")
+        sys.exit(1)
+    if args.embed_action != "test":
+        print(f"ERROR: unknown embed action: {args.embed_action}")
+        sys.exit(2)
+    cmd = [sys.executable, str(script)]
+    if args.direct_only:
+        cmd.append("--direct-only")
+    if args.proxy_only:
+        cmd.append("--proxy-only")
+    if args.json:
+        cmd.append("--json")
+    if args.concurrency:
+        cmd += ["--concurrency", str(args.concurrency)]
+    print("== deploy embed test ==", flush=True)
+    return subprocess.call(cmd)
+
+
 def cmd_ctx(args):
     """上下文窗口核对 / 对齐 / 预览。check 只读，sync 会写文件，plan 是离线矩阵。
 
@@ -422,6 +451,14 @@ def main():
     p_test.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
     p_test.add_argument("--yes", action="store_true",
                         help="sweep 执行授权（默认只出计划）")
+    p_embed = sub.add_parser("embed", help="RAG 嵌入 sidecar 的活体冒烟")
+    embed_sub = p_embed.add_subparsers(dest="embed_action", required=True)
+    p_et = embed_sub.add_parser(
+        "test", help="真在嵌入吗（维度/非常数/语义排序/检索 top-1/路由身份）")
+    p_et.add_argument("--direct-only", action="store_true", help="只测 9075 直连")
+    p_et.add_argument("--proxy-only", action="store_true", help="只测 15721 代理")
+    p_et.add_argument("--json", action="store_true", help="机器可读输出")
+    p_et.add_argument("--concurrency", type=int, default=None, help="并发路数（默认 4）")
     args = parser.parse_args()
     if args.command == "start":
         cmd_start(args.profile)
@@ -437,6 +474,8 @@ def main():
         sys.exit(cmd_test(args) or 0)
     elif args.command == "ctx":
         sys.exit(cmd_ctx(args))
+    elif args.command == "embed":
+        sys.exit(cmd_embed(args) or 0)
 
 if __name__ == "__main__":
     main()

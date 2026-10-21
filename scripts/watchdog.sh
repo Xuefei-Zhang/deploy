@@ -133,15 +133,24 @@ detect_current_model() {
     # Coder390 was recorded as vllm_fp8 — the watchdog would have resurrected
     # a different model on the next outage. The cmdline carries the real path;
     # matching it needs no /proc/*/fd access (works under ProtectSystem).
-    local cmdline
-    cmdline=$(pgrep -af 'sglang serve|vllm serve|llama-server|ft serve' 2>/dev/null | head -1 || true)
-    [[ -z "$cmdline" ]] && return 1
-    python3 -c "
+    # 同机会同时跑聊天链路和 RAG 嵌入 sidecar（9075，kind: embedding）。
+    # 只取 head -1 会随机认到 sidecar，而 sidecar 不是可切换链路 ——
+    # detect_cli_name 会跳过这类 profile，所以这里逐个试，取第一个认得出的。
+    local cmdlines out
+    cmdlines=$(pgrep -af 'sglang serve|vllm serve|llama-server|ft serve' 2>/dev/null | head -5 || true)
+    [[ -z "$cmdlines" ]] && return 1
+    out=$(python3 -c "
 import sys
 sys.path.insert(0, '$REPO_ROOT/deploy-lib')
 from deploylib.models import detect_cli_name
-print(detect_cli_name(sys.argv[1]) or '')
-" "$cmdline" 2>/dev/null || return 1
+for line in sys.stdin:
+    name = detect_cli_name(line.strip())
+    if name:
+        print(name)
+        break
+" <<< "$cmdlines" 2>/dev/null) || return 1
+    [[ -z "$out" ]] && return 1
+    echo "$out"
 }
 
 record_current_model() {

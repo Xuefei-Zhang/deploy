@@ -10,6 +10,9 @@ Description={{ engine.type }} {{ model.display_name }}
 {% endif %}
 After=network-online.target nvidia-driver.service
 Wants=network-online.target
+{% if service.part_of %}After={{ service.part_of }}
+{% endif %}{% if service.part_of %}PartOf={{ service.part_of }}
+{% endif %}
 
 [Service]
 Type=simple

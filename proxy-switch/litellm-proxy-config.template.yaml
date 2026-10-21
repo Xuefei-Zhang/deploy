@@ -5,7 +5,8 @@
 # Routes:
 #   1. Qwen3.6-27B-FP8 → 固定别名，Agent 写死的模型名映射到后端当前模型
 #   2. claude-*         → Anthropic 格式转换
-#   3. *                → 兜底通配，任意模型名透传到后端
+#   3. qwen3-embedding-8b → RAG 嵌入 sidecar（9075，由 kind: embedding 的 profile 派生）
+#   4. *                → 兜底通配，任意模型名透传到后端
 #
 # NOTE: Uses `anthropic/` prefix to route through vLLM's native Anthropic
 # endpoint (/v1/messages), bypassing LiteLLM's OpenAI→Anthropic SSE conversion
@@ -35,6 +36,11 @@ model_list:
       timeout: 600
       max_retries: 2
 
+  # ── RAG 嵌入 sidecar（由 model-deploy/models/*.yaml 里 kind: embedding 生成）──
+  # 名字与端口来自 profile 的 served_name / network.port，不在本文件硬编码。
+  # 注意这里是 openai/ 前缀而不是 anthropic/：嵌入走 OpenAI 兼容的
+  # /v1/embeddings，不经过 Anthropic Messages 通道，也就没有 SSE 转换问题。
+__EMBEDDING_BLOCK__
   # ── 兜底通配：任意模型名透传到后端 ──────────────────────────────
   - model_name: '*'
     litellm_params:

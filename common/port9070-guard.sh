@@ -45,3 +45,27 @@ guard_port9070() {
     echo "  To switch: stop the current model first, then start $my_id"
     return 1
 }
+
+guard_port() {
+    # 通用端口互斥（用于 9070 之外的服务，例如 9075 的 RAG 嵌入 sidecar）。
+    # 与 guard_port9070 的区别：不假设「同端口只有一个大模型」，
+    # 只保证「这个端口上不会出现第二个监听者」。
+    local my_port="${1:-}"
+    local my_id="${2:-unknown}"
+    if [ -z "$my_port" ]; then
+        echo "FATAL: guard_port called without PORT"
+        return 1
+    fi
+
+    local pid
+    pid=$(ss -tlnp 2>/dev/null | grep ":${my_port} " | grep -oP 'pid=\K[0-9]+' | head -1)
+    if [ -z "$pid" ]; then
+        return 0  # port is free
+    fi
+
+    local cmdline
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | head -c 200 || echo "unknown")
+    echo "BLOCKED: port ${my_port} is occupied (PID $pid) — cannot start $my_id"
+    echo "  cmd: ${cmdline}"
+    return 1
+}

@@ -34,6 +34,56 @@ def http_get_json(url: str, timeout: int = 5) -> dict:
         return json.loads(resp.read().decode())
 
 
+def embedding_block() -> str:
+    """Render LiteLLM entries for every `kind: embedding` sidecar profile.
+
+    Source of truth is model-deploy/models/*.yaml — NOT a live probe. Two
+    reasons:
+      · 名字必须稳定。agent 侧写死 'qwen3-embedding-8b'，它不能因为「生成
+        配置时 sidecar 恰好没起」就消失 —— 那会让 RAG 客户端随机 400。
+      · 生成配置不该依赖运行时状态。否则 sidecar 每次起落都要重启 15721，
+        每次都拿聊天链路去赌一次。
+    sidecar 没跑时，请求会在 LiteLLM 侧得到连接错误（明确），而不是
+    「model not found」（含混）。
+    """
+    models_dir = os.path.join(PROXY_DIR, "..", "model-deploy", "models")
+    if not os.path.isdir(models_dir):
+        return ""
+    try:
+        import yaml
+    except ImportError:
+        print("[generate] PyYAML missing — cannot read embedding profiles", file=sys.stderr)
+        return ""
+
+    blocks = []
+    for fname in sorted(os.listdir(models_dir)):
+        if not fname.endswith(".yaml"):
+            continue
+        try:
+            with open(os.path.join(models_dir, fname)) as f:
+                prof = yaml.safe_load(f) or {}
+        except Exception:
+            continue
+        if prof.get("kind") != "embedding":
+            continue
+        name = (prof.get("model") or {}).get("served_name")
+        eport = (prof.get("network") or {}).get("port")
+        if not name or not eport:
+            continue
+        blocks.append(
+            f"  - model_name: '{name}'\n"
+            f"    litellm_params:\n"
+            f"      model: openai/{name}\n"
+            f"      api_base: http://127.0.0.1:{eport}/v1\n"
+            f"      api_key: sk-vllm-local\n"
+            f"      timeout: 120\n"
+            f"      max_retries: 1\n"
+            f"    model_info:\n"
+            f"      mode: embedding\n"
+        )
+    return "".join(blocks)
+
+
 def get_backend_info(port: int = 0, timeout: int = 5) -> tuple[int, list[str]]:
     """Detect backend port and discover model names from /v1/models.
 
@@ -70,8 +120,8 @@ def get_backend_info(port: int = 0, timeout: int = 5) -> tuple[int, list[str]]:
 def generate_config(template_path: str, output_path: str,
                     backend_port: int, model_names: list[str]) -> None:
     """Read template, replace placeholders, and write config.
-    With wildcard routing, we only need to replace __CURRENT_MODEL__
-    and {{BACKEND_PORT}} — no more dynamic model_list entries.
+    With wildcard routing, we only need to replace __CURRENT_MODEL__,
+    {{BACKEND_PORT}} and __EMBEDDING_BLOCK__ — no dynamic model_list entries.
     """
     with open(template_path, "r") as f:
         content = f.read()
@@ -80,6 +130,11 @@ def generate_config(template_path: str, output_path: str,
     # Use the first discovered model as the current model
     primary_model = model_names[0]
     content = content.replace("__CURRENT_MODEL__", primary_model)
+    # Embedding sidecar: injected only when the port actually answers
+    emb = embedding_block()
+    if not emb:
+        emb = "  # （没有 kind: embedding 的 profile：本次配置不含嵌入路由）\n"
+    content = content.replace("__EMBEDDING_BLOCK__", emb)
     with open(output_path, "w") as f:
         f.write(content)
     print(f"[generate] ✓ Generated {output_path} with port={backend_port} models={model_names}")

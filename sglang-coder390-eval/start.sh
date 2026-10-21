@@ -20,7 +20,7 @@ fi
 
 echo "Starting Qwen3.8-27B-Coder390-W4A4-W8A8..."
 
-guard_port9070 "sglang-coder390-eval" || exit 1
+guard_port 9071 "sglang-coder390-eval" || exit 1
 sglang serve \
   --model-path "/home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8" \
   --host 0.0.0.0 \

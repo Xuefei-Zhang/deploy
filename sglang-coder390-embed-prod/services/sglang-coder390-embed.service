@@ -1,0 +1,22 @@
+[Unit]
+Description=SGLang Qwen3-Embedding-8B (1TP)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+After=sglang-coder390-mixed.service
+PartOf=sglang-coder390-mixed.service
+
+[Service]
+Type=simple
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=OTEL_SERVICE_NAME=sglang-coder390-embed
+Environment=OMP_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=MAX_JOBS=1
+ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-coder390-embed-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/sglang-coder390-embed-prod
+StandardOutput=append:/home/xuefeiz2/deploy/logs/sglang-coder390-embed/serve.log
+StandardError=append:/home/xuefeiz2/deploy/logs/sglang-coder390-embed/serve.log
+
+[Install]
+WantedBy=default.target

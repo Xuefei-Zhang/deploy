@@ -152,7 +152,49 @@ exec "$BUILD_DIR/bin/llama-server" \
   --parallel {{ llama_server.parallel }} \
   --cont-batching
 {% elif engine.type == 'sglang' %}
-guard_port9070 "{{ id }}" || exit 1
+{% if network.port == 9070 %}guard_port9070 "{{ id }}" || exit 1
+{% else %}guard_port {{ network.port }} "{{ id }}" || exit 1
+{% endif %}{% if service.part_of %}
+# ─── 等主链就绪（开机自启路径）──────────────────────────────
+# 主链没 ready 就抢显存，会让主链在 KV 池分配阶段失败：
+# SGLang 的 --mem-fraction-static 是相对「启动那一刻的空闲显存」算的。
+# 主链压根没在跑则直接拒绝，而不是干等 10 分钟再 OOM。
+WAIT_UNIT="{{ service.part_of }}"
+WAIT_PORT="{{ service.waits_for_port | default(9070) }}"
+WAIT_TIMEOUT="{{ service.waits_for_timeout | default(600) }}"
+_state=$(systemctl --user is-active "$WAIT_UNIT" 2>/dev/null || true)
+case "$_state" in
+  active|activating) ;;
+  *)
+    echo "FATAL: 主链 ${WAIT_UNIT} 状态为 '${_state}' —— 本 sidecar 不能单独启动。"
+    echo "  正确做法: 先起主链（sglang_coder390_mixed start），它会连带拉起本服务。"
+    exit 1
+    ;;
+esac
+_waited=0
+while ! curl -sf -m 2 "http://localhost:${WAIT_PORT}/v1/models" >/dev/null 2>&1; do
+  if [ "$_waited" -ge "$WAIT_TIMEOUT" ]; then
+    echo "FATAL: 等主链 :${WAIT_PORT} 就绪超时（${WAIT_TIMEOUT}s）"
+    exit 1
+  fi
+  sleep 2
+  _waited=$((_waited + 2))
+done
+echo "  main chain ready on :${WAIT_PORT} (waited ${_waited}s)"
+{% endif %}{% if sglang.min_free_mib %}
+# ─── 显存预检 ──────────────────────────────────────────────
+# 本 profile 是 sidecar：它排在主模型之后启动，只能吃「主模型划走之后」
+# 剩下的显存。不够就明确拒绝，而不是让 SGLang 在权重加载中途 OOM
+# （那种失败会在主模型的日志里留下一堆无关报错）。
+FREE_MIB=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0 | head -1 | tr -d ' ')
+if [ "${FREE_MIB:-0}" -lt {{ sglang.min_free_mib }} ]; then
+  echo "FATAL: 显存不足 —— 当前空闲 ${FREE_MIB} MiB，本 profile 需要 {{ sglang.min_free_mib }} MiB。"
+  echo "  这通常意味着当前链路不是它依附的那条（1M 链路只剩 ~9.8 GiB 空闲）。"
+  echo "  嵌入服务只在 sglang-coder390-mixed-prod（262K）下提供能力。"
+  exit 1
+fi
+echo "  free GPU memory: ${FREE_MIB} MiB (need >= {{ sglang.min_free_mib }})"
+{% endif %}
 sglang serve \
 {% if sglang.shadow_model_dir %}
   --model-path "$SERVE_MODEL_PATH" \
@@ -164,7 +206,9 @@ sglang serve \
   --tp-size {{ sglang.tp_size }} \
   --mem-fraction-static {{ sglang.mem_fraction_static }} \
   --context-length {{ sglang.context_length }} \
-  --trust-remote-code \
+{% if sglang.is_embedding %}  --is-embedding \
+{% endif %}{% if sglang.max_total_tokens %}  --max-total-tokens {{ sglang.max_total_tokens }} \
+{% endif %}  --trust-remote-code \
   --served-model-name {{ model.served_name }} \
 {% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
 {% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \
@@ -181,6 +225,7 @@ sglang serve \
 {% endif %}{% if sglang.cuda_graph_max_bs_decode %}  --cuda-graph-max-bs-decode {{ sglang.cuda_graph_max_bs_decode }} \
 {% endif %}{% if sglang.disable_prefill_cuda_graph %}  --disable-prefill-cuda-graph \
 {% endif %}{% if sglang.disable_decode_cuda_graph %}  --disable-decode-cuda-graph \
+{% endif %}{% if sglang.disable_cuda_graph %}  --disable-cuda-graph \
 {% endif %}{% if sglang.disable_flashinfer_autotune %}  --disable-flashinfer-autotune \
 {% endif %}{% if sglang.watchdog_timeout %}  --watchdog-timeout {{ sglang.watchdog_timeout }} \
 {% endif %}{% if sglang.default_chat_template_kwargs %}  --default-chat-template-kwargs '{{ sglang.default_chat_template_kwargs }}' \

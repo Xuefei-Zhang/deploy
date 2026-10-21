@@ -53,6 +53,11 @@ ARTIFACTS = [
     (lambda p: PROFILES_DIR / f"{p['id']}.json", "proxy-profile.j2"),
 ]
 
+# sidecar 类 profile（kind: embedding）不是聊天链路：它没有对话 e2e，也不该在
+# proxy-switch/profiles/ 里留下一条会被人当成「可切换链路」的条目。生成
+# start.sh + systemd unit 就够，其余跳过。
+EMBEDDING_SKIP_TEMPLATES = {"e2e-test.sh.j2", "e2e-test-config.j2", "proxy-profile.j2"}
+
 # ── Rendering ────────────────────────────────────────────────
 
 def build_context(profile: dict) -> dict:
@@ -229,6 +234,9 @@ def main():
         profile = profiles[pid]
         print(f"\n=== {pid} ({profile['engine']['type']}) ===")
         for path_func, tmpl_name in ARTIFACTS:
+            if profile.get("kind") == "embedding" and tmpl_name in EMBEDDING_SKIP_TEMPLATES:
+                print(f"  [skip] {tmpl_name} (kind=embedding：sidecar 无对话 e2e / proxy profile)")
+                continue
             try:
                 out_path, content = render_artifact(profile, path_func, tmpl_name)
                 if write_or_diff(out_path, content, args.dry_run):

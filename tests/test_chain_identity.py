@@ -34,7 +34,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "deploy-lib"))
 
-from deploylib.models import load_models, detect_cli_name  # noqa: E402
+from deploylib.models import is_chain, load_models, detect_cli_name  # noqa: E402
 
 SERVE_ANCHORS = ("sglang serve", "vllm serve", "llama-server", "ft serve")  # 文档用
 # 这两条链路同模型目录、同端口，是本文件的重点保护对象
@@ -114,8 +114,11 @@ def serve_cmdline(folder):
 
 
 def _profiles_with_pattern():
+    # kind: embedding 的 sidecar（RAG 嵌入，9075）不是可切换链路：它没有
+    # cli_name，也不该被 watchdog 当成「当前链路」恢复（见
+    # deploylib.models.is_chain）。链身份不变式只约束链路。
     return {pid: p for pid, p in load_models().items()
-            if (p.get("model") or {}).get("pgrep_pattern")}
+            if (p.get("model") or {}).get("pgrep_pattern") and is_chain(p)}
 
 
 def _cmdlines():
