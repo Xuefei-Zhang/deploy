@@ -11,7 +11,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -34,7 +36,10 @@ except Exception:
 try:
     from tui_topology import (LITELLM_PORT, VLLM_PORT, LITELLM_HEADERS,
                               check_http_health, wait_for_health,
-                              gather_topology, AGENTS)
+                              gather_topology, AGENTS,
+                              # 单项检查也再导出：TUI 的测试直接调它们
+                              check_litellm_health, check_vllm_health,
+                              check_cc_switch_proxy, check_agent_status)
 except ImportError:
     # Fallback: same directory (covers unusual import modes).
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -304,13 +309,15 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "")
     y += 1
 
-    max_agents = len(topology["agents"])
+    _agents = topology.get("agents") or []
+    # 占位帧里 agents 为空：除零会让整个 TUI 在第一帧就崩掉（已踩过）
+    max_agents = max(1, len(_agents))
     box_w = min(w - 6, 80)
     slot_w = max(22, (box_w - 2) // max_agents)
 
     agent_line = "  "
     conn_line = "  "
-    for i, agent in enumerate(topology["agents"][:max_agents]):
+    for i, agent in enumerate(_agents[:max_agents]):
         a_ok = agent["running"]
         status_sym = "●" if a_ok else "○"
         name = agent["name"]
@@ -321,6 +328,9 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
             agent_str = f" [{status_sym} {name} idle]"
         agent_line += agent_str[:slot_w].ljust(slot_w)
         conn_line += "  │   "[:max(5, slot_w)]
+
+    if not _agents:
+        agent_line = "  (采集中…)   "
 
     pr(y, agent_line)
     y += 1
@@ -341,16 +351,16 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
     y += 1
 
-    ll = topology["litellm"]
-    ll_status = "● OK" if ll["ok"] else "● FAIL"
-    ll_models = ", ".join(ll["models"][:3]) if ll["models"] else "(none)"
-    ll_attr = curses.color_pair(7) | curses.A_BOLD if ll["ok"] else curses.color_pair(8) | curses.A_BOLD
+    ll = topology.get("litellm") or {}
+    ll_status = "● OK" if ll.get("ok") else "● FAIL"
+    ll_models = ", ".join((ll.get("models") or [])[:3]) or "(none)"
+    ll_attr = curses.color_pair(7) | curses.A_BOLD if ll.get("ok") else curses.color_pair(8) | curses.A_BOLD
     pr(y, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
     y += 1
     if ll.get("error"):
         pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
         y += 1
-    if ll["ok"]:
+    if ll.get("ok"):
         if ll.get("routing_ok"):
             pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
         else:
@@ -384,11 +394,11 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
     y += 1
 
-    vv = topology["vllm"]
-    v_status = "● OK" if vv["ok"] else "● FAIL"
-    v_models = ", ".join(vv["models"]) if vv["models"] else "(none)"
+    vv = topology.get("vllm") or {}
+    v_status = "● OK" if vv.get("ok") else "● FAIL"
+    v_models = ", ".join(vv.get("models") or []) or "(none)"
     v_detail = vv.get("detail", "") or vv.get("error", "")
-    v_attr = curses.color_pair(7) | curses.A_BOLD if vv["ok"] else curses.color_pair(8) | curses.A_BOLD
+    v_attr = curses.color_pair(7) | curses.A_BOLD if vv.get("ok") else curses.color_pair(8) | curses.A_BOLD
     pr(y, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
     y += 1
     pr(y, f"           Models: {v_models}")
@@ -401,8 +411,9 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     # ── Chain Summary ──
-    chain_sym = "✓ HEALTHY" if topology["chain_ok"] else "✗ DEGRADED"
-    chain_attr = curses.color_pair(7) | curses.A_BOLD if topology["chain_ok"] else curses.color_pair(8) | curses.A_BOLD
+    chain_ok = bool(topology.get("chain_ok"))
+    chain_sym = "✓ HEALTHY" if chain_ok else "✗ DEGRADED"
+    chain_attr = curses.color_pair(7) | curses.A_BOLD if chain_ok else curses.color_pair(8) | curses.A_BOLD
     pr(y, f"  Overall Chain: {chain_sym}", chain_attr)
     y += 1
     pr(y, "")
@@ -730,6 +741,155 @@ def refresh_status(profiles, defaults):
     return status
 
 
+class StatusHub:
+    """Off-thread collector for everything the TUI draws.
+
+    Why this exists (2026-10-22): gather_topology() used to run *every frame*
+    (~3x/s), and each of its probes is a blocking HTTP call with a 2–3 s
+    timeout (LiteLLM /health, /v1/models, backend /v1/models) plus nvidia-smi.
+    When a backend listens but does not answer — exactly the state during
+    model load_weight, or a wedged proxy — one frame cost 8 s, so the TUI took
+    ~30 s to become usable and every keypress waited on the network.
+
+    The probes are necessary; blocking the *render* thread on them is not.
+
+    Contract:
+      · snapshot() never blocks — it returns whatever was last collected
+        (empty placeholders before the first round finishes).
+      · probes run in parallel, so a round costs max(timeout) instead of the
+        sum of timeouts.
+      · at most one round is in flight: a slow probe cannot pile up rounds.
+      · a probe that raises only makes its own field stale, never kills the
+        TUI (the failure mode that turned a hung proxy into a frozen screen).
+    """
+
+    # 形状必须和真实拓扑一致（各段都是 dict）：第一帧在探测还没回来时就画它，
+    # 渲染层不该为「还没采到」写 None 判断。error 写「采集中…」而不是装作正常。
+    EMPTY_TOPOLOGY = {
+        "agents": [],
+        "litellm": {"ok": False, "detail": "", "models": [],
+                    "error": "采集中…", "routing_ok": False},
+        "cc_switch": {"ok": False, "detail": "", "error": "采集中…"},
+        "vllm": {"ok": False, "detail": "", "models": [], "error": "采集中…"},
+        "chain_ok": False,
+    }
+
+    def __init__(self, profiles, defaults, interval=2.0, probes=None):
+        self.profiles = profiles
+        self.defaults = defaults
+        self.interval = interval
+        self._lock = threading.Lock()
+        self._snapshot = {
+            "status": {}, "gpu": "", "gpu_data": {},
+            "topology": dict(self.EMPTY_TOPOLOGY),
+            "gen": 0, "at": 0.0, "took": 0.0,
+        }
+        self._wake = threading.Event()
+        self._stopped = threading.Event()
+        self._thread = None
+        self._executor = None
+        # Each probe is a zero-arg callable; injectable so tests need no GPU,
+        # no proxy and no 3 s timeouts.
+        self.probes = probes or {
+            "status": lambda: refresh_status(self.profiles, self.defaults),
+            "gpu": gpu_summary,
+            "gpu_data": gpu_stats,
+            "topology": gather_topology,
+        }
+
+    # ── lifecycle ──
+    def start(self):
+        if self._thread is not None:
+            return self
+        self._executor = ThreadPoolExecutor(max_workers=max(1, len(self.probes)),
+                                            thread_name_prefix="status-hub")
+        self._thread = threading.Thread(target=self._loop, name="status-hub",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, join_timeout=0.2):
+        self._stopped.set()
+        self._wake.set()
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
+        if self._thread is not None:
+            self._thread.join(timeout=join_timeout)
+
+    def rebind(self, profiles, defaults):
+        """Profile list changed (config reload) — same threads, new inputs."""
+        with self._lock:
+            self.profiles = profiles
+            self.defaults = defaults
+        self.request_refresh()
+
+    def _loop(self):
+        while not self._stopped.is_set():
+            try:
+                self.collect_once()
+            except Exception:
+                pass          # stale data beats a dead TUI
+            self._wake.wait(self.interval)
+            self._wake.clear()
+
+    # ── collection ──
+    def collect_once(self):
+        """Run one round of every probe in parallel; never raises."""
+        started = time.time()
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=max(1, len(self.probes)),
+                thread_name_prefix="status-hub")
+        pending = {name: self._executor.submit(fn)
+                   for name, fn in self.probes.items()}
+        prev = self.snapshot()
+        new = {}
+        for name, fut in pending.items():
+            try:
+                new[name] = fut.result()
+            except Exception:
+                new[name] = prev.get(name)   # keep the last good value
+        topo = dict(self.EMPTY_TOPOLOGY)
+        topo.update({k: v for k, v in (new.get("topology") or {}).items()
+                     if v is not None})
+        with self._lock:
+            self._snapshot = {
+                "status": new.get("status") or {},
+                "gpu": new.get("gpu") or "",
+                "gpu_data": new.get("gpu_data") or {},
+                "topology": topo,
+                "gen": self._snapshot.get("gen", 0) + 1,
+                "at": time.time(),
+                "took": time.time() - started,
+            }
+            return self._snapshot
+
+    # ── reads (never block) ──
+    def snapshot(self):
+        with self._lock:
+            return self._snapshot
+
+    def view(self):
+        s = self.snapshot()
+        return s["status"], s["gpu"], s["gpu_data"], s["topology"]
+
+    def request_refresh(self):
+        """Ask for a round now. Returns immediately — the UI never waits."""
+        self._wake.set()
+
+    def wait_for_next(self, timeout=1.5):
+        """Bounded wait for one fresh round (only after an explicit user action,
+        where showing the *old* state for a frame looks like a no-op)."""
+        target = self.snapshot().get("gen", 0) + 1
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.snapshot().get("gen", 0) >= target:
+                return True
+            time.sleep(0.02)
+        return False
+
+
+
 def deploy_with_progress(selected_name, profiles, defaults, stdscr):
     """Deploy a profile with an in-TUI progress overlay.
 
@@ -995,18 +1155,21 @@ def main(stdscr):
     selected = 0
     node_selected = 0  # Interactive node index
     last_refresh = 0
-    status = refresh_status(profiles, defaults)
-    gpu = gpu_summary()
-    gpu_data = gpu_stats()
+    # 第一屏不等探测：探测在后台线程跑，UI 先用占位符画出来。
+    # 模型正在 load_weight / 代理不健康时，一轮探测要 8 s（实测）——
+    # 同步等它就是「打开 TUI 要接近 30 秒」的根因。
+    hub = StatusHub(profiles, defaults).start()
+    status, gpu, gpu_data, topology = {}, "", {}, dict(StatusHub.EMPTY_TOPOLOGY)
 
     while True:
         now = time.time()
-        # Refresh status every 2 seconds
+        # 每 2 秒向后台要一轮新数据（立即返回）。所有阻塞 I/O 都在
+        # StatusHub 的线程里，渲染线程只读快照 —— 按键不再等网络。
         if now - last_refresh > 2:
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
             last_refresh = now
+        snap = hub.snapshot()
+        status, gpu, gpu_data, topology = hub.view()
 
         h, w = stdscr.getmaxyx()
         if h < 8 or w < 40:
@@ -1015,7 +1178,6 @@ def main(stdscr):
             continue
 
         # ── Render topology as default view ──
-        topology = gather_topology()
         nodes = build_interactive_nodes(topology, gpu)
         node_selected = min(node_selected, len(nodes) - 1)
 
@@ -1028,6 +1190,11 @@ def main(stdscr):
 
         # Footer
         footer = "[P] deploy    [s] status    [r] refresh    [Esc] quit"
+        if snap["gen"] == 0:
+            footer += "   采集中…"
+        elif now - snap["at"] > 10:
+            # 采集线程卡住/后端不回话时，明确说「数据旧了」，别假装一切正常
+            footer += f"   数据滞后 {int(now - snap['at'])}s"
         try:
             stdscr.addstr(h - 1, 0, (footer + " " * 20)[:w - 1], curses.A_DIM)
         except curses.error:
@@ -1059,9 +1226,8 @@ def main(stdscr):
                     if action:
                         execute_agent_action(agent, action, stdscr)
                         # Refresh status after action
-                        status = refresh_status(profiles, defaults)
-                        gpu = gpu_summary()
-                        gpu_data = gpu_stats()
+                        hub.request_refresh()
+                        hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
                         last_refresh = 0
                 stdscr.clear()
                 stdscr.keypad(True)
@@ -1071,9 +1237,8 @@ def main(stdscr):
                 if action:
                     execute_node_action(node, action, stdscr)
                     # Refresh status after action
-                    status = refresh_status(profiles, defaults)
-                    gpu = gpu_summary()
-                    gpu_data = gpu_stats()
+                    hub.request_refresh()
+                    hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
                     last_refresh = 0
                 stdscr.clear()
                 stdscr.keypad(True)
@@ -1097,24 +1262,22 @@ def main(stdscr):
                 defaults, profiles = load_profiles()
                 profile_names = list(profiles.keys())
                 selected = min(selected, len(profile_names) - 1)
-                status = refresh_status(profiles, defaults)
+                hub.rebind(profiles, defaults)
                 last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
         elif key == ord('R'):  # Reset all
             success, msg = reset_all_overlay(stdscr)
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
             last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
         elif key == ord('r'):  # Force refresh
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)
             last_refresh = time.time()
             stdscr.clear()
         elif key == ord('s'):  # Status
@@ -1124,10 +1287,13 @@ def main(stdscr):
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)
             last_refresh = time.time()
+
+    # 退出前停掉采集线程：线程池线程在解释器退出时会被 join，一轮探测在飞时
+    # 会白等最多一个 3 s 超时。stop() 不等待在飞的那一轮。
+    hub.stop()
 
 
 # ==============================================================================
@@ -1150,7 +1316,7 @@ def build_interactive_nodes(topology, gpu):
     })
 
     # vLLM node
-    vv = topology["vllm"]
+    vv = topology.get("vllm") or {}
     nodes.append({
         "name": "vLLM",
         "type": "vllm",
@@ -1161,7 +1327,7 @@ def build_interactive_nodes(topology, gpu):
     })
 
     # LiteLLM node
-    ll = topology["litellm"]
+    ll = topology.get("litellm") or {}
     nodes.append({
         "name": "LiteLLM",
         "type": "litellm",
@@ -1172,14 +1338,15 @@ def build_interactive_nodes(topology, gpu):
     })
 
     # Agents as a single group node
-    agent_count = len(topology["agents"])
-    running_count = sum(1 for a in topology["agents"] if a.get("running"))
+    agents = topology.get("agents") or []
+    agent_count = len(agents)
+    running_count = sum(1 for a in agents if a.get("running"))
     nodes.append({
         "name": f"Agents ({running_count}/{agent_count})",
         "type": "agents",
         "ok": running_count > 0,
         "detail": f"{running_count} running, {agent_count - running_count} idle",
-        "agents": topology["agents"],
+        "agents": agents,
         "actions": ["status", "restart_all", "kill_all"],
     })
 
