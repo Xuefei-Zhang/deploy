@@ -238,3 +238,126 @@ class TestRenderLoopHasNoBlockingProbes:
         """采集卡住时界面要明说「数据滞后」，不能假装数字是新的。"""
         assert "数据滞后" in src
         assert "采集中" in src
+
+
+# ──────────────────── 第一帧：未知 ≠ 故障 ────────────────────
+#
+# 用户反馈（2026-10-22）：「打开的一瞬间整个是红的，都在报错，然后马上就正常」。
+# 占位快照把「还没采到」画成了红色 FAIL / ✗ DEGRADED —— 假警报，观感也差。
+# 这里锁死：第一帧必须是中性灰的「采集中」，而**真的探测失败**仍然要红。
+
+
+class _RecordingScr:
+    """够用的假 stdscr：记录每次 addstr 的行号/文本/颜色属性。"""
+
+    def __init__(self, h=40, w=140):
+        self.h, self.w = h, w
+        self.lines = []
+
+    def getmaxyx(self):
+        return self.h, self.w
+
+    def addstr(self, y, x, text, attr=0):
+        self.lines.append((y, text, attr))
+
+    def clear(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def __getattr__(self, name):
+        return lambda *a, **k: None
+
+
+# 红色 = color_pair(8)；把 color_pair(n) 变成 n<<8 才能在假终端里辨认
+_RED_PAIRS = {8}
+
+
+def _pair(attr):
+    return attr >> 8
+
+
+@pytest.fixture()
+def fake_curses(tui, monkeypatch):
+    monkeypatch.setattr(tui.curses, "color_pair", lambda n=0: n << 8)
+    monkeypatch.setattr(tui.curses, "init_pair", lambda *a, **k: None)
+    return tui
+
+
+def _render(tui, topology, gpu="", gpu_data=None):
+    scr = _RecordingScr()
+    tui.render_topology(scr, topology, gpu=gpu, status={}, profiles={},
+                        defaults={}, profile_names=[], gpu_data=gpu_data)
+    return scr.lines
+
+
+def _healthy_topology(tui):
+    return {
+        "agents": [{"name": "OpenCode", "running": True, "installed": True,
+                    "pid": "12345", "detail": "PID 12345"}],
+        "litellm": {"ok": True, "detail": "LiteLLM PID 1 — upstream 3↑/0↓",
+                    "models": ["Qwen3.6-27B-FP8"], "error": "", "routing_ok": True},
+        "cc_switch": {"ok": False, "detail": "",
+                      "error": "Deprecated — merged into LiteLLM"},
+        "vllm": {"ok": True, "detail": "serving", "models": ["Qwen3.6-27B-FP8"],
+                 "error": ""},
+        "chain_ok": True,
+    }
+
+
+class TestFirstFrameIsNotRed:
+    def test_placeholder_frame_shows_pending_not_failure(self, fake_curses):
+        tui = fake_curses
+        lines = _render(tui, dict(tui.StatusHub.EMPTY_TOPOLOGY), gpu="")
+        text = "".join(t for _y, t, _a in lines)
+
+        red = [t.strip() for _y, t, a in lines if _pair(a) in _RED_PAIRS and t.strip()]
+        assert not red, f"第一帧（还没采到）就报红：{red[:3]}"
+
+        assert "采集中" in text
+        assert "FAIL" not in text, "还没探测就写 FAIL 是假警报"
+        assert "DEGRADED" not in text, "还没探测就写 DEGRADED 是假警报"
+        assert "✗" not in text, "第一帧不该出现 ✗"
+
+    def test_real_failure_still_shows_red(self, fake_curses):
+        """三态不能把真故障也洗白：探测过的失败必须保持红色 + FAIL。"""
+        tui = fake_curses
+        topology = _healthy_topology(tui)
+        topology["litellm"] = {"ok": False, "detail": "", "models": [],
+                               "error": "Connection refused", "routing_ok": False}
+        topology["vllm"] = {"ok": False, "detail": "", "models": [],
+                            "error": "Connection refused"}
+        topology["chain_ok"] = False
+
+        lines = _render(tui, topology)
+        text = "".join(t for _y, t, _a in lines)
+        red = [t.strip() for _y, t, a in lines if _pair(a) in _RED_PAIRS and t.strip()]
+
+        assert "FAIL" in text and "DEGRADED" in text
+        assert red, "探测确认为故障时必须还是红的"
+        assert "采集中" not in text
+
+    def test_layout_does_not_jump_between_first_and_second_frame(self, fake_curses):
+        """第一帧到第二帧不能整屏跳动（GPU 框/各层行数必须一致）。"""
+        tui = fake_curses
+        first = _render(tui, dict(tui.StatusHub.EMPTY_TOPOLOGY), gpu="")
+        second = _render(tui, _healthy_topology(tui),
+                         gpu="GPU: 13365MiB/97887MiB  util 0%",
+                         gpu_data={"gpu_util": 0, "mem_util": 0, "temp": 40,
+                                   "mem_used": 13365, "mem_total": 97887,
+                                   "power_draw": 98.0, "power_limit": 450.0,
+                                   "clk_gr": 2805, "clk_mem": 13365})
+        assert max(y for y, _t, _a in first) == max(y for y, _t, _a in second), (
+            "占位帧与真实帧的行数不一致：屏幕会跳"
+        )
+
+    def test_node_bar_marks_unknown_as_pending_not_stopped(self, fake_curses):
+        tui = fake_curses
+        topology = dict(tui.StatusHub.EMPTY_TOPOLOGY)
+        nodes = tui.build_interactive_nodes(topology, "")
+        scr = _RecordingScr()
+        tui.render_node_bar(scr, nodes, 0, 38, 140)
+        text = scr.lines[0][1]
+        assert "…" in text, f"节点条应把未知画成 …：{text}"
+        assert text.count("○") == 0, "未知状态不该画成「停止」"

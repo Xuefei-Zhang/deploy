@@ -83,7 +83,11 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
             port = st.get("port", 9070)
             model_short = Path(cfg.get("model", "")).name
 
-            if st.get("running"):
+            if not st:
+                # 还没采到（第一轮在飞）：中性标记，别把「未知」画成红色的「停止」
+                marker = " […]"
+                color = curses.color_pair(6)
+            elif st.get("running"):
                 if st.get("healthy", True):
                     marker = " [+]"
                     color = curses.color_pair(1)
@@ -231,6 +235,16 @@ def render_profile_action_menu(stdscr, profile_name, status):
             return actions[idx][0].lower()
 
 
+def _pending(view):
+    """'还没采到' 不等于 '坏了'。
+
+    StatusHub 的占位快照带 pending=True：第一轮探测（并行，约 0.4 s）还在飞时，
+    界面必须先画出来，但不能把未知状态画成红色的 FAIL —— 那是假警报，观感也差。
+    渲染层据此走中性色，只有真正探测过并且失败才用红色。
+    """
+    return bool((view or {}).get("pending"))
+
+
 def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None, gpu_data=None):
     """Render topology view in curses. Accepts optional GPU/status info for header."""
     h, w = stdscr.getmaxyx()
@@ -278,24 +292,14 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     # ── GPU Box (rows 1-5) ──
+    # 无论有没有数据都占同样 5 行：第一帧画占位框，数据到了只是填数，
+    # 版面不跳动（跳一下比慢半秒更扎眼）。
     box_w = min(w - 4, 80)
-    if gpu_data:
-        render_gpu_box(stdscr, gpu_data, y, 2, box_w)
-        y += 5
-    else:
-        # Fallback: text-only header
-        pr(y, "  ╔══════════════════════════════════════════════════════════════════╗",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        pr(y, "  ║              Proxy Chain Topology — Real-time Status           ║",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        pr(y, "  ╚══════════════════════════════════════════════════════════════════╝",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        if gpu:
-            pr(y, f"  {gpu}")
-            y += 1
+    if not gpu_data:
+        first_round_in_flight = _pending(topology.get("vllm")) or _pending(topology.get("litellm"))
+        gpu_data = {"pending": True} if first_round_in_flight else {"unavailable": True}
+    render_gpu_box(stdscr, gpu_data, y, 2, box_w)
+    y += 5
     pr(y, "")
     y += 1
 
@@ -352,25 +356,35 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     ll = topology.get("litellm") or {}
-    ll_status = "● OK" if ll.get("ok") else "● FAIL"
-    ll_models = ", ".join((ll.get("models") or [])[:3]) or "(none)"
-    ll_attr = curses.color_pair(7) | curses.A_BOLD if ll.get("ok") else curses.color_pair(8) | curses.A_BOLD
-    pr(y, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
-    y += 1
-    if ll.get("error"):
-        pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
+    if _pending(ll):
+        # 第一轮还没回来：中性灰，明确写「采集中」，不要用红色 FAIL 假报故障。
+        # 行数要和「已采集且正常」一致（2 行），否则第一帧到第二帧会整屏跳。
+        pr(y, "    [… ] LiteLLM Proxy (:15721) — 采集中…", curses.A_DIM)
         y += 1
-    if ll.get("ok"):
-        if ll.get("routing_ok"):
-            pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
-        else:
-            pr(y, f"           Routing: ✗ BROKEN — model mismatch", curses.color_pair(8) | curses.A_BOLD)
+        pr(y, "           Routing: —", curses.A_DIM)
+        y += 1
     else:
-        pr(y, f"           Routing: ✗ N/A (proxy down)", curses.color_pair(8))
-    y += 1
+        ll_status = "● OK" if ll.get("ok") else "● FAIL"
+        ll_models = ", ".join((ll.get("models") or [])[:3]) or "(none)"
+        ll_attr = curses.color_pair(7) | curses.A_BOLD if ll.get("ok") else curses.color_pair(8) | curses.A_BOLD
+        pr(y, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
+        y += 1
+        if ll.get("error"):
+            pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
+            y += 1
+        if ll.get("ok"):
+            if ll.get("routing_ok"):
+                pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
+            else:
+                pr(y, f"           Routing: ✗ BROKEN — model mismatch", curses.color_pair(8) | curses.A_BOLD)
+        else:
+            pr(y, f"           Routing: ✗ N/A (proxy down)", curses.color_pair(8))
+        y += 1
 
-    cs = topology["cc_switch"]
-    if cs.get("error") and "Deprecated" in cs["error"]:
+    cs = topology.get("cc_switch") or {}
+    if _pending(cs):
+        pr(y, "    [… ] cc-switch Proxy — 采集中…", curses.A_DIM)
+    elif cs.get("error") and "Deprecated" in (cs.get("error") or ""):
         pr(y, "    [○ DEP] cc-switch Proxy — Deprecated (merged into LiteLLM)", curses.color_pair(11))
     else:
         cs_status = "● OK" if cs["ok"] else "○ OFF"
@@ -395,25 +409,35 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     vv = topology.get("vllm") or {}
-    v_status = "● OK" if vv.get("ok") else "● FAIL"
-    v_models = ", ".join(vv.get("models") or []) or "(none)"
-    v_detail = vv.get("detail", "") or vv.get("error", "")
-    v_attr = curses.color_pair(7) | curses.A_BOLD if vv.get("ok") else curses.color_pair(8) | curses.A_BOLD
-    pr(y, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
-    y += 1
-    pr(y, f"           Models: {v_models}")
-    y += 1
-    if vv.get("error"):
-        pr(y, f"           Error: {vv['error']}", curses.color_pair(8))
+    if _pending(vv):
+        pr(y, "    [… ] vLLM Backend (:9070) — 采集中…", curses.A_DIM)
         y += 1
+        pr(y, "           Models: —", curses.A_DIM)
+        y += 1
+    else:
+        v_status = "● OK" if vv.get("ok") else "● FAIL"
+        v_models = ", ".join(vv.get("models") or []) or "(none)"
+        v_detail = vv.get("detail", "") or vv.get("error", "")
+        v_attr = curses.color_pair(7) | curses.A_BOLD if vv.get("ok") else curses.color_pair(8) | curses.A_BOLD
+        pr(y, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
+        y += 1
+        pr(y, f"           Models: {v_models}")
+        y += 1
+        if vv.get("error"):
+            pr(y, f"           Error: {vv['error']}", curses.color_pair(8))
+            y += 1
 
     pr(y, "")
     y += 1
 
     # ── Chain Summary ──
     chain_ok = bool(topology.get("chain_ok"))
-    chain_sym = "✓ HEALTHY" if chain_ok else "✗ DEGRADED"
-    chain_attr = curses.color_pair(7) | curses.A_BOLD if chain_ok else curses.color_pair(8) | curses.A_BOLD
+    if _pending(topology.get("litellm")) or _pending(topology.get("vllm")):
+        chain_sym, chain_attr = "… 采集中", curses.A_DIM
+    elif chain_ok:
+        chain_sym, chain_attr = "✓ HEALTHY", curses.color_pair(7) | curses.A_BOLD
+    else:
+        chain_sym, chain_attr = "✗ DEGRADED", curses.color_pair(8) | curses.A_BOLD
     pr(y, f"  Overall Chain: {chain_sym}", chain_attr)
     y += 1
     pr(y, "")
@@ -626,6 +650,18 @@ def render_gpu_box(stdscr, stats, start_y, start_x, box_w):
              "┌─ NVIDIA RTX PRO 6000 (Blackwell) " + "─" * max(1, box_w - 35) + "┐",
              curses.color_pair(9) | curses.A_BOLD)
 
+    # 还没采到 / nvidia-smi 没输出：同样的框，数值用 —，中性色 —— 不要用 0%
+    # 假装是读数，也不要用红色报警（那是第一帧唯一会「整屏红」的来源之一）。
+    if stats.get("pending") or "gpu_util" not in stats:
+        note = "采集中…" if stats.get("pending") else "nvidia-smi 无输出"
+        empty_bar = "░" * bar_w
+        safe_add(start_y + 1, start_x, f"│ GPU  [{empty_bar}]   —", curses.A_DIM)
+        safe_add(start_y + 2, start_x, f"│ MEM  [{empty_bar}]   —  {note}", curses.A_DIM)
+        safe_add(start_y + 3, start_x, "│ Temp   —°C  Power   —/—W  GR —  MEM —", curses.A_DIM)
+        safe_add(start_y + 4, start_x,
+                 "└" + "─" * max(1, box_w - 2) + "┘", curses.color_pair(9))
+        return
+
     # GPU utilization bar
     gpu_bar = make_bar(stats["gpu_util"], 100, bar_w, "█", "░")
     gpu_line = f"│ GPU  [{gpu_bar}] {stats['gpu_util']:>3}%"
@@ -767,10 +803,11 @@ class StatusHub:
     # 渲染层不该为「还没采到」写 None 判断。error 写「采集中…」而不是装作正常。
     EMPTY_TOPOLOGY = {
         "agents": [],
-        "litellm": {"ok": False, "detail": "", "models": [],
-                    "error": "采集中…", "routing_ok": False},
-        "cc_switch": {"ok": False, "detail": "", "error": "采集中…"},
-        "vllm": {"ok": False, "detail": "", "models": [], "error": "采集中…"},
+        # pending=True 是给渲染层的信号：还没采到，用中性色，不要报红
+        "litellm": {"pending": True, "ok": False, "detail": "", "models": [],
+                    "error": "", "routing_ok": False},
+        "cc_switch": {"pending": True, "ok": False, "detail": "", "error": ""},
+        "vllm": {"pending": True, "ok": False, "detail": "", "models": [], "error": ""},
         "chain_ok": False,
     }
 
@@ -1311,6 +1348,7 @@ def build_interactive_nodes(topology, gpu):
         "name": "GPU",
         "type": "gpu",
         "ok": gpu_ok,
+        "pending": not gpu,
         "detail": gpu_detail,
         "actions": ["info", "reset"],
     })
@@ -1321,6 +1359,7 @@ def build_interactive_nodes(topology, gpu):
         "name": "vLLM",
         "type": "vllm",
         "ok": vv.get("ok"),
+        "pending": bool(vv.get("pending")),
         "detail": vv.get("detail", "") or vv.get("error", ""),
         "port": VLLM_PORT,
         "actions": ["reset", "offload", "close"],
@@ -1332,6 +1371,7 @@ def build_interactive_nodes(topology, gpu):
         "name": "LiteLLM",
         "type": "litellm",
         "ok": ll.get("ok"),
+        "pending": bool(ll.get("pending")),
         "detail": ll.get("detail", "") or ll.get("error", ""),
         "port": LITELLM_PORT,
         "actions": ["reset", "close"],
@@ -1345,6 +1385,7 @@ def build_interactive_nodes(topology, gpu):
         "name": f"Agents ({running_count}/{agent_count})",
         "type": "agents",
         "ok": running_count > 0,
+        "pending": agent_count == 0,
         "detail": f"{running_count} running, {agent_count - running_count} idle",
         "agents": agents,
         "actions": ["status", "restart_all", "kill_all"],
@@ -1511,7 +1552,8 @@ def render_node_bar(stdscr, nodes, selected, y, w):
     # Build node labels with status indicator
     parts = []
     for i, node in enumerate(nodes):
-        sym = "●" if node["ok"] else "○"
+        # 三态：… 未知（还没采到） / ● 正常 / ○ 停
+        sym = "…" if node.get("pending") else ("●" if node["ok"] else "○")
         label = f"{sym} {node['name']}"
         if i == selected:
             parts.append(f"[{label}]")
