@@ -7,6 +7,10 @@ __pycache__/
 *.pyd
 .Python
 
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+
 # Build artifacts
 *.o
 *.so
@@ -56,9 +60,14 @@ proxy-switch/sse-dedup-proxy.py
 logs/
 .aider*
 
+# Loop engineering state/logs (kept local only)
+.loop/escalations.md
+.loop/loop-run-log.md
+
 # Agent tooling metadata
 .agents/
 .omo/
+.benchmarks/
 skills-lock.json
 reports/perfcheck/ab-*.json
 reports/perfcheck/report-*.md
@@ -70,3 +79,4 @@ reports/perfcheck/report-*.md
 *.bak-vllm
 *.bak-ctx-*
 *.mov
+.gstack/
