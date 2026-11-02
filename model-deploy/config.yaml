@@ -282,6 +282,23 @@ profiles:
       speculative-num-draft-tokens: 8
       speculative-draft-kv-cache-dtype: fp8_e4m3
 
+  # ── 9b. Qwen3.8-27B-Coder390 NVFP4 + Qwen3-Embedding-8B 组合（≈91 GiB，生产）──
+  # 独立 profile：独立 folder、独立注册表条目、独立 TUI 行。但它的 27B base 就是
+  # sglang-coder390-mixed-prod 的进程 —— 组合相对 mixed 的唯一区别是多了 9075
+  # 嵌入 sidecar。pgrep_pattern 锚定嵌入进程，所以 TUI 只在「27B 在跑 且 嵌入在
+  # 跑」时才点亮本条；切回 mixed 时 TUI 只摘嵌入、27B 原地不动（shares_base 反向）。
+  # 彻底拆 91 GiB 走 `sglang_coder390_mixed stop`。
+  sglang-coder390-combined-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+    port: 9070
+    systemd_service: sglang-coder390-mixed
+    start_script: ~/deploy/sglang-coder390-combined-prod/sglang_coder390_combined
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3-Embedding-8B.*--port 9075.*--is-embedding"
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    shares_base: sglang-coder390-mixed-prod
+
   # ── 10. Qwen3.8-27B-Coder390 NVFP4 **1M 上下文**（与 9 互斥）──
   # 本条目让 deploy-tui / `deploy` 能看见并切换这条链路。
   # ⚠️ 与 sglang-coder390-mixed-prod 抢同一个 9070：

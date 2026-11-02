@@ -946,15 +946,33 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
     def check_running():
         pid = process_running(profile.get("pgrep_pattern", ""))
         if pid:
-            raise Exception(f"Already running (PID {pid})")
+            # 自己的进程在跑 = 幂等接管。所有 profile 的 start 都幂等
+            # （已在跑则早退），「base 在跑」不是错误。
+            # · mixed→combined: 组合的 embed pattern 不匹配（embed 没跑），
+            #   走下面的正常分支。
+            # · combined→mixed: mixed 的 27B pattern 匹配（27B 在跑），
+            #   start 幂等接管，不重启。
+            step_results[-1] = (step_results[-1][0], "skip",
+                                f"already running (PID {pid}); start will no-op")
+            return
 
     steps.append(("Check status", check_running))
 
     # Step 1: Stop other profiles
     def stop_others():
+        # 共享 base 跳过：组合 profile 的 27B base 是另一条 profile 的进程，
+        # 切到它时不该重启 27B（只加嵌入）。selected profile 的 shares_base
+        # 列了这些「不是对手、是底座」的 profile 名。
+        _sb = profile.get("shares_base")
+        if isinstance(_sb, str):
+            _sb = [_sb]
+        _shares = set(_sb or ())
         stopped = []
         for name, cfg in profiles.items():
             if name == selected_name:
+                continue
+            if name in _shares:
+                # 共享 base —— 不重启，留给目标 profile 自己幂等接管
                 continue
             pid = process_running(cfg.get("pgrep_pattern", ""))
             if pid:
@@ -978,6 +996,16 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
 
     # Step 2: Clear orphan on target port
     def clear_port():
+        # 共享 base / 自身进程都跳过：profile start 对这两个情况都是幂等的
+        # （已在跑则早退），kill 掉的是共享 base 或自身进程，不是孤儿。
+        # · mixed→combined: 目标组合 profile 有 shares_base，9070 被共享
+        #   base 的 27B 占着，不该清。
+        # · combined→mixed: 目标 mixed profile 自己就是 27B，9070 被自己的
+        #   27B 占着，清掉再重启 = 白白断会话、重加载 22.8 GiB 权重。
+        if profile.get("shares_base") or process_running(profile.get("pgrep_pattern", "")):
+            step_results[-1] = (step_results[-1][0], "skip",
+                                "Port held by shared base / own process (idempotent start)")
+            return
         if not port_in_use(target_port):
             step_results[-1] = (step_results[-1][0], "skip", f"Port {target_port} already free")
             return

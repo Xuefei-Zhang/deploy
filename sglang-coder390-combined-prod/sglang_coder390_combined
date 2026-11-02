@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────
+# sglang_coder390_combined — 组合 profile 的启动入口（9070 主链 + 9075 嵌入 = 91 GiB）
+#
+# 这不是新链路、不是新端口、不是新 systemd 单元。它是**两个现成 CLI 的叠加**，
+# 把 9070（sglang-coder390-mixed，27B 主链）和 9075（sglang-coder390-embed，
+# 8B 嵌入）当一体管理：
+#   start  = 先主链后嵌入（显存顺序铁律：8B 先占 19 GiB 会让 27B 起不来）
+#   stop   = 先嵌入后主链（嵌入是损耗品，先释放 19 GiB 让 9070 退出更干净）
+#   status = 两条一起报，算 91 GiB 总账
+#
+# 与 sglang-coder390-mixed-prod 的关系（不重在一起）：
+#   · 组合 = mixed(27B, 9070) + embed(8B, 9075)。27B 与 mixed 共享同一进程；
+#   · 组合相对 mixed 的**唯一区别**就是多了 9075 嵌入，所以 config.yaml 里
+#     组合条目的 pgrep_pattern 锚定嵌入进程，TUI 据此判断「组合在不在跑」；
+#   · 组合是**独立 profile**（独立 folder / 独立注册表条目 / 独立 TUI 行），
+#     不写进 mixed 的 YAML，也不改 mixed 的 start.sh。
+#
+# 为什么 start 幂等（切换不重启 27B）：
+#   27B 主链的 CLI（sglang_coder390_mixed start）在「已在跑」时直接早退
+#   （只补登记 LiteLLM，不重启）。所以「mixed 在跑 → 切到 combined」只会
+#   追加嵌入到 91 GiB，27B 原封不动、当前会话不断。反过来切回 mixed 由
+#   注册表的 shares_base 让 TUI 跳过停 27B（见 deploy-tui stop_others）。
+#
+# 用法:
+#   sglang_coder390_combined start | stop | status | restart
+# ──────────────────────────────────────────────────────────────
+set -uo pipefail
+
+MAIN_CLI="sglang_coder390_mixed"        # 27B 主链（9070），幂等 start
+EMBED_CLI="qwen3_embed"                 # 8B 嵌入（9075）
+MAIN_PORT=9070
+EMBED_PORT=9075
+MODEL_NAME="Qwen3.8-27B-Coder390 + Qwen3-Embedding-8B (组合 91 GiB)"
+
+gpu_free_mib() {
+  nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1
+}
+
+# ─── start ────────────────────────────────────────────────────
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [1] 主链（27B）：已在跑则早退（幂等），不重启。
+  if "$MAIN_CLI" start; then
+    echo "  [1/3] 主链 ${MAIN_CLI} (:${MAIN_PORT})              ✓"
+  else
+    echo "  [1/3] 主链 ${MAIN_CLI} 失败，中止（嵌入没有消费者，91 GiB 无意义）"
+    return 1
+  fi
+
+  # [2] 嵌入（8B）：主链 ready 后才起 —— 显存顺序铁律。
+  if "$EMBED_CLI" start; then
+    echo "  [2/3] 嵌入 ${EMBED_CLI} (:${EMBED_PORT})               ✓"
+  else
+    echo "  [2/3] 嵌入 ${EMBED_CLI} 失败"
+    echo "        主链仍健康 —— 可单独 qwen3_embed start 重试"
+    return 1
+  fi
+
+  # [3] 总账
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  主链  : http://localhost:${MAIN_PORT}/v1"
+  echo "  嵌入  : http://localhost:${EMBED_PORT}/v1/embeddings"
+  echo "  代理  : http://localhost:15721/v1  (聊天 + /v1/embeddings)"
+  echo "  卡片空闲: $(gpu_free_mib) MiB  (组合 ≈ 91 GiB)"
+  echo "  验证嵌入: qwen3_embed test"
+}
+
+# ─── stop ─────────────────────────────────────────────────────
+stop() {
+  # 组合相对 mixed 的**唯一差别**就是 9075 嵌入。所以「停组合」= 摘掉嵌入、
+  # 把显存从 91 GiB 降回 73 GiB，**27B 主链保留**（它是 shared base，停了会
+  # 断掉当前会话、还得重加载 22.8 GiB 权重）。这正是 TUI 切回 mixed 的语义。
+  #
+  # 要彻底拆掉两者（91 GiB → 0），用主链 CLI：`sglang_coder390_mixed stop`
+  # （它的 stop 会先 stop_embedding 再停 27B，两条都回收）。
+  echo "Stopping ${MODEL_NAME} (摘嵌入, 保留 27B 主链) ..."
+
+  "$EMBED_CLI" stop
+  echo "  嵌入 ${EMBED_CLI} (:${EMBED_PORT})                  ✓"
+  echo "  27B 主链 (:${MAIN_PORT}) 保留 —— 彻底拆除: ${MAIN_CLI} stop"
+  echo "  卡片空闲: $(gpu_free_mib) MiB"
+}
+
+# ─── status ───────────────────────────────────────────────────
+status() {
+  echo "  ${MODEL_NAME}"
+  echo "---------------------------------------------"
+  "$MAIN_CLI" status
+  echo ""
+  "$EMBED_CLI" status
+}
+
+# ─── dispatch ─────────────────────────────────────────────────
+case "${1:-status}" in
+  start)   start ;;
+  stop)    stop ;;
+  status)  status ;;
+  restart) stop; start ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
+esac
