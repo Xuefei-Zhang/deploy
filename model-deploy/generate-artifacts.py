@@ -64,6 +64,7 @@ def build_context(profile: dict) -> dict:
     """Build Jinja2 context from model.yaml profile."""
     ctx = {
         "id": profile["id"],
+        "kind": profile.get("kind", "chat"),
         "folder": profile["folder"],
         "model": profile["model"],
         "service": profile["service"],

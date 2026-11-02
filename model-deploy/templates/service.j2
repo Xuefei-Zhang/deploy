@@ -27,5 +27,7 @@ WorkingDirectory=/home/xuefeiz2/deploy/{{ folder }}
 {{ key }}={{ value }}
 {% endfor %}
 
+{% if kind != 'embedding' %}
 [Install]
 WantedBy=default.target
+{% endif %}
