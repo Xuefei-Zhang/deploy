@@ -205,12 +205,18 @@ boot_grace_active() {
     [[ "$uptime_s" -lt "$BOOT_GRACE" ]]
 }
 
-any_model_activating() {
-    # 任一已知模型单元正在 activating（加载权重中）。
+any_model_unit_running() {
+    # 任一已知模型单元进程还活着（加载中或运行中）。
     # 注意 CLI 名与单元名不一一对应，这里直接枚举单元名。
     # 2026-10-15: 补上 sglang-coder390-mixed —— 漏掉它时，coder390 冷加载
     # （首次 JIT 编译 FP4 kernel >5min）期间 watchdog 认为「无模型在加载」，
     # 直接把开机默认模型拉起来抢 9070，两个加载进程互相 OOM。
+    # 2026-11-02: 判据从只查 "activating" 改成 "active"|"activating"。
+    #   原因：Type=simple 在 start.sh fork 出来那一刻就标 active，根本不等
+    #   权重加载完（27B 实测加载 3 分 11 秒）。加载窗口内单元是 active 不是
+    #   activating，旧判据永远漏掉。同时"查 9070 端口"也不行——sglang 先加载
+    #   后绑端口，加载那 3 分钟端口是空的，照字面做会误判"没模型"。
+    #   所以正确判据是"模型单元进程活着"，不是"端口已打开"。
     local unit st
     # 2026-10-20: 补上 sglang-coder390-1m（1M 上下文链路）。它冷启同样是
     # 分钟级；漏掉它时「无模型在加载」会把开机默认模型拉起来抢 9070。
@@ -218,7 +224,7 @@ any_model_activating() {
                 sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
                 sglang-coder390-mixed sglang-coder390-1m; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
-        [[ "$st" == "activating" ]] && return 0
+        [[ "$st" == "active" || "$st" == "activating" ]] && return 0
     done
     return 1
 }
@@ -226,8 +232,8 @@ any_model_activating() {
 restart_vllm() {
     local model
     model=$(get_desired_model)
-    # 宽限期内: 任一模型单元还在加载时只等待, 不 stop+start
-    if boot_grace_active && any_model_activating; then
+    # 宽限期内: 任一模型单元进程还活着（加载或运行中）就只等待, 不 stop+start
+    if boot_grace_active && any_model_unit_running; then
         log "Boot grace: model unit still loading — waiting instead of restart"
         return 0
     fi
