@@ -1,0 +1,23 @@
+[Unit]
+Description=DeepSeek Harness Web UI (Tailscale-reachable, local LLM proxy)
+Documentation=file:///home/xuefeiz2/deploy/scripts/services/dsh-web-boot.sh
+After=network-online.target tailscaled.service tailscale-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Tailscale IP is dynamic; the launcher re-resolves it on every start and
+# picks a free port. Restart on failure; keep a sane backoff.
+ExecStart=/home/xuefeiz2/deploy/scripts/services/dsh-web-boot.sh /home/xuefeiz2/deploy/logs/dsh-web/boot.log
+Restart=on-failure
+RestartSec=10
+# The Web process holds its own loopback/Tailscale sockets; nothing else to
+# clean up on SIGTERM beyond the normal shutdown.
+TimeoutStopSec=15
+WorkingDirectory=/home/xuefeiz2/3rd/deepseek-harness
+Environment=HOME=/home/xuefeiz2
+Environment=PATH=/home/xuefeiz2/.nvm/versions/node/v24.15.0/bin:/home/xuefeiz2/.local/bin:/home/xuefeiz2/.bun/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=LANG=C.UTF-8
+
+[Install]
+WantedBy=default.target

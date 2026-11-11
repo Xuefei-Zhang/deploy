@@ -40,6 +40,14 @@ BIN_OMP="/home/xuefeiz2/3rd/llm_agent/oh-my-pi/packages/coding-agent/dist/omp"
 BIN_OPENCODE="/home/xuefeiz2/.bun/bin/opencode"
 BIN_GROK="/home/xuefeiz2/3rd/grok-build/target/debug/xai-grok-pager"
 BIN_JCODE="/home/xuefeiz2/.local/bin/jcode"
+# DeepSeek Harness (dsh): source launch via tsx, Node 24.9 required (node:util
+# parseEnv). The harness resolves its node_modules from its own cwd, so the test
+# cds there; DEEPSEEK_API_KEY is the LiteLLM master key, the profile overlay
+# routes the headless provider at the local proxy.
+BIN_DSH_REPO="/home/xuefeiz2/3rd/deepseek-harness"
+BIN_DSH_BIN="$BIN_DSH_REPO/apps/cli/src/bin.ts"
+BIN_DSH_NODE="/home/xuefeiz2/.nvm/versions/node/v24.15.0/bin/node"
+BIN_DSH_PATCH="/home/xuefeiz2/.dsh/profiles/headless/e2e-local-proxy.patch.yml"
 
 # Isolated HOME for OMP so its test config never touches the user's real ~/.omp.
 OMP_HOME="$LOG_DIR/omp-home"
@@ -144,6 +152,20 @@ test_jcode() {
     grep -q "Verdict: READY" "$LOG_DIR/jcode.log"
 }
 
+test_dsh() {
+    # DeepSeek Harness one-shot headless profile over the local proxy. tsx
+    # source-launch needs the harness repo as cwd and its node 24 (node:util
+    # parseEnv); the overlay pins the local proxy + serving alias.
+    (cd "$BIN_DSH_REPO" && timeout "$AGENT_TIMEOUT" \
+        DEEPSEEK_API_KEY=sk-litellm-proxy DSH_TELEMETRY_DISABLED=1 \
+        "$BIN_DSH_NODE" --import tsx/esm "$BIN_DSH_BIN" \
+        --profile headless --patch "$BIN_DSH_PATCH" "$PROMPT") \
+        >"$LOG_DIR/dsh.log" 2>&1
+    local rc=$?
+    (( rc != 0 )) && { log "dsh: exit $rc"; return 1; }
+    grep -q "E2E_OK" "$LOG_DIR/dsh.log"
+}
+
 # ── Result writer ────────────────────────────────────────────────────────────
 # Args: overall model, then name status dur triples.
 write_result() {
@@ -191,7 +213,7 @@ main() {
 
     # Launch every agent test in parallel. Each job writes its own result file
     # "STATUS dur" so the main loop can report accurate per-agent timings.
-    local -a names=(claude omp opencode grok jcode)
+    local -a names=(claude omp opencode grok jcode dsh)
     local -a pids=()
     for name in "${names[@]}"; do
         rm -f "$LOG_DIR/.res-$name"
