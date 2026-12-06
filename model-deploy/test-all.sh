@@ -108,93 +108,95 @@ else
 fi
 echo ""
 
+# ⚠ RETIRED 2026-12-06: Test 1 / Test 2 使用的 Qwen3.6-27B-FP8 权重已删除，
+#   整段注释保留，勿启用；替代链路见 model-deploy/models/sglang-coder390-*.yaml。
 # ─── 测试 1: vllm-prod (不带 YaRN) ──────────────────────────
-echo "═══ Test 1: vllm-prod (standard) ═══"
-cd "$DEPLOY_DIR/vllm-prod"
-source .venv/bin/activate
+# echo "═══ Test 1: vllm-prod (standard) ═══"
+# cd "$DEPLOY_DIR/vllm-prod"
+# source .venv/bin/activate
 
-nohup vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
-  --host 0.0.0.0 --port 9071 \
-  --tensor-parallel-size 1 \
-  --served-model-name Qwen3.6-27B-FP8 \
-  --max-model-len 200000 \
-  --trust-remote-code \
-  --gpu-memory-utilization 0.85 \
-  --kv-cache-dtype fp8 \
-  --enable-auto-tool-choice \
-  --tool-call-parser qwen3_coder \
-  --reasoning-parser qwen3 \
-  --enable-chunked-prefill \
-  --enable-prefix-caching \
-  --max-num-seqs 8 \
-  --max-num-batched-tokens 16384 \
-  --attention-backend TRITON_ATTN \
-  --disable-custom-all-reduce \
-  --async-scheduling \
-  > "$VLLM_LOG" 2>&1 &
-VLLM_PID=$!
+# nohup vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
+#   --host 0.0.0.0 --port 9071 \
+#   --tensor-parallel-size 1 \
+#   --served-model-name Qwen3.6-27B-FP8 \
+#   --max-model-len 200000 \
+#   --trust-remote-code \
+#   --gpu-memory-utilization 0.85 \
+#   --kv-cache-dtype fp8 \
+#   --enable-auto-tool-choice \
+#   --tool-call-parser qwen3_coder \
+#   --reasoning-parser qwen3 \
+#   --enable-chunked-prefill \
+#   --enable-prefix-caching \
+#   --max-num-seqs 8 \
+#   --max-num-batched-tokens 16384 \
+#   --attention-backend TRITON_ATTN \
+#   --disable-custom-all-reduce \
+#   --async-scheduling \
+#   > "$VLLM_LOG" 2>&1 &
+# VLLM_PID=$!
 
-wait_for_port 9071 180 "vllm-prod" || { cleanup $VLLM_PID; }
+# wait_for_port 9071 180 "vllm-prod" || { cleanup $VLLM_PID; }
 
-# API 测试
-if check_port 9071; then
-    echo -n "  List models: "
-    curl -sf http://localhost:9071/v1/models | python3 -c "import json,sys; print([m['id'] for m in json.load(sys.stdin).get('data',[])]) 2>/dev/null" && pass "vllm-prod /v1/models" || fail "vllm-prod /v1/models"
+# # API 测试
+# if check_port 9071; then
+#     echo -n "  List models: "
+#     curl -sf http://localhost:9071/v1/models | python3 -c "import json,sys; print([m['id'] for m in json.load(sys.stdin).get('data',[])]) 2>/dev/null" && pass "vllm-prod /v1/models" || fail "vllm-prod /v1/models"
     
-    if [ $# -eq 0 ] || [ "$1" != "--quick" ]; then
-        echo -n "  Chat test: "
-        curl -sf http://localhost:9071/v1/chat/completions -X POST \
-            -H 'Content-Type: application/json' \
-            -d '{"model":"Qwen3.6-27B-FP8","messages":[{"role":"user","content":"Say hello in 3 words"}],"max_tokens":20}' \
-            | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['choices'][0]['message']['content'][:50]) 2>/dev/null" \
-            && pass "vllm-prod /v1/chat/completions" || fail "vllm-prod chat failed"
-    else
-        warn "--quick mode, skipping chat test"
-    fi
-fi
+#     if [ $# -eq 0 ] || [ "$1" != "--quick" ]; then
+#         echo -n "  Chat test: "
+#         curl -sf http://localhost:9071/v1/chat/completions -X POST \
+#             -H 'Content-Type: application/json' \
+#             -d '{"model":"Qwen3.6-27B-FP8","messages":[{"role":"user","content":"Say hello in 3 words"}],"max_tokens":20}' \
+#             | python3 -c "import json,sys; d=json.load(sys.stdin); print(d['choices'][0]['message']['content'][:50]) 2>/dev/null" \
+#             && pass "vllm-prod /v1/chat/completions" || fail "vllm-prod chat failed"
+#     else
+#         warn "--quick mode, skipping chat test"
+#     fi
+# fi
 
-# 清理
-cleanup $VLLM_PID
-sleep 5
-echo ""
+# # 清理
+# cleanup $VLLM_PID
+# sleep 5
+# echo ""
 
 # ─── 测试 2: vllm-prod (带 YaRN) ───────────────────────────
-echo "═══ Test 2: vllm-prod (YaRN 384K) ═══"
-cd "$DEPLOY_DIR/vllm-prod"
-source .venv/bin/activate
+# echo "═══ Test 2: vllm-prod (YaRN 384K) ═══"
+# cd "$DEPLOY_DIR/vllm-prod"
+# source .venv/bin/activate
 
-nohup vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
-  --host 0.0.0.0 --port 9071 \
-  --tensor-parallel-size 1 \
-  --served-model-name Qwen3.6-27B-FP8 \
-  --max-model-len 393216 \
-  --rope-scaling '{"type":"yarn","factor":1.5,"original_max_position_embeddings":262144}' \
-  --trust-remote-code \
-  --gpu-memory-utilization 0.85 \
-  --kv-cache-dtype fp8 \
-  --enable-auto-tool-choice \
-  --tool-call-parser qwen3_coder \
-  --reasoning-parser qwen3 \
-  --enable-chunked-prefill \
-  --enable-prefix-caching \
-  --max-num-seqs 8 \
-  --max-num-batched-tokens 16384 \
-  --attention-backend TRITON_ATTN \
-  --disable-custom-all-reduce \
-  --async-scheduling \
-  > "$VLLM_LOG" 2>&1 &
-VLLM_PID=$!
+# nohup vllm serve /home/xuefeiz2/models/Qwen3.6-27B-FP8 \
+#   --host 0.0.0.0 --port 9071 \
+#   --tensor-parallel-size 1 \
+#   --served-model-name Qwen3.6-27B-FP8 \
+#   --max-model-len 393216 \
+#   --rope-scaling '{"type":"yarn","factor":1.5,"original_max_position_embeddings":262144}' \
+#   --trust-remote-code \
+#   --gpu-memory-utilization 0.85 \
+#   --kv-cache-dtype fp8 \
+#   --enable-auto-tool-choice \
+#   --tool-call-parser qwen3_coder \
+#   --reasoning-parser qwen3 \
+#   --enable-chunked-prefill \
+#   --enable-prefix-caching \
+#   --max-num-seqs 8 \
+#   --max-num-batched-tokens 16384 \
+#   --attention-backend TRITON_ATTN \
+#   --disable-custom-all-reduce \
+#   --async-scheduling \
+#   > "$VLLM_LOG" 2>&1 &
+# VLLM_PID=$!
 
-wait_for_port 9071 180 "vllm-prod YaRN" || { cleanup $VLLM_PID; }
+# wait_for_port 9071 180 "vllm-prod YaRN" || { cleanup $VLLM_PID; }
 
-if check_port 9071; then
-    echo -n "  List models: "
-    curl -sf http://localhost:9071/v1/models | python3 -c "import json,sys; print([m['id'] for m in json.load(sys.stdin).get('data',[])]) 2>/dev/null" && pass "vllm-prod YaRN /v1/models" || fail "vllm-prod YaRN /v1/models"
-fi
+# if check_port 9071; then
+#     echo -n "  List models: "
+#     curl -sf http://localhost:9071/v1/models | python3 -c "import json,sys; print([m['id'] for m in json.load(sys.stdin).get('data',[])]) 2>/dev/null" && pass "vllm-prod YaRN /v1/models" || fail "vllm-prod YaRN /v1/models"
+# fi
 
-cleanup $VLLM_PID
-sleep 5
-echo ""
+# cleanup $VLLM_PID
+# sleep 5
+# echo ""
 
 # ─── 测试 3: qwopus-prod (不带 YaRN) ────────────────────────
 echo "═══ Test 3: qwopus-prod (standard) ═══"

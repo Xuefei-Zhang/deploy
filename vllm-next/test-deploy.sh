@@ -80,18 +80,19 @@ case "$MODE" in
         SERVED_NAME="Qwen3.6-27B-FP8"
         GPU_UTIL=0.65
         ;;
-    qwen3-fp8)
-        MODEL="/home/xuefeiz2/models/Qwen3.6-27B-FP8"
-        SERVED_NAME="Qwen3.6-27B-FP8"
-        GPU_UTIL=0.65
-        ;;
+    # RETIRED 2026-12-06: Qwen3.6-27B-FP8 权重已删除，分支保留仅作历史记录
+    # qwen3-fp8)
+    #     MODEL="/home/xuefeiz2/models/Qwen3.6-27B-FP8"
+    #     SERVED_NAME="Qwen3.6-27B-FP8"
+    #     GPU_UTIL=0.65
+    #     ;;
     nvfp4)
         MODEL="/home/xuefeiz2/models/Qwen3.6-27B-NVFP4"
         SERVED_NAME="Qwen3.6-27B-FP8"
         GPU_UTIL=0.65
         ;;
     *)
-        echo "Usage: $0 {fp8|qwopus|qwen3-fp8|nvfp4}"
+        echo "Usage: $0 {fp8|qwopus|nvfp4}"
         exit 1
         ;;
 esac

@@ -1,4 +1,8 @@
 {
+{% if retired %}
+  "disabled": true,
+  "_note": "RETIRED {{ retired_at }} — model dir removed; loader skips disabled profiles.",
+{% endif %}
   "name": "{% if engine.type == 'vllm' %}vLLM{% elif engine.type == 'llama-server' %}llama.cpp{% else %}{{ engine.type|upper }}{% endif %} + {{ model.display_name }}",
   "engine": "{{ engine.type }}",
   "model": "{{ model.display_name }}",

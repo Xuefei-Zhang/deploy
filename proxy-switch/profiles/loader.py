@@ -19,17 +19,30 @@ def load_profile(name: str) -> dict:
     with open(profile_path) as f:
         config = json.load(f)
 
+    if config.get("disabled"):
+        print(f"Error: Profile '{name}' is disabled (retired): {config.get('_note', '')}", file=sys.stderr)
+        print(f"Available profiles: {list_available_profiles()}", file=sys.stderr)
+        sys.exit(1)
+
     config["_profile_name"] = name
     config["_profile_path"] = profile_path
     return config
 
 
 def list_available_profiles() -> list[str]:
-    """列出所有可用 profile"""
+    """列出所有可用 profile（跳过 disabled / retired 的条目）"""
     profiles = []
     for f in os.listdir(PROFILES_DIR):
-        if f.endswith(".json"):
-            profiles.append(f[:-5])  # Strip .json
+        if not f.endswith(".json"):
+            continue
+        path = os.path.join(PROFILES_DIR, f)
+        try:
+            with open(path) as fh:
+                if json.load(fh).get("disabled"):
+                    continue
+        except (OSError, json.JSONDecodeError):
+            continue
+        profiles.append(f[:-5])  # Strip .json
     return sorted(profiles)
 
 

@@ -47,7 +47,8 @@ echo "vLLM: $VLLM_VER | PyTorch: $TORCH_VER"
 
 # ─── 模型选择（优先级: 命令行参数 > 环境变量 > 默认） ────
 MODEL_DIRS=(
-    "/home/xuefeiz2/models/Qwen3.6-27B-FP8"       # vLLM-prod FP8
+    # RETIRED 2026-12-06: 目录已删除，保留注释仅作历史记录
+    # "/home/xuefeiz2/models/Qwen3.6-27B-FP8"       # vLLM-prod FP8
     "/home/xuefeiz2/models/Qwen3.6-27B-NVFP4"      # NVFP4
     "/home/xuefeiz2/models/Qwen3.5-9B"              # Qwen3.5-9B
     "/home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8"    # Qwopus FP8

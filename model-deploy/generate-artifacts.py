@@ -76,6 +76,9 @@ def build_context(profile: dict) -> dict:
         "fail_safe": profile.get("fail_safe", {"enabled": False}),
         "tests": profile.get("tests", {}),
         "description": profile.get("description", ""),
+        # 已退役 profile（权重已删除）——生成物据此自行禁用，见 models/sglang-prod.yaml
+        "retired": profile.get("retired", False),
+        "retired_at": profile.get("retired_at", ""),
     }
     engine_type = profile["engine"]["type"]
     if engine_type == "vllm":

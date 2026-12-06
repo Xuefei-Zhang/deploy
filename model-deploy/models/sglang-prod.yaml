@@ -5,20 +5,31 @@
 # All deployment artifacts (start.sh, systemd unit, e2e config,
 # proxy profile, config.yaml entry) should be generated from this,
 # not maintained manually.
+#
+# ⚠ RETIRED 2026-12-06: 权重目录 ~/models/Qwen3.6-27B-FP8 已删除。
+#   保留本 profile 仅作历史参考，禁止启动 / 禁止 CI 选中。
+#   现行替代链路: sglang-coder390-mixed-prod。
+#   `retired: true` 会让生成的 start.sh 直接 exit、proxy profile 带
+#   "disabled": true（proxy-switch 加载器会跳过）、e2e 配置注释掉 model_path。
 # ──────────────────────────────────────────────────────────────
 
 id: sglang-prod
 folder: sglang-prod
-description: SGLang with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+description: SGLang with Qwen3.6-27B-FP8 (RETIRED 2026-12-06, model dir removed)
+
+# Retired profile — 生成器据此禁用 start.sh / proxy profile / e2e 配置
+retired: true
+retired_at: "2026-12-06"
 
 # CI tiering (read by run-e2e-all.sh): active | watch | disabled
-ci_status: active
+ci_status: disabled
 
 # ── Model identity ──────────────────────────────────────────
 
 model:
   display_name: Qwen3.6-27B-FP8
   # The path that SGLang loads — also used for pgrep pattern generation
+  # ⚠ 该目录已于 2026-12-06 删除；保留路径仅用于生成"已退役"守卫，勿启动。
   path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
   # Name exposed to the outside world (e.g., in `/v1/models`)
   # Can differ from display_name if aliasing is needed

@@ -34,6 +34,9 @@ MAX_ATTEMPTS = 10
 HARD_TIMEOUT = 600  # 10 minutes in seconds
 
 # ─── Production model (always restore to this) ────────────────
+# ⚠ STALE 2026-12-06: Qwen3.6-27B-FP8 权重目录已删除，现行生产链路是
+#   sglang-coder390-mixed（详见 model-deploy/models/sglang-coder390-mixed-prod.yaml）。
+#   使用恢复功能前请先把 PROD_MODEL 更新为当前生产链路。
 PROD_MODEL = {
     "name": "Qwen3.6-27B-FP8",
     "cli": "vllm_fp8",

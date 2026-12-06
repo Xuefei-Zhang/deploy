@@ -52,7 +52,10 @@ hardware:
 
 deploy:
   engine: {{ engine.type }}
-{% if sglang is defined and sglang.shadow_model_dir %}
+{% if retired %}
+  # RETIRED {{ retired_at }} — 权重目录已删除；此配置仅供留档，勿运行。
+  # model_path: {{ model.path }}
+{% elif sglang is defined and sglang.shadow_model_dir %}
   # 长上下文 profile: 被测进程必须吃影子目录里的完整 config（YaRN），
   # 否则 context-length 超原生 max 时位置编码仍是 native。
   model_path: {{ sglang.shadow_model_dir }}

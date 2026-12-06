@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 set -eu
+{% if retired %}
+# RETIRED {{ retired_at }} — 权重目录已删除，本 profile 已停用（勿手动启动）。
+if [ ! -d "{{ model.path }}" ]; then
+  echo "FATAL: profile '{{ id }}' retired {{ retired_at }} — {{ model.path }} missing." >&2
+  echo "Use the current production profile instead (e.g. sglang-coder390-mixed)." >&2
+  exit 1
+fi
+{% endif %}
 source ~/deploy/common/port9070-guard.sh
 
 {% if engine.venv %}

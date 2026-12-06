@@ -21,7 +21,9 @@ hardware:
 # ── Step 2: 部署 & E2E 测试 ──
 deploy:
   engine: vllm
-  model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8    # 默认使用 FP8 模型
+  # RETIRED 2026-12-06: Qwen3.6-27B-FP8 权重已删除，改用当前 FP8 生产模型
+  # model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8    # 默认使用 FP8 模型
+  model_path: /home/xuefeiz2/models/Qwen3.8-27B-FP8     # 替代已删除的 Qwen3.6-27B-FP8
   port: 9070
   venv: ~/deploy/vllm-next/.venv
   served_model_name: Qwen3.6-27B-FP8

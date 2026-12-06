@@ -1,6 +1,13 @@
 #!/usr/bin/env bash
 set -eu
 
+# RETIRED 2026-12-06 — Qwen3.6-27B-FP8 权重目录已删除，本脚本停用。
+if [ ! -d /home/xuefeiz2/models/Qwen3.6-27B-FP8 ]; then
+  echo "FATAL: start-test.sh retired 2026-12-06 — Qwen3.6-27B-FP8 weights removed." >&2
+  echo "Use the current production profile instead." >&2
+  exit 1
+fi
+
 source ~/deploy/vllm-prod/.venv/bin/activate
 
 export VLLM_USE_PRECOMPILED_FUSED_MOE=1
