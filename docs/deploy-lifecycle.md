@@ -233,10 +233,11 @@ KV/Mamba 池在 `12:22:54–55` 才分配（≈43 GB），所以：
 
 ### P0 — 止血：让「20 分钟不知道好没好」不再发生
 
-1. **`scripts/watchdog.sh`**
-   - `boot_grace_active()`：改为「`uptime < 1800` **且** 任一模型单元 `active|activating` **且** `check_backend` 失败」→ 返回 true（只等）。
-   - `restart_vllm()` 等待循环 `84 → 180`，错误文案同步改成 900 s。
-   - `run_watchdog()`：`desired_state` 为 `stopped` 时，若模型单元仍 `active|activating`，按 `running` 处理（避免 3.2 的哑巴态）。
+1. **`scripts/watchdog.sh`** ✅ 已落地（2026-12-09）
+   - 时间判据从「系统 `uptime < BOOT_GRACE`（旧 420 s 宽限）」改成「**该模型单元进 `active` 距今多久**」（`ActiveEnterTimestampMonotonic`）。开机多久与加载多久无关：§3.1 的 856 s 慢开机被旧宽限在 T+420 s 判死、T+479 s 强行 stop+start，白读 197 s 权重。
+   - 新增 `model_unit_loading()`：遍历所有模型单元，取最年轻的一个，与 `MODEL_LOAD_BUDGET=1800` 比较。返回 `0`=还在加载且预算内（只等）/`1`=没有单元活着（该动手）/`2`=活着但超预算（按卡死回收）。`any_model_unit_running` 删除，等待循环 = `budget/5`。
+   - `run_watchdog()`：`desired_state` 为 `stopped`/`offloaded` 时跳过恢复（第 411 行），避免用户主动停模型后 watchdog 又把它拉起来（§3.2 的哑巴态）。
+   - 回收前 `boot-load-profile.py --record-abort` 把「还在加载但被判超预算」的窗口写成物证（`reports/boot-load/aborts.jsonl`），下次 `--all` 时一眼能区分「真卡死」和「看走眼」。
 2. **`sglang-coder390-mixed-prod/sglang_coder390_mixed`**：`READY_TIMEOUT=600 → 900`。
 3. **`scripts/agent-e2e-worker.sh`**：`READY_TIMEOUT` 600 → 900。
 4. **`model-deploy/models/sglang-coder390-mixed-prod.yaml`**：`startup.timeout_seconds: 600 → 900`，然后 `python3 model-deploy/generate-artifacts.py --check`（必须无漂移；有漂移就先 `generate-artifacts.py` 再 `--check`）。
