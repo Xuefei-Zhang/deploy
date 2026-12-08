@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""boot-load-profile.py — profile the most recent model-load of the default profile.
+
+Read-only. Parses serve.log for the last completed load window
+(server_args= … fired up), extracts SGLang's own `elapsed=` markers plus the
+timestamp gaps between them, computes the end-to-end load time, and appends one
+record to reports/boot-load/load-profile.jsonl so consecutive boots can be
+compared.
+
+It never starts, stops, or touches the model. The only thing it can do wrong is
+misread a log line.
+
+Phases (SGLang reports each with an `elapsed=`):
+  main_weight   Load weight end  type=Qwen3_5…            (big weights)
+  draft_weight  Load weight end  type=DFlash2…            (draft model)
+  mem_pool      Memory pool end                                (Mamba + KV)
+  target_graph  Capture target verify CUDA graph end
+  draft_graph   Capture draft verify CUDA graph end
+  ready         The server is fired up and ready to roll!
+
+end_to_end = ready_ts − start_ts  (start_ts = the server_args= line)
+
+The `gap_*` fields are the dead time *between* markers — that is where boot
+slowness that SGLang does not attribute to itself hides (cold imports, memory
+pressure, IO stalls). A large `gap` with a small `elapsed` is the signature of
+contention (a training job fighting for GPU/RAM/IO), not slow weights.
+
+usage:
+  boot-load-profile.py              record the latest boot, print table, diff vs previous
+  boot-load-profile.py --all        table of every recorded boot (oldest → newest)
+  boot-load-profile.py --no-save    parse + print but do not append to the history
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from datetime import datetime, timezone
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SERVE_LOG = os.path.join(REPO_ROOT, "logs", "sglang-coder390-mixed", "serve.log")
+OUT_DIR = os.path.join(REPO_ROOT, "reports", "boot-load")
+OUT_FILE = os.path.join(OUT_DIR, "load-profile.jsonl")
+
+TS_FMT = "%Y-%m-%d %H:%M:%S"
+
+# (phase, mode, regex). A "window" = one `start` line through the `ready`
+# line that follows it. `start` uses match() not search(): the real start line
+# has server_args={'model_path' right after the timestamp, whereas request
+# logs embed 'server_args=' mid-payload inside text='...' and would false-hit.
+MARKERS = [
+    ("start",        "match",  re.compile(r"server_args=\{'model_path'")),
+    ("main_weight",  "search", re.compile(r"Load weight end\. .*type=Qwen")),
+    ("draft_weight", "search", re.compile(r"Load weight end\. .*type=DFlash")),
+    ("mem_pool",     "search", re.compile(r"Memory pool end\.")),
+    ("target_graph", "search", re.compile(r"Capture target verify CUDA graph end\.")),
+    ("draft_graph",  "search", re.compile(r"Capture draft verify CUDA graph end\.")),
+    ("ready",        "search", re.compile(r"The server is fired up and ready to roll")),
+]
+TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] (.*)$")
+ELAPSED_RE = re.compile(r"elapsed=([0-9]+\.?[0-9]*)\s*s")
+AVAIL_MEM_RE = re.compile(r"avail mem=([0-9]+\.?[0-9]*)\s*GB")
+
+
+def parse_window(path, all_windows=False):
+    """Return (start_dt, {phase: {t, elapsed, raw}}) for the last load window.
+
+    Single forward scan collecting every marker line, then walk start→ready
+    windows. Normally only the last *closed* window is returned. With
+    all_windows=True every window (including aborted ones that never reached
+    `ready` — the signature of a watchdog kill) is returned. serve.log is
+    ~1.1 GB but a plain forward read of the marker lines is a few seconds.
+    """
+    hits = []  # list of (phase, dt, text)
+    with open(path, "r", errors="replace") as fh:
+        for line in fh:
+            m = TS_RE.match(line)
+            if not m:
+                continue
+            dt, text = m.group(1), m.group(2)
+            for phase, mode, rx in MARKERS:
+                hit = rx.match(text) if mode == "match" else rx.search(text)
+                if hit:
+                    hits.append((phase, dt, text))
+                    break  # one phase per line
+
+    # walk start→ready windows, keep the last one that closes
+    if not hits:
+        return None, {}
+    windows = []
+    cur = None
+    for phase, dt, text in hits:
+        if phase == "start":
+            if cur is not None:
+                windows.append(cur)          # closed (ready) or aborted
+            cur = {"start_dt": datetime.strptime(dt, TS_FMT), "phases": {}}
+        elif cur is not None and phase not in cur["phases"]:
+            cur["phases"][phase] = (dt, text)
+        if cur is not None and phase == "ready":
+            cur["closed"] = True
+            windows.append(cur)
+            cur = None
+    if cur is not None and all_windows:
+        cur["closed"] = False               # aborted — never reached ready
+        windows.append(cur)
+    if not all_windows:
+        windows = [w for w in windows if w.get("closed")]
+    if not windows:
+        return []
+
+    out = []
+    for w in windows:
+        phases = {"start": {"t": w["start_dt"].strftime(TS_FMT)}}
+        for p, (dt, _t) in w["phases"].items():
+            phases[p] = {"t": dt}
+        for p, (_dt, text) in w["phases"].items():
+            el = ELAPSED_RE.search(text)
+            avail = AVAIL_MEM_RE.search(text)
+            if el:
+                phases[p]["elapsed"] = float(el.group(1))
+            if avail:
+                phases[p]["avail_mem_gb"] = float(avail.group(1))
+        out.append((w["start_dt"], phases, w.get("closed", False)))
+    return out
+
+
+def gap(phases, a, b):
+    """Seconds between marker a and marker b (None if either missing)."""
+    if a not in phases or b not in phases:
+        return None
+    ta = datetime.strptime(phases[a]["t"], TS_FMT)
+    tb = datetime.strptime(phases[b]["t"], TS_FMT)
+    return round((tb - ta).total_seconds(), 1)
+
+
+def build_record(start_dt, phases, aborted=False):
+    rec = {
+        "start": start_dt.strftime(TS_FMT),
+        "aborted": aborted,
+        "phases": {},
+        "gaps": {},
+    }
+    for name in ("main_weight", "draft_weight", "mem_pool", "target_graph", "draft_graph"):
+        if name in phases:
+            rec["phases"][name] = {k: v for k, v in phases[name].items() if k != "t"}
+            rec["phases"][name]["t"] = phases[name]["t"]
+    # end-to-end: start → ready
+    if "ready" in phases:
+        ready_t = datetime.strptime(phases["ready"]["t"], TS_FMT)
+        rec["end_to_end_s"] = round((ready_t - start_dt).total_seconds(), 1)
+        rec["ready"] = phases["ready"]["t"]
+    else:
+        rec["end_to_end_s"] = None
+        rec["ready"] = None
+    # inter-marker dead time
+    chain = ["start", "main_weight", "draft_weight", "mem_pool",
+             "target_graph", "draft_graph", "ready"]
+    for i in range(len(chain) - 1):
+        a, b = chain[i], chain[i + 1]
+        g = gap(phases, a, b)
+        if g is not None:
+            rec["gaps"][f"{a}_to_{b}"] = g
+    # GPU headroom at ready (last Memory pool end reports free GB)
+    if "mem_pool" in phases and "avail_mem_gb" in phases["mem_pool"]:
+        rec["gpu_free_at_ready_gb"] = phases["mem_pool"]["avail_mem_gb"]
+    return rec
+
+
+def annotate_contention(rec):
+    """Did a training run overlap the load window?
+
+    A run dir is named `YYYYMMDD-HHMMSS-fw_r9armS_...` (training *start*),
+    and its mtime ≈ training *finish* (the last epoch wrote into it). The
+    training interval [start, mtime] overlaps the boot window [start, ready]
+    iff train_start < ready and mtime > boot_start. That catches both a
+    training still running when the weights loaded and one that finished
+    just after ready.
+    """
+    training = False
+    if rec.get("start") and rec.get("ready"):
+        runs_dir = os.path.abspath(os.path.join(
+            REPO_ROOT, "..", "data", "sinsoft", "training", "runs"))
+        if os.path.isdir(runs_dir):
+            start_s = datetime.strptime(rec["start"], TS_FMT).timestamp()
+            ready_s = datetime.strptime(rec["ready"], TS_FMT).timestamp()
+            for d in os.listdir(runs_dir):
+                m = re.match(r"(\d{8})-(\d{6})-", d)
+                if not m:
+                    continue
+                full = os.path.join(runs_dir, d)
+                if not os.path.isdir(full):
+                    continue
+                try:
+                    train_start = datetime.strptime(
+                        m.group(1) + m.group(2), "%Y%m%d%H%M%S").timestamp()
+                except ValueError:
+                    continue
+                train_end = os.path.getmtime(full)
+                if train_start < ready_s and train_end > start_s:
+                    training = True
+                    break
+    rec["training_contended"] = training
+    return rec
+
+
+def fmt(v, unit=""):
+    if v is None:
+        return "—"
+    return f"{v}{unit}"
+
+
+def print_table(rec):
+    if rec.get("aborted"):
+        print(f"\nmodel-load profile  ·  {rec.get('start')}  [ABORTED — never reached ready]")
+    else:
+        print(f"\nmodel-load profile  ·  {rec.get('start')}")
+    if rec.get("training_contended"):
+        print("⚠  training job contended for GPU/RAM/IO during this window")
+    print(f"\n  phase        elapsed   idle-before")
+    chain = [("main_weight", "start_to_main_weight"),
+             ("draft_weight", "main_weight_to_draft_weight"),
+             ("mem_pool", "draft_weight_to_mem_pool"),
+             ("target_graph", "mem_pool_to_target_graph"),
+             ("draft_graph", "target_graph_to_draft_graph"),
+             ("ready", "draft_graph_to_ready")]
+    for name, gapkey in chain:
+        p = rec["phases"].get(name, {})
+        el = p.get("elapsed")
+        g = rec["gaps"].get(gapkey)
+        # idle-before = inter-marker gap minus this phase's own work
+        idle = round(g - el, 1) if (g is not None and el is not None) else g
+        print(f"  {name:<12} {fmt(el, ' s'):>9}   {fmt(idle, ' s'):>14}")
+    print(f"\n  end-to-end (start → ready): {fmt(rec.get('end_to_end_s'), ' s')}")
+    if rec.get("gpu_free_at_ready_gb") is not None:
+        print(f"  GPU free at ready:          {fmt(rec['gpu_free_at_ready_gb'], ' GB')}")
+
+
+def print_all(records):
+    print(f"\nrecorded boots  ({len(records)})")
+    closed = [r for r in records if r.get("end_to_end_s")]
+    base = closed[0].get("end_to_end_s") if closed else None
+    print(f"  {'start':<20} {'end_to_end':>10}  {'vs-first':>9}  {'train':>5}  gpu-free")
+    for r in records:
+        e = f"{r.get('end_to_end_s')} s" if r.get("end_to_end_s") else "(aborted)"
+        d = ""
+        if base and r.get("end_to_end_s"):
+            d = f"{r['end_to_end_s'] - base:+} s"
+        tr = "yes" if r.get("training_contended") else "no"
+        gf = f"{r.get('gpu_free_at_ready_gb')} GB" if r.get("gpu_free_at_ready_gb") else "—"
+        print(f"  {r.get('start','?'):<20} {e:>10}  {d:>9}  {tr:>5}  {gf}")
+    if base:
+        print(f"\n  baseline: first closed boot ({closed[0].get('start')}) = {base} s")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--all", action="store_true", help="list every recorded boot")
+    ap.add_argument("--all-windows", action="store_true",
+                    help="profile every load window in serve.log, including "
+                         "aborted ones (watchdog kills); default: last boot only")
+    ap.add_argument("--record-abort", action="store_true",
+                    help="record only the still-loading (unclosed) window as an "
+                         "abort — used by the watchdog when it kills a load mid-flight")
+    ap.add_argument("--no-save", action="store_true", help="parse + print, don't append")
+    args = ap.parse_args()
+
+    if args.all:
+        if not os.path.exists(OUT_FILE):
+            print("no history yet — run once without --all to record.")
+            return
+        records = [json.loads(l) for l in open(OUT_FILE) if l.strip()]
+        print_all(records)
+        return
+
+    if not os.path.exists(SERVE_LOG):
+        print(f"serve.log not found: {SERVE_LOG}", file=sys.stderr)
+        return 2
+
+    windows = parse_window(SERVE_LOG, all_windows=args.all_windows or args.record_abort)
+    if not windows:
+        print("no load window found in serve.log", file=sys.stderr)
+        return 2
+
+    if not args.all_windows and not args.record_abort:
+        windows = windows[-1:]  # default: profile the most recent boot only
+
+    records = []
+    for start_dt, phases, closed in windows:
+        rec = build_record(start_dt, phases, aborted=not closed)
+        rec = annotate_contention(rec)
+        records.append(rec)
+
+    for rec in records:
+        print_table(rec)
+
+    if args.record_abort:
+        # the still-loading (unclosed) window is the signature of a watchdog
+        # kill mid-load. Closed ones stay in load-profile.jsonl.
+        ab_file = os.path.join(OUT_DIR, "aborts.jsonl")
+        unclosed = [r for r in records if r.get("aborted")]
+        if not unclosed:
+            print("\n  no unclosed window — nothing to record as an abort")
+            return 0
+        existing = []
+        if os.path.exists(ab_file):
+            for line in open(ab_file):
+                if line.strip():
+                    existing.append(json.loads(line))
+        for rec in unclosed:
+            key = rec.get("start")
+            existing = [r for r in existing if r.get("start") != key]
+            existing.append(rec)
+        existing.sort(key=lambda r: r.get("start", ""))
+        os.makedirs(OUT_DIR, exist_ok=True)
+        with open(ab_file, "w") as fh:
+            for r in existing:
+                fh.write(json.dumps(r) + "\n")
+        print(f"\n  {len(unclosed)} aborted load(s) recorded → {ab_file}")
+        return 0
+
+    if not args.no_save:
+        # keep one record per (start, aborted) so re-runs don't double-write
+        existing = []
+        if os.path.exists(OUT_FILE):
+            for line in open(OUT_FILE):
+                if line.strip():
+                    existing.append(json.loads(line))
+        seen = {(r.get("start"), r.get("aborted", False)) for r in existing}
+        for rec in records:
+            if (rec.get("start"), rec.get("aborted", False)) not in seen:
+                existing.append(rec)
+        existing.sort(key=lambda r: (r.get("start", ""), r.get("aborted", False)))
+        os.makedirs(OUT_DIR, exist_ok=True)
+        with open(OUT_FILE, "w") as fh:
+            for r in existing:
+                fh.write(json.dumps(r) + "\n")
+        print(f"\n  saved → {OUT_FILE}  ({len(existing)} records on disk)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

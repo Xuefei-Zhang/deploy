@@ -138,6 +138,10 @@ start() {
   else
     echo "  Embedding: 未启动（独立 sidecar，需要时: qwen3_embed start）"
   fi
+
+  # 开机加载 profile：从 serve.log 抽各阶段 elapsed + 空转时间，记入历史。
+  # 只读 serve.log 和训练 run 目录，不碰模型；后台跑、失败不影响启动。
+  python3 /home/xuefeiz2/deploy/scripts/boot-load-profile.py >> /tmp/boot-load-profile.log 2>&1 &
 }
 
 # ─── stop ──────────────────────────────────────────────────────

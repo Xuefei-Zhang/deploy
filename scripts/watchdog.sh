@@ -26,10 +26,16 @@ PROXY_PORT=15721
 CHECK_INTERVAL=30
 MAX_RESTARTS=3
 RESTART_DELAY=30
-# 开机宽限期（秒）：系统启动后这段时间内，若目标模型单元还在 activating
-# （当前默认 Coder390 NVFP4 冷启实测 ~3 min，2026-10-15 profiling），watchdog
-# 只等待、不 stop+start，避免与正在加载的模型抢 9070 / 抢 GPU 显存。
-BOOT_GRACE=420
+# 加载预算（秒）：从模型单元进入 active 起算，这么久之内 9070 不响应一律当作
+# 「还在加载」，只等待、不 stop+start。
+#
+# 2026-12-08 起取代旧的 BOOT_GRACE（420s，按 /proc/uptime 算）。旧判据的致命点：
+# 它量的是「开机多久」，而该量的是「这个单元加载多久」。2026-12-06 开机实测
+# 856s 才 ready，而宽限在 T+420s 就到期 —— T+479s 判死并 stop+start，白读 197s
+# 权重（见 docs/deploy-lifecycle.md §3.1）。
+# 预算是安全阀而不是宽限期：卡死的单元超过它仍会被回收。
+# 实测冷启 856s，给 2x 余量。
+MODEL_LOAD_BUDGET=1800
 DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
 CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
@@ -192,50 +198,71 @@ sys.exit(0 if r.get('healthy', False) else 1)
 
 # ── Recovery Actions ──
 
-# 开机宽限期内（模型服务还在加载权重时）不主动干预。
-# 2026-08-27 开机竞争: /tmp/.deploy-current-model 重启后被清空 → 默认模型
-# 回落 vllm_fp8 → watchdog 在 qwen38 还在加载时 stop+start 了 vllm_fp8，
-# 两个 27B 同时在 GPU 上加载抢 9070。
-boot_grace_active() {
-    # 系统启动至今的秒数 < BOOT_GRACE 即处于宽限期
-    local uptime_s
-    uptime_s=$(cut -d' ' -f1 /proc/uptime)
-    uptime_s="${uptime_s%%.*}"   # /proc/uptime 是浮点, 取整数部分
-    [[ "$uptime_s" =~ ^[0-9]+$ ]] || return 1
-    [[ "$uptime_s" -lt "$BOOT_GRACE" ]]
-}
+# 「这个模型单元还在加载吗」——决定要不要 stop+start。
+#
+# 判据为什么是「单元 ActiveState + ActiveEnterTimestamp」而不是别的：
+#   2026-10-15: 漏掉 sglang-coder390-mixed 时，coder390 冷加载（首次 JIT 编译
+#     FP4 kernel >5min）期间 watchdog 认为「无模型在加载」，把开机默认模型拉
+#     起来抢 9070，两个加载进程互相 OOM。
+#   2026-11-02: 从只查 "activating" 改成 "active|activating"。Type=simple 在
+#     start.sh fork 出来那一刻就标 active，根本不等权重加载完（27B 实测 3min11s），
+#     旧判据永远漏掉。查「9070 端口通不通」也不行——sglang 先加载后绑端口，加载
+#     那几分钟端口是空的。所以唯一可靠的判据是「单元进程活着」，不是「端口已打开」。
+#   2026-12-08: 时间判据从「系统 uptime < BOOT_GRACE」改成「该单元进 active 距今
+#     多久」。开机多久与加载多久无关：2026-12-06 开机 856s 才 ready，而旧宽限在
+#     T+420s 就到期，T+479s 判死并 stop+start，白读 197s 权重。
+#     （docs/deploy-lifecycle.md §3.1、§2.1）
+#
+# 返回，括号里的字符串进日志：
+#   0 = 有单元还活着且在预算内        → 只等，不动手
+#   1 = 没有任何模型单元活着          → 该动手
+#   2 = 有单元活着但已超加载预算      → 按卡死处理，回收它
+model_unit_loading() {
+    local unit st enter_us now_us elapsed want="" elapsed_out="" rc=1
+    now_us=$(awk '{printf "%d", $1 * 1000000}' /proc/uptime)
+    [[ "$now_us" =~ ^[0-9]+$ ]] || return 1
 
-any_model_unit_running() {
-    # 任一已知模型单元进程还活着（加载中或运行中）。
-    # 注意 CLI 名与单元名不一一对应，这里直接枚举单元名。
-    # 2026-10-15: 补上 sglang-coder390-mixed —— 漏掉它时，coder390 冷加载
-    # （首次 JIT 编译 FP4 kernel >5min）期间 watchdog 认为「无模型在加载」，
-    # 直接把开机默认模型拉起来抢 9070，两个加载进程互相 OOM。
-    # 2026-11-02: 判据从只查 "activating" 改成 "active"|"activating"。
-    #   原因：Type=simple 在 start.sh fork 出来那一刻就标 active，根本不等
-    #   权重加载完（27B 实测加载 3 分 11 秒）。加载窗口内单元是 active 不是
-    #   activating，旧判据永远漏掉。同时"查 9070 端口"也不行——sglang 先加载
-    #   后绑端口，加载那 3 分钟端口是空的，照字面做会误判"没模型"。
-    #   所以正确判据是"模型单元进程活着"，不是"端口已打开"。
-    local unit st
-    # 2026-10-20: 补上 sglang-coder390-1m（1M 上下文链路）。它冷启同样是
-    # 分钟级；漏掉它时「无模型在加载」会把开机默认模型拉起来抢 9070。
     for unit in vllm-fp8 vllm-qwen38 vllm-qwen38-fp8 vllm-qwopus vllm-qwen35b \
                 sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
                 sglang-coder390-mixed sglang-coder390-1m; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
-        [[ "$st" == "active" || "$st" == "activating" ]] && return 0
+        [[ "$st" == "active" || "$st" == "activating" ]] || continue
+        enter_us=$(systemctl --user show -p ActiveEnterTimestampMonotonic \
+                    --value "$unit.service" 2>/dev/null || true)
+        [[ "$enter_us" =~ ^[0-9]+$ ]] || continue
+        # 0 = 还没进过 active（刚 start）。不认它，本轮先放过。
+        [[ "$enter_us" -gt 0 ]] || continue
+        elapsed=$(( (now_us - enter_us) / 1000000 ))
+        # 取「最年轻」的那个单元：同机可能有 sidecar 在跑（9075），它不是链路。
+        if [[ -z "$want" || "$elapsed" -lt "$elapsed_out" ]]; then
+            want="$unit"; elapsed_out="$elapsed"
+        fi
     done
-    return 1
+
+    [[ -n "$want" ]] || return 1
+    if [[ "$elapsed_out" -lt "$MODEL_LOAD_BUDGET" ]]; then
+        echo "$want ${elapsed_out}s (budget ${MODEL_LOAD_BUDGET}s)"
+        return 0
+    fi
+    echo "$want ${elapsed_out}s (budget ${MODEL_LOAD_BUDGET}s, over)"
+    return 2
 }
 
 restart_vllm() {
-    local model
+    local model probe gate_rc=0
     model=$(get_desired_model)
-    # 宽限期内: 任一模型单元进程还活着（加载或运行中）就只等待, 不 stop+start
-    if boot_grace_active && any_model_unit_running; then
-        log "Boot grace: model unit still loading — waiting instead of restart"
+    # 单元还活着且没超加载预算 → 只等待，不 stop+start（这是 2026-12-06 那 197s 的直接来源）
+    probe=$(model_unit_loading) || gate_rc=$?
+    if [[ $gate_rc -eq 0 ]]; then
+        log "Model unit still loading — waiting instead of restart ($probe)"
         return 0
+    fi
+    if [[ $gate_rc -eq 2 ]]; then
+        log "Model unit over load budget — recycling ($probe)"
+        # 物证：把那个「还在加载但被判定超预算」的窗口记成 abort。
+        # 下次看 --all 时它带 (aborted)，一眼能区分「真卡死」和「看走眼」。
+        python3 "${REPO_ROOT}/scripts/boot-load-profile.py" --record-abort \
+            >/dev/null 2>&1 || true
     fi
     log "Attempting vLLM restart (model=$model)..."
     # CLI stop 会把 desired-state 写成 "stopped"（CLI 的契约）。
@@ -255,16 +282,18 @@ restart_vllm() {
     # 2026-10-15: 24×5s=120s was tuned for the old ~30B vLLM profile and is
     # shorter than a real cold start of the current default (Coder390 NVFP4:
     # 3 min measured — load_weight ~61s, scheduler/memory-profile ~131s).
-    # The watchdog declared "start failed" and stop+start cycled while the
-    # model was loading normally. Budget: 7 min (cold start + contention).
-    for i in $(seq 1 84); do
+    # 2026-12-08: 84×5s=420s was *still* shorter than the measured 856s cold
+    # start, so a normal load was reported as "recovery failed". The wait now
+    # follows MODEL_LOAD_BUDGET — one constant for "how long a model may load".
+    local max_checks=$(( MODEL_LOAD_BUDGET / 5 ))
+    for i in $(seq 1 "$max_checks"); do
         sleep 5
         if check_backend; then
             log "Backend recovered (${i} checks)"
             return 0
         fi
     done
-    log "ERROR: Backend recovery failed after 420s"
+    log "ERROR: Backend recovery failed after ${MODEL_LOAD_BUDGET}s"
     return 1
 }
 
