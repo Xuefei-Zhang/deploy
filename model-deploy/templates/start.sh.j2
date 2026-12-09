@@ -13,6 +13,10 @@ source ~/deploy/common/port9070-guard.sh
 {% if engine.venv %}
 source {{ engine.venv }}/bin/activate
 {% endif %}
+{% if engine.cuda_home %}
+export CUDA_HOME={{ engine.cuda_home }}
+export LIBRARY_PATH="{{ engine.cuda_home }}/lib64:${LIBRARY_PATH:-}"
+{% endif %}
 
 {% if engine.type == 'vllm' %}
 # ─── 环境自检 ──────────────────────────────────────────────
@@ -218,7 +222,11 @@ sglang serve \
 {% endif %}{% if sglang.max_total_tokens %}  --max-total-tokens {{ sglang.max_total_tokens }} \
 {% endif %}  --trust-remote-code \
   --served-model-name {{ model.served_name }} \
-{% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
+{% if sglang.no_ple_offload_embedding %}  --no-ple-offload-embedding \
+{% endif %}{% if sglang.qsa_indexer_dtype %}  --qsa-indexer-dtype {{ sglang.qsa_indexer_dtype }} \
+{% endif %}{% if sglang.linear_attn_prefill_backend %}  --linear-attn-prefill-backend {{ sglang.linear_attn_prefill_backend }} \
+{% endif %}{% if sglang.linear_attn_decode_backend %}  --linear-attn-decode-backend {{ sglang.linear_attn_decode_backend }} \
+{% endif %}{% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
 {% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \
 {% endif %}{% if sglang.attention_backend %}  --attention-backend {{ sglang.attention_backend }} \
 {% endif %}{% if sglang.tool_call_parser %}  --tool-call-parser {{ sglang.tool_call_parser }} \
@@ -241,9 +249,11 @@ sglang serve \
 {% if sglang.speculative.draft_model_path %}  --speculative-draft-model-path {{ sglang.speculative.draft_model_path }} \
 {% endif %}{% if sglang.speculative.draft_model_quantization %}  --speculative-draft-model-quantization {{ sglang.speculative.draft_model_quantization }} \
 {% endif %}{% if sglang.speculative.num_draft_tokens %}  --speculative-num-draft-tokens {{ sglang.speculative.num_draft_tokens }} \
+{% endif %}{% if sglang.speculative.dflash_block_size %}  --speculative-dflash-block-size {{ sglang.speculative.dflash_block_size }} \
 {% endif %}{% if sglang.speculative.num_steps %}  --speculative-num-steps {{ sglang.speculative.num_steps }} \
 {% endif %}{% if sglang.speculative.eagle_topk %}  --speculative-eagle-topk {{ sglang.speculative.eagle_topk }} \
 {% endif %}{% if sglang.speculative.draft_kv_cache_dtype %}  --speculative-draft-kv-cache-dtype {{ sglang.speculative.draft_kv_cache_dtype }} \
+{% endif %}{% if sglang.speculative.use_block_verification %}  --speculative-use-block-verification \
 {% endif %}{% endif %}{% if sglang.log_requests %}  --log-requests --log-requests-level {{ sglang.log_requests_level | default(2) }} \
 {% endif %}{% if sglang.enable_metrics %}  --enable-metrics{% if sglang.enable_cache_report %} --enable-cache-report{% endif %}
 {% else %}{% endif %}

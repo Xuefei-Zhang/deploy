@@ -1,0 +1,152 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-qwen4-nvfp4-prod: SGLang + Qwen4-35B-A3B-NVFP4 + DFlash2
+#
+# Target: /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 (43.7 GiB,
+#   RadixArk NVFP4 W4A4 routed experts + FP8 PLE + BF16 attn/shared/MTP/vision)
+# Draft:  /home/xuefeiz2/models/Qwen4-35B-A3B-Dflash2 (754 MB, BF16 DFlash2)
+# Venv:   dedicated ~/deploy/sglang-qwen4-nvfp4-prod/.venv
+#         (sglang PR #55182 worktree, torch 2.14.1+cu130, flashinfer 0.7.4)
+#
+# Hardware constraints (RTX PRO 6000 Blackwell 96 GiB VRAM / 30 GiB RAM):
+#  - --no-ple-offload-embedding is CRITICAL: keeps the ~19 GiB FP8 PLE
+#    n-gram table resident in GPU VRAM (default for bf16 dtype on CUDA
+#    offloads PLE to CPU pinned RAM, which OOMs/thrashes 30 GiB host RAM).
+#  - --speculative-draft-kv-cache-dtype bf16 is required for DFlash2
+#    CUDA graph capture on Blackwell.
+#  - CUDA_HOME=/usr/local/cuda + LIBRARY_PATH=/usr/local/cuda/lib64 are
+#    required so SM120 JIT kernels link against -lcudart.
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-qwen4-nvfp4-prod
+folder: sglang-qwen4-nvfp4-prod
+description: SGLang with Qwen4-35B-A3B-NVFP4 (hybrid GDN + QSA + PLE) + DFlash2, alias Qwen3.6-27B-FP8
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen4-35B-A3B-NVFP4
+  path: /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 --host 0.0.0.0 --port 9070 "
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: sglang-qwen4-nvfp4
+  cli_name: sglang_qwen4_nvfp4
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: sglang
+  venv: /home/xuefeiz2/deploy/sglang-qwen4-nvfp4-prod/.venv
+  cuda_home: /usr/local/cuda
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    CUDA_HOME: /usr/local/cuda
+    LIBRARY_PATH: /usr/local/cuda/lib64
+    OTEL_SERVICE_NAME: sglang-qwen4-nvfp4
+    # 30 GiB RAM host: cap BLAS/OpenMP threads and serialize JIT builds
+    OMP_NUM_THREADS: "2"
+    MKL_NUM_THREADS: "2"
+    MAX_JOBS: "1"
+  systemd_extra:
+    StandardOutput: "append:/home/xuefeiz2/deploy/logs/sglang-qwen4-nvfp4/serve.log"
+    StandardError: "append:/home/xuefeiz2/deploy/logs/sglang-qwen4-nvfp4/serve.log"
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+  mem_fraction_static: 0.85
+  context_length: 262144
+  no_ple_offload_embedding: true
+  qsa_indexer_dtype: fp8_e4m3
+  linear_attn_prefill_backend: flashinfer
+  linear_attn_decode_backend: flashinfer
+  mamba_ssm_dtype: bfloat16
+  tool_call_parser: qwen4
+  reasoning_parser: qwen4
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 8192
+  cuda_graph_max_bs_decode: 8
+  disable_prefill_cuda_graph: true
+  disable_flashinfer_autotune: true
+  watchdog_timeout: 900
+  log_requests: true
+  log_requests_level: 2
+  enable_metrics: true
+  enable_cache_report: true
+  speculative:
+    algorithm: DFLASH
+    draft_model_path: /home/xuefeiz2/models/Qwen4-35B-A3B-Dflash2
+    dflash_block_size: 8
+    draft_kv_cache_dtype: bf16
+    use_block_verification: true
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 600
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ───────────────
+
+fail_safe:
+  enabled: true
+  restore_service: sglang-coder390-mixed
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: Basic single-turn chat
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE streaming output
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true
+
+    - name: reasoning-basic
+      description: Thinking mode with clean answer separation
+      max_tokens: 1024
+      messages:
+        - role: user
+          content: What is 17 * 23? Answer with just the number.
+      expect:
+        non_empty: true

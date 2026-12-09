@@ -1,0 +1,84 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-qwen4-nvfp4-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: sglang-qwen4-nvfp4-prod
+description: SGLang with Qwen4-35B-A3B-NVFP4 (hybrid GDN + QSA + PLE) + DFlash2, alias Qwen3.6-27B-FP8
+
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: sglang
+      check: "sglang version"
+      hint: "Install sglang: pip install sglang"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: sglang
+  model_path: /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4
+  port: 9070
+  venv: /home/xuefeiz2/deploy/sglang-qwen4-nvfp4-prod/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  proxy:
+    enabled: true
+    type: litellm
+  args:
+    tp-size: 1
+    mem-fraction-static: 0.85
+    context-length: 262144
+    tool-call-parser: qwen4
+    schedule-policy: fcfs
+    max-running-requests: 8
+  timeout_seconds: 600
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: Basic single-turn chat
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 500
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE streaming output
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 200
+        stream: true
+      expect:
+        non_empty: true
+
+    - name: reasoning-basic
+      description: Thinking mode with clean answer separation
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: What is 17 * 23? Answer with just the number.
+        max_tokens: 1024
+      expect:
+        non_empty: true
+
+
+offload:
+  stop_systemd_service: sglang-qwen4-nvfp4
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 --host 0.0.0.0 --port 9070 "
+
+fail_safe:
+  enabled: true
+  stop_systemd_service: sglang-coder390-mixed
+  stop_force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 --host 0.0.0.0 --port 9070 "
+  restore_systemd_service: sglang-coder390-mixed
+  restore_wait_seconds: 180
