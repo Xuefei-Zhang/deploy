@@ -18,9 +18,10 @@ REPO_ROOT="$(cd "$(dirname "$0")"/.. && pwd)"
 BACKEND_PORT=9070
 PROXY_PORT=15721
 # 9070 开机默认模型 (单占用者)。换默认模型时只需改这里。
-# 2026-08-27: vllm_fp8 -> qwen38_fp8 (Qwen3.8-27B-FP8 成为开机默认,
-# 对外 served name 仍为 Qwen3.6-27B-FP8)
-DEFAULT_MODEL_CLI="${DEFAULT_MODEL_CLI:-sglang_coder390_mixed}"
+# 2026-08-27: vllm_fp8 -> qwen38_fp8 -> 2026-10-15: sglang_coder390_mixed
+# 2026-12-09: sglang_coder390_mixed -> sglang_qwen4_nvfp4 (Qwen4-35B-A3B-NVFP4 +
+# DFlash2 成为开机默认, 对外 served name 仍为 Qwen3.6-27B-FP8)
+DEFAULT_MODEL_CLI="${DEFAULT_MODEL_CLI:-sglang_qwen4_nvfp4}"
 CHECK_ONLY=false
 
 while [[ $# -gt 0 ]]; do

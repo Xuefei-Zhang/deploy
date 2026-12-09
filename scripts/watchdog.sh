@@ -87,9 +87,10 @@ set_desired_state() {
 get_desired_model() {
     # Which model CLI to restore. Defaults to the boot-default model when the
     # recorded file is missing or holds an unknown name.
-    # 2026-10-15: qwen38_fp8 -> sglang_coder390_mixed (Coder390 NVFP4 成为开机默认,
-    # 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致; 换默认模型时两处都要改)
-    local DEFAULT_MODEL="sglang_coder390_mixed"
+    # 2026-10-15: qwen38_fp8 -> sglang_coder390_mixed
+    # 2026-12-09: sglang_coder390_mixed -> sglang_qwen4_nvfp4 (Qwen4-35B-A3B-NVFP4 +
+    # DFlash2 成为开机默认, 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致)
+    local DEFAULT_MODEL="sglang_qwen4_nvfp4"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
         local m known k
         m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
