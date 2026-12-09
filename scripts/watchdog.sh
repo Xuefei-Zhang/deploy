@@ -47,7 +47,7 @@ LOG_FILE="/tmp/deploy-watchdog.log"
 # recorded in CURRENT_MODEL_FILE. Hardcoding-only here caused the
 # 2026-10-15 incident (sglang_coder390_mixed unknown -> silent restore of
 # the boot default over a live coder390 load).
-KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_coder390_1m sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
+KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_coder390_1m sglang_qwen4_nvfp4 sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
 
 # Parse arguments
 MODE="run"
@@ -224,7 +224,7 @@ model_unit_loading() {
 
     for unit in vllm-fp8 vllm-qwen38 vllm-qwen38-fp8 vllm-qwopus vllm-qwen35b \
                 sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
-                sglang-coder390-mixed sglang-coder390-1m; do
+                sglang-coder390-mixed sglang-coder390-1m sglang-qwen4-nvfp4; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
         [[ "$st" == "active" || "$st" == "activating" ]] || continue
         enter_us=$(systemctl --user show -p ActiveEnterTimestampMonotonic \

@@ -356,3 +356,33 @@ profiles:
       tool-call-parser: qwen3_coder
       reasoning-parser: qwen3
       moe-strategy: auto
+
+  # ── 12. Qwen4-35B-A3B-NVFP4 + DFlash2 (SGLang, 专用 .venv) ──
+  sglang-qwen4-nvfp4-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4
+    port: 9070
+    systemd_service: sglang-qwen4-nvfp4
+    start_script: ~/deploy/sglang-qwen4-nvfp4-prod/sglang_qwen4_nvfp4
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 --host 0.0.0.0 --port 9070 "
+    venv: ~/deploy/sglang-qwen4-nvfp4-prod/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.85
+      context-length: 262144
+      no-ple-offload-embedding: true
+      qsa-indexer-dtype: fp8_e4m3
+      linear-attn-prefill-backend: flashinfer
+      linear-attn-decode-backend: flashinfer
+      mamba-ssm-dtype: bfloat16
+      tool-call-parser: qwen4
+      reasoning-parser: qwen4
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 8192
+      speculative-algorithm: DFLASH
+      speculative-draft-model-path: /home/xuefeiz2/models/Qwen4-35B-A3B-Dflash2
+      speculative-dflash-block-size: 8
+      speculative-draft-kv-cache-dtype: bf16
+      speculative-use-block-verification: true

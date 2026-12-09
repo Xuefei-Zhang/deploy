@@ -30,7 +30,11 @@ guard_port9070() {
 
     # Check known deployment patterns — match model PATH, not served-model-name
     # (Qwopus also serves as Qwen3.6-27B-FP8, so check Qwopus first)
-    if echo "$cmdline" | grep -q "Qwopus"; then
+    if echo "$cmdline" | grep -q "Qwen4-35B-A3B-NVFP4"; then
+        echo "BLOCKED: port 9070 is occupied by sglang-qwen4-nvfp4-prod (PID $pid)"
+    elif echo "$cmdline" | grep -q "Coder390-EfficientThink"; then
+        echo "BLOCKED: port 9070 is occupied by sglang-coder390-mixed-prod (PID $pid)"
+    elif echo "$cmdline" | grep -q "Qwopus"; then
         echo "BLOCKED: port 9070 is occupied by qwopus-prod (PID $pid)"
     elif echo "$cmdline" | grep -q "nvfp4-prod\|Qwen3.6-27B-NVFP4"; then
         echo "BLOCKED: port 9070 is occupied by nvfp4-prod (PID $pid)"
