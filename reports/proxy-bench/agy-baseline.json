@@ -1,0 +1,196 @@
+{
+  "started_at": "2026-12-11T09:53:57+00:00",
+  "proxy": "http://127.0.0.1:7890",
+  "network": {
+    "at": "2026-12-11T09:53:57+00:00",
+    "proxy": "http://127.0.0.1:7890",
+    "probes": [
+      {
+        "probe": "openai-models",
+        "url": "https://api.openai.com/v1/models",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.7e-05,
+        "tcp_s": 0.000122,
+        "tls_s": 0.357897,
+        "ttfb_s": 0.673757,
+        "total_s": 0.673792,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "chatgpt-backend",
+        "url": "https://chatgpt.com/backend-api/me",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.6e-05,
+        "tcp_s": 9e-05,
+        "tls_s": 0.315624,
+        "ttfb_s": 0.672855,
+        "total_s": 0.672887,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "antigravity",
+        "url": "https://antigravity.google/",
+        "ok": true,
+        "http": 200,
+        "dns_s": 1.6e-05,
+        "tcp_s": 7.7e-05,
+        "tls_s": 0.358009,
+        "ttfb_s": 0.649716,
+        "total_s": 1.502143,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "generativelanguage",
+        "url": "https://generativelanguage.googleapis.com/",
+        "ok": true,
+        "http": 404,
+        "dns_s": 1.6e-05,
+        "tcp_s": 6.7e-05,
+        "tls_s": 0.326546,
+        "ttfb_s": 0.626307,
+        "total_s": 0.626325,
+        "remote_ip": "127.0.0.1"
+      }
+    ]
+  },
+  "antigravity": {
+    "backend": "antigravity",
+    "node": "🇺🇸 1x 美国 08",
+    "turns": [
+      {
+        "backend": "antigravity",
+        "wall_s": 14.864,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T09:54:15+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2058,
+          "output_tokens": 161,
+          "thinking_tokens": 151,
+          "cache_read_tokens": 16616,
+          "total_tokens": 2219
+        },
+        "input_tok_s": 138.5,
+        "decode_tok_s": 10.8
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 14.95,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T09:54:31+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2053,
+          "output_tokens": 339,
+          "thinking_tokens": 328,
+          "cache_read_tokens": 16624,
+          "total_tokens": 2392
+        },
+        "input_tok_s": 137.3,
+        "decode_tok_s": 22.7
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 14.154,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T09:54:46+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2203,
+          "output_tokens": 155,
+          "thinking_tokens": 145,
+          "cache_read_tokens": 16474,
+          "total_tokens": 2358
+        },
+        "input_tok_s": 155.6,
+        "decode_tok_s": 11.0
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 14.1,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T09:55:02+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2202,
+          "output_tokens": 251,
+          "thinking_tokens": 241,
+          "cache_read_tokens": 16479,
+          "total_tokens": 2453
+        },
+        "input_tok_s": 156.2,
+        "decode_tok_s": 17.8
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 14.093,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T09:55:17+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2052,
+          "output_tokens": 203,
+          "thinking_tokens": 193,
+          "cache_read_tokens": 16628,
+          "total_tokens": 2255
+        },
+        "input_tok_s": 145.6,
+        "decode_tok_s": 14.4
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 67.154,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 5,
+        "at": "2026-12-11T09:56:25+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 16767,
+          "output_tokens": 36,
+          "thinking_tokens": 33,
+          "cache_read_tokens": 16637,
+          "total_tokens": 16803
+        },
+        "input_tok_s": 249.7,
+        "decode_tok_s": 0.5
+      }
+    ]
+  },
+  "summary": [
+    {
+      "backend": "antigravity",
+      "node": "🇺🇸 1x 美国 08",
+      "turns_total": 6,
+      "turns_ok": 6,
+      "failures": [],
+      "wall_s": {
+        "min": 14.093,
+        "median": 14.51,
+        "max": 67.154
+      },
+      "decode_tok_s": {
+        "min": 0.5,
+        "median": 12.7,
+        "max": 22.7
+      },
+      "input_tok_s": {
+        "min": 137.3,
+        "median": 150.6,
+        "max": 249.7
+      }
+    }
+  ]
+}

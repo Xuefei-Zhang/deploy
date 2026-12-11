@@ -1,0 +1,142 @@
+{
+  "started_at": "2026-12-11T09:59:54+00:00",
+  "proxy": "http://127.0.0.1:7890",
+  "network": {
+    "at": "2026-12-11T09:59:56+00:00",
+    "proxy": "http://127.0.0.1:7890",
+    "probes": [
+      {
+        "probe": "openai-models",
+        "url": "https://api.openai.com/v1/models",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.7e-05,
+        "tcp_s": 8.9e-05,
+        "tls_s": 0.298681,
+        "ttfb_s": 0.586873,
+        "total_s": 0.586902,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "chatgpt-backend",
+        "url": "https://chatgpt.com/backend-api/me",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.4e-05,
+        "tcp_s": 7.3e-05,
+        "tls_s": 0.296717,
+        "ttfb_s": 0.619419,
+        "total_s": 0.619447,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "antigravity",
+        "url": "https://antigravity.google/",
+        "ok": false,
+        "http": 0,
+        "dns_s": 1.6e-05,
+        "tcp_s": 8.2e-05,
+        "tls_s": 0.0,
+        "ttfb_s": 0.0,
+        "total_s": 10.747162,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "generativelanguage",
+        "url": "https://generativelanguage.googleapis.com/",
+        "ok": true,
+        "http": 404,
+        "dns_s": 1.7e-05,
+        "tcp_s": 7.9e-05,
+        "tls_s": 0.31176,
+        "ttfb_s": 0.579316,
+        "total_s": 0.579333,
+        "remote_ip": "127.0.0.1"
+      }
+    ]
+  },
+  "antigravity": {
+    "backend": "antigravity",
+    "node": "🇸🇬 2x 新加坡 01",
+    "turns": [
+      {
+        "backend": "antigravity",
+        "wall_s": 12.335,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T10:00:21+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2207,
+          "output_tokens": 160,
+          "thinking_tokens": 146,
+          "cache_read_tokens": 16468,
+          "total_tokens": 2367
+        },
+        "input_tok_s": 178.9,
+        "decode_tok_s": 13.0
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 12.769,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T10:00:35+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2051,
+          "output_tokens": 171,
+          "thinking_tokens": 157,
+          "cache_read_tokens": 16626,
+          "total_tokens": 2222
+        },
+        "input_tok_s": 160.6,
+        "decode_tok_s": 13.4
+      },
+      {
+        "backend": "antigravity",
+        "wall_s": 17.318,
+        "timed_out": false,
+        "rc": 0,
+        "chunks": 1,
+        "at": "2026-12-11T10:00:53+00:00",
+        "status": "SUCCESS",
+        "usage": {
+          "input_tokens": 2051,
+          "output_tokens": 153,
+          "thinking_tokens": 143,
+          "cache_read_tokens": 16631,
+          "total_tokens": 2204
+        },
+        "input_tok_s": 118.4,
+        "decode_tok_s": 8.8
+      }
+    ]
+  },
+  "summary": [
+    {
+      "backend": "antigravity",
+      "node": "🇸🇬 2x 新加坡 01",
+      "turns_total": 3,
+      "turns_ok": 3,
+      "failures": [],
+      "wall_s": {
+        "min": 12.335,
+        "median": 12.77,
+        "max": 17.318
+      },
+      "decode_tok_s": {
+        "min": 8.8,
+        "median": 13.0,
+        "max": 13.4
+      },
+      "input_tok_s": {
+        "min": 118.4,
+        "median": 160.6,
+        "max": 178.9
+      }
+    }
+  ]
+}
