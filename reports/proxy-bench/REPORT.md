@@ -3,6 +3,8 @@
 > 日期：2026-12-11 · 代理：Clash Verge (verge-mihomo) mixed-port `127.0.0.1:7890`，
 > mihomo REST API `127.0.0.1:9090` · 订阅：狗狗加速（57 节点，主要 AnyTLS）
 > 工具：`scripts/proxy-llm-bench.py`（三层：L1 网络探针 / L2 短请求 / L3 长 prompt）
+> 被测后端：**Google Antigravity（agy CLI → Gemini 4 Neon，端点 daily-cloudcode-pa.googleapis.com）**
+> 与 OpenAI Codex（gpt-6.2-sol，被账号 USAGE_LIMIT 挡住）。**不涉及本机 9070 的本地模型。**
 > 原则：和 perfcheck 一样，**没有数据不下结论**。拿不到 usage 的轮次只记耗时，不编造速率。
 
 ---
@@ -35,9 +37,18 @@
 
 ---
 
-## 2. L2 短请求：三个节点对比（Antigravity 后端）
+## 2. L2 短请求：三个节点对比（Antigravity 后端 = Google）
 
-每节点 3–6 轮短 prompt（"报当前 UTC 小时"），经代理跑 `agy` CLI：
+**后端身份证据（硬证据，不是推断）**：
+- agy CLI 实际访问的端点：`daily-cloudcode-pa.googleapis.com`（Google 云端，
+  见 `~/.gemini/antigravity-cli/cli.log`）——不是本机 9070 的 sglang。
+- 模型自报身份（benchmark 轮次直接问了它）：**"I am Gemini 4 Neon (Medium)"**，
+  与 `~/.gemini/antigravity-cli/settings.json` 的 `model: "Gemini 4 Neon (Medium)"` 一致。
+- 流量走向：mihomo TUN 模式，`googleapis.com` 命中规则 `DomainSuffix -> 🚀 节点选择`，
+  即经机场节点出去（mihomo /connections 可见链路 `🇺🇸 美国 -> 漏网之鱼/节点选择`）。
+  直连与经代理都能到同一端点（国内网络可达性因线路而异，实测本机直连 connect 34ms）。
+
+每节点 3–6 轮短 prompt（报 UTC 小时 + 自报模型），经代理跑 `agy` CLI：
 
 | 节点 | 轮数 | 成功率 | wall 中位 | decode 中位 | input 中位 |
 |---|---|---|---|---|---|

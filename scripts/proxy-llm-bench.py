@@ -71,7 +71,7 @@ NETWORK_PROBES = [
     ("generativelanguage", "https://generativelanguage.googleapis.com/"),
 ]
 
-SHORT_PROMPT = "Reply with exactly one short sentence saying the current UTC hour. Nothing else."
+SHORT_PROMPT = "Reply with exactly one short sentence saying the current UTC hour. Nothing else. Also state, in the same sentence, which model you are (the exact model identifier from your system context)."
 
 # 长 prompt：用重复段落把输入撑大。~4 char/token 估算。
 LONG_PARA = (
@@ -188,6 +188,7 @@ def parse_agy_jsonl(stdout: str) -> dict:
     first_delta_t = None
     usage = {}
     status = None
+    text_parts = []
     t_start_note = None
     for line in stdout.splitlines():
         line = line.strip()
@@ -205,13 +206,19 @@ def parse_agy_jsonl(stdout: str) -> dict:
             if su.get("text_delta") and first_delta_t is None:
                 # 没有事件级时间戳，用 wall-clock 近似（见调用方说明）
                 first_delta_t = 0.0
+            if su.get("text"):
+                text_parts.append(str(su["text"]))
             if su.get("state") == "DONE" and su.get("usage"):
                 usage = su["usage"]
         if et == "result":
             status = ev.get("result", {}).get("status")
             if ev.get("result", {}).get("usage"):
                 usage = ev["result"]["usage"]
-    return {"first_delta_seen": first_delta_t is not None, "usage": usage, "status": status}
+            resp = ev.get("result", {}).get("response")
+            if resp:
+                text_parts.append(str(resp))
+    return {"first_delta_seen": first_delta_t is not None, "usage": usage, "status": status,
+            "text": " ".join(text_parts)[:300]}
 
 
 def run_agy_turn(prompt: str, timeout: float) -> dict:
@@ -280,6 +287,8 @@ def run_agy_turn(prompt: str, timeout: float) -> dict:
     }
     rec["status"] = parsed["status"] or ("TIMEOUT" if timed_out else "UNKNOWN")
     rec["usage"] = parsed["usage"]
+    if parsed.get("text"):
+        rec["reply"] = parsed["text"]  # 模型自报身份的证据（短请求轮会问它是什么模型）
     u = parsed["usage"]
     if u:
         out_tok = u.get("output_tokens", 0)
