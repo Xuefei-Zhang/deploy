@@ -1,0 +1,7 @@
+I1211 19:15:57.890641 219 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x4aa093545d94299d
+I1211 19:15:58.962564 221 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels Trace: 0x4124ef435a311243
+I1211 19:16:00.425256 309 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0xc9a97f7c879792d0
+I1211 19:16:01.443556 812 http_helpers.go:1084] Failed to make code assist backend request (https://daily-cloudcode-pa.googleapis.com/v1internal:writeTrajectoryAcls): {
+I1211 19:16:01.971622 554 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist Trace: 0x39dbf7437a73ac13
+I1211 19:16:05.370669 830 http_helpers.go:824] URL: https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse Trace: 0x7617ec64eeb40b5a ResponseID: ctsba-rwD5XZm9cP4-XRiAw
+E1211 19:16:07.077302 2258 telemetry.go:142] error recording trajectory segment analytics: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:recordTrajectoryAnalytics": context canceled

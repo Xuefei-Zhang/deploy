@@ -129,6 +129,9 @@ backend=openai-codex  turns_ok=0  failures=[USAGE_LIMIT, USAGE_LIMIT]
 | `reports/proxy-bench/agy-node-sg.json` | 新加坡01（3 短） |
 | `reports/proxy-bench/codex-recheck.json` | Codex USAGE_LIMIT 复查 |
 | `reports/proxy-bench/network.json` | L1 网络探针 |
+| `reports/proxy-bench/agy-identity-check.json` | **后端身份证据**：benchmark 轮模型自报 "Gemini 4 Neon (Medium)" |
+| `reports/proxy-bench/agy-endpoints.txt` | **后端身份证据**：agy cli.log 里的 googleapis 端点（7 条） |
+| `reports/proxy-bench/agy-model-config.txt` | **后端身份证据**：settings.json 的 model 配置 |
 
 **已知限制 / 待办**：
 1. 长 prompt 受 agy CLI 单参数 128KiB 限制，只能分块测「分块上传」，测不了「单次长 prefill」。
