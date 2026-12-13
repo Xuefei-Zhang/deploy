@@ -177,7 +177,11 @@ EOF
 }
 
 test_opencode() {
-    timeout "$AGENT_TIMEOUT" "$BIN_OPENCODE" run --pure \
+    # 2026-12-13: 去掉 --pure —— 这个 opencode 版本没有这个 flag，
+    # 旧调用直接 "Unrecognized flag: --pure" 秒退（开机时记成 "opencode: exit 1"，
+    # 看起来像模型没就绪，其实是脚本自己的锅）。--auto 自动批准权限，
+    # 无头跑的时候没人点"允许"。
+    timeout "$AGENT_TIMEOUT" "$BIN_OPENCODE" run --auto \
         -m local/Qwen3.6-27B-FP8 "$PROMPT" >"$LOG_DIR/opencode.log" 2>&1
     local rc=$?
     (( rc != 0 )) && { log "opencode: exit $rc"; return 1; }
@@ -185,7 +189,12 @@ test_opencode() {
 }
 
 test_grok() {
-    timeout "$AGENT_TIMEOUT" "$BIN_GROK" -p "$PROMPT" >"$LOG_DIR/grok.log" 2>&1
+    # 2026-12-13: grok 默认走 magpie 网关（:3425），而那个网关**没有开机服务**
+    # → 开机后 grok 默认模型是坏的（"Not signed in" → 退回 xAI 登录）。
+    # 这里显式走本地链路（~/.grok/config.toml 的 [model.local] → LiteLLM 代理），
+    # 保证 e2e 测的是"agent 能不能通过本机模型干活"，而不是"网关有没有起"。
+    LITELLM_API_KEY=sk-litellm-proxy timeout "$AGENT_TIMEOUT" \
+        "$BIN_GROK" -m local -p "$PROMPT" >"$LOG_DIR/grok.log" 2>&1
     local rc=$?
     (( rc != 0 )) && { log "grok: exit $rc"; return 1; }
     grep -q "E2E_OK" "$LOG_DIR/grok.log"
@@ -205,8 +214,12 @@ test_dsh() {
     # DeepSeek Harness one-shot headless profile over the local proxy. tsx
     # source-launch needs the harness repo as cwd and its node 24 (node:util
     # parseEnv); the overlay pins the local proxy + serving alias.
+    # 2026-12-13: `timeout 180 DEEPSEEK_API_KEY=... cmd` 是错的 ——
+    # timeout 把 "DEEPSEEK_API_KEY=sk-..." 当成了要执行的**命令名**，
+    # 于是 "failed to run command 'DEEPSEEK_API_KEY=sk-litellm-proxy':
+    # No such file or directory"（exit 127）。正确写法是用 env 前缀。
     (cd "$BIN_DSH_REPO" && timeout "$AGENT_TIMEOUT" \
-        DEEPSEEK_API_KEY=sk-litellm-proxy DSH_TELEMETRY_DISABLED=1 \
+        env DEEPSEEK_API_KEY=sk-litellm-proxy DSH_TELEMETRY_DISABLED=1 \
         "$BIN_DSH_NODE" --import tsx/esm "$BIN_DSH_BIN" \
         --profile headless --patch "$BIN_DSH_PATCH" "$PROMPT") \
         >"$LOG_DIR/dsh.log" 2>&1

@@ -380,6 +380,129 @@ vllm profile 时会慢一次）。
 
 ---
 
+## 16. 开机自动验收（`scripts/boot-verify.sh` + `systemd/deploy-boot-verify.service`）
+
+### 16.1 它解决什么
+
+重启之后"这次开机正不正常"以前只有两种查法，都不好：
+- 人坐在机器前手动进 opencode 去翻 journal —— 要人在场，而且要人自己知道该翻哪些 unit
+- 等 agent-e2e-worker 跑完只看一行 `all_pass` —— 过了不知道为什么这么快就过，挂了也不知道挂在哪
+
+现在开机后自动产出一份**带判定的报告**，推到 md-bridge，固定 URL：
+
+```
+http://100.64.62.82:8528/view/deploy-reports-boot-verify-latest
+```
+
+（固定路径 = 固定 URL，可以直接收藏；每次开机覆盖更新，另存一份带时间戳的归档。）
+
+### 16.2 它怎么"触发 opencode 去分析"
+
+opencode 支持无头单次运行：`opencode run --format json --auto -m local/Qwen3.6-27B-FP8 "<prompt>"`
+
+流程：
+```
+采集证据 → 判定 → 写报告 → 推 md-bridge
+           ↓
+     等 5 分钟（让刚启动完的内存压力回落 —— 这台机器只有 30 GiB RAM）
+           ↓
+     opencode 无头跑一遍读报告写分析 → 追加进报告 → 再推一次
+```
+
+延迟是刻意的：不等的话，opencode 会和刚起来的模型抢那点内存，
+反而把"启动后最脆弱的那段时间"搞得更糟。
+
+另外你也可以在**手机上**用 Telegram 指挥 opencode
+（`opencode-telegram.service` 开机自启），不用人在机器前。
+
+### 16.3 报告长什么样
+
+```
+## 结论：**FAIL**
+
+| 验收项 | 实测 | 期望 | 判定 |
+|---|---|---|---|
+| 开机 → 引擎可用（fired up） | 701.0 s | ≤720 s | PASS |
+| 端口开 → 真正可用 | 127 s | ≤60 s | FAIL |
+| 权重读取 | 346.81 s | ≤240 s | FAIL |
+| KV 池分配 | 108.49 s | ≤120 s | PASS |
+| 开机后 ctx_sync 有日志 | 是（改了 1 条，越界 1 条） | 有 | PASS |
+| 开机后 desired-state | running | running | PASS |
+| 代理配置本次开机重新生成 | 是 | 是 | PASS |
+| agent e2e 全量 | all_pass（本次开机产生） | all_pass | PASS |
+| 就绪前被 watchdog 回收过 | 0 次 | 0 次 | PASS |
+| swap 换入峰值 (si, 3 s 采样) | 0 页/s | <200 | PASS |
+```
+
+后面跟着完整证据：unit 启动时刻、post-start-link 日志、watchdog 事件、
+e2e 原始结果、内存/磁盘状态。
+
+---
+
+## 17. e2e 脚手架本身是坏的（2026-12-13 修正）
+
+**初稿说"4 个 agent 全部因为 freeze 窗口失败"是错的。** 逐个查日志后发现
+四个失败有四个不同的原因，而且**只有一个**跟模型有关：
+
+| agent | 初稿归因 | 真实原因 |
+|---|---|---|
+| claude | freeze 窗口 | ✅ 其实**通过了**（日志里有 E2E_OK） |
+| omp | freeze 窗口 | ✅ 其实**通过了** |
+| opencode | freeze 窗口 | ❌ `Unrecognized flag: --pure` —— 这个 opencode 版本没这个 flag，**秒退** |
+| grok | freeze 窗口 | ❌ `Not signed in` —— 默认走 magpie 网关（:3425），那网关**没有开机服务** |
+| dsh | freeze 窗口 | ❌ `timeout 180 DEEPSEEK_API_KEY=... cmd` —— `timeout` 把 `VAR=val` 当成了命令名 |
+| jcode | freeze 窗口 | ✅ **只有这个是真失败**（provider-doctor 的 chat completion 超时） |
+
+这正是 AGENTS.md 那条教训的翻版：**健康检查只看表面**。一个坏掉的测试脚手架
+报出来的"失败"，和真的失败长得一模一样。
+
+修复后实跑完整 sweep：**6/6 全 PASS**（含 jcode 的 12 项 checkpoint 全绿、
+`Verdict: READY`），且 jcode 7 秒过 —— 证明它上次确实是被冻结窗口拖死的。
+
+### 修复清单
+| 位置 | 问题 | 修法 |
+|---|---|---|
+| `agent-e2e-worker.sh` | `opencode run --pure` | 去掉 `--pure`，加 `--auto`（无头没人点"允许"） |
+| `agent-e2e-worker.sh` | grok 走已死的 magpie 网关 | 加 `~/.grok/config.toml` 的 `[model.local]` → LiteLLM 代理；e2e 用 `-m local` |
+| `agent-e2e-worker.sh` | `timeout VAR=val cmd` | 改成 `timeout N env VAR=val cmd` |
+| `agent-e2e-worker.sh` | 就绪只看端口 | 改成真发 chat 判「出词」（见 §15.2） |
+
+> grok 的 magpie 网关（:3425）**在日常使用里也是坏的** —— 它没有开机服务，
+> grok 开机后默认模型直接退回 xAI 登录。这不是 e2e 的问题，是那台机器自己的问题，
+> 本次没动（magpie 是用户自己的工具，可能需要交互式登录）。
+
+---
+
+## 18. 验收脚本被它自己的 AI 抓出 5 个测量缺陷
+
+第一版 boot-verify.sh 跑完后，我让它无头跑一遍做分析 —— **它抓出了我自己脚本的
+5 个真缺陷**，最要命的一个是**假阳性**：
+
+```
+| agent e2e 全量 | all_pass | PASS |     ← 假阳性
+```
+
+它读的是 `logs/agent-e2e/latest.json` 里的 overall，**没校验新鲜度**。
+而那个 all_pass 是上一轮（模型还热着、栈早就绪）跑出来的，日志里写着
+`Stack ready after 0s`。**一次根本没经历冷启动的运行，会报出"开机 e2e 通过"。**
+
+一个会误报绿的验收链路，比它漏掉的问题更危险。
+
+| # | 缺陷 | 修法 |
+|---|---|---|
+| 1 | **e2e 结论不校验新鲜度 → 假阳性** | 结果文件的 mtime 必须 ≥ 开机时刻（`BOOT_EPOCH`），否则判 FAIL 并标注"陈旧" |
+| 2 | markers 段 grep serve.log 正文 | serve.log 是滚动历史，里面混着 agent 工具调用引用的旧文本（实测会 grep 到几百 KB 前的 "fired up"）。改从 `load-profile.jsonl` 的结构化记录取 |
+| 3 | watchdog 段固定文案误导 | 明明打印了十几条 degradation，后面还写"以上为空 = 没干预过" → 改成按实际条数说话 |
+| 4 | 证据段混入历史记录 | `tail -3` 会把旧记录塞进证据段（判定却只取最后一条，证据与判定不一致）→ 只取本次开机的那条 |
+| 5 | 报告标题用生成时刻 | 改成开机时刻（生成时刻比开机晚十几分钟，会让人误判） |
+
+另外还修了 AI 分析本身的问题：默认输出格式带 ANSI 控制码和整个工具调用流水
+（改用 `--format json` 只取最后一条 text 事件），以及**递归套娃**
+（报告里含上一轮 AI 分析 → AI 读到自己的输出 → 1524 行套娃；
+改成报告先写干净版、AI 读干净版、分析再事后追加）。
+
+---
+
 ## 14. 现场判读（3 条命令）
 
 ```bash
