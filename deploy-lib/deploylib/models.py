@@ -63,6 +63,54 @@ def _cli_name(profile: dict, profile_id: str) -> str:
     return (profile.get("service") or {}).get("cli_name") or profile_id
 
 
+def serve_log_path(profile: dict, profile_id: str) -> Optional[str]:
+    """Where does this profile's engine write its ``serve.log``?
+
+    Authority: the unit's own ``StandardOutput`` (``engine.systemd_extra``),
+    because that is what the process actually writes to. Fall back to the
+    conventional ``logs/<folder without -prod>/serve.log``.
+
+    Single source of truth for this mapping — ``scripts/boot-load-profile.py``
+    and ``deploylib/bootphase.py`` both read the log through here, so a new
+    profile never has to be wired into two places by hand.
+    """
+    so = ((profile.get("engine") or {}).get("systemd_extra") or {}).get("StandardOutput") or ""
+    m = re.search(r"append:(\S+)", so)
+    if m:
+        return m.group(1)
+    folder = profile.get("folder") or profile_id
+    if folder.endswith("-prod"):
+        folder = folder[:-len("-prod")]
+    return str(Path(__file__).resolve().parents[2] / "logs" / folder / "serve.log")
+
+
+def boot_default_profile(models: Optional[Dict[str, dict]] = None) -> Optional[str]:
+    """Which profile does the boot start? → the model unit linked into default.target.
+
+    The boot path is the one path that does NOT go through a CLI wrapper, so it
+    cannot ask "what is running" — it has to know what *should* be running.
+    This is the mapping that says so: a model unit symlinked into
+    ``~/.config/systemd/user/default.target.wants/`` is the boot default.
+
+    Single source of truth — ``scripts/boot-load-profile.py``,
+    ``scripts/post-start-link.sh`` and ``deploylib/bootphase.py`` all read it
+    from here.
+    """
+    if models is None:
+        models = load_models()
+    wants = Path.home() / ".config" / "systemd" / "user" / "default.target.wants"
+    if not wants.is_dir():
+        return None
+    for link in sorted(wants.iterdir()):
+        if not link.name.endswith(".service"):
+            continue
+        svc = link.name[:-len(".service")]
+        for pid, prof in models.items():
+            if (prof.get("service") or {}).get("name") == svc:
+                return pid
+    return None
+
+
 def known_cli_names(models: Optional[Dict[str, dict]] = None) -> List[str]:
     """The set of model CLIs the watchdog may restore, derived from YAML.
 

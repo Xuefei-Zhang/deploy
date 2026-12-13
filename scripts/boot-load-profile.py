@@ -11,24 +11,34 @@ It never starts, stops, or touches the model. The only thing it can do wrong is
 misread a log line.
 
 Phases (SGLang reports each with an `elapsed=`):
-  main_weight   Load weight end  type=Qwen3_5…            (big weights)
-  draft_weight  Load weight end  type=DFlash2…            (draft model)
-  mem_pool      Memory pool end                                (Mamba + KV)
+  main_weight   Load weight end  type=Qwen4…            (big weights)
+  draft_weight  Load weight end  type=DFlash2…          (draft model)
+  mem_pool      Memory pool end                          (Mamba + KV)
   target_graph  Capture target verify CUDA graph end
   draft_graph   Capture draft verify CUDA graph end
-  ready         The server is fired up and ready to roll!
+  app_up        Application startup complete             (the PORT is open)
+  ready         The server is fired up and ready to roll! (TRULY usable)
 
 end_to_end = ready_ts − start_ts  (start_ts = the server_args= line)
 
-The `gap_*` fields are the dead time *between* markers — that is where boot
-slowness that SGLang does not attribute to itself hides (cold imports, memory
-pressure, IO stalls). A large `gap` with a small `elapsed` is the signature of
-contention (a training job fighting for GPU/RAM/IO), not slow weights.
+`app_up` → `ready` is the window where the port answers but the engine still
+cannot serve: warmup, `freeze_gc`, and host-memory thrash all land here.
+2026-12-13: 127 s. The `gap_*` fields are the dead time *between* markers —
+that is where boot slowness that SGLang does not attribute to itself hides
+(cold imports, memory pressure, IO stalls). A large `gap` with a small
+`elapsed` is the signature of contention (a training job fighting for
+GPU/RAM/IO), not slow weights.
+
+Which serve.log is read is derived from the profile registry (model-deploy/
+models/*.yaml), defaulting to the boot-default profile — not hardcoded.
 
 usage:
   boot-load-profile.py              record the latest boot, print table, diff vs previous
   boot-load-profile.py --all        table of every recorded boot (oldest → newest)
   boot-load-profile.py --no-save    parse + print but do not append to the history
+  boot-load-profile.py --profile ID profile whose serve.log to read (default: boot default)
+  boot-load-profile.py --log PATH   explicit serve.log to read
+  boot-load-profile.py --quiet      no stdout; exit 0 quietly when nothing is new
 """
 
 import argparse
@@ -38,9 +48,9 @@ import re
 import subprocess
 import sys
 from datetime import datetime, timezone
+from pathlib import Path
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SERVE_LOG = os.path.join(REPO_ROOT, "logs", "sglang-coder390-mixed", "serve.log")
 OUT_DIR = os.path.join(REPO_ROOT, "reports", "boot-load")
 OUT_FILE = os.path.join(OUT_DIR, "load-profile.jsonl")
 
@@ -57,11 +67,130 @@ MARKERS = [
     ("mem_pool",     "search", re.compile(r"Memory pool end\.")),
     ("target_graph", "search", re.compile(r"Capture target verify CUDA graph end\.")),
     ("draft_graph",  "search", re.compile(r"Capture draft verify CUDA graph end\.")),
+    # app_up = FastAPI says "Application startup complete" — the port is open,
+    # but the engine has NOT finished warming up yet. The gap app_up → ready is
+    # where freeze_gc / first-request stalls live (2026-12-13: 127 s).
+    ("app_up",       "search", re.compile(r"Application startup complete")),
+    # SGLang's own accounting — the most reliable single line about where the
+    # boot time went (load_weight / kv_cache_allocation / scheduler_e2e).
+    ("engine_timings","search", re.compile(r"Engine startup timings \(s\):")),
     ("ready",        "search", re.compile(r"The server is fired up and ready to roll")),
 ]
-TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] (.*)$")
+# SGLang ≥ this version prefixes its own log lines with the worker PID:
+#   [2026-12-13 09:13:22 PID14453] Load weight end. ...
+# The old regex demanded "] " right after the timestamp, so every PID-tagged
+# line was skipped and all phases came back empty (the window was still
+# detected because `start`/`ready` come from uvicorn, which has no PID).
+TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: PID\d+)?\] (.*)$")
 ELAPSED_RE = re.compile(r"elapsed=([0-9]+\.?[0-9]*)\s*s")
 AVAIL_MEM_RE = re.compile(r"avail mem=([0-9]+\.?[0-9]*)\s*GB")
+ENGINE_TIMINGS_RE = re.compile(
+    r"load_weight=([0-9]+\.?[0-9]*), "
+    r"kv_cache_allocation=([0-9]+\.?[0-9]*), "
+    r"scheduler_e2e=([0-9]+\.?[0-9]*)")
+CUDA_GRAPH_RE = re.compile(r"cuda_graph=\{(.*?)\}")
+
+
+# ── Profile-aware log resolution ───────────────────────────────────────────
+# The serve.log used to be hardcoded to the old coder390 profile, so after the
+# boot default moved to sglang-qwen4-nvfp4 the profiler silently profiled a
+# stale log — and (because of the PID bug above) an empty one. The log a
+# profile writes to is declared in its YAML (engine.systemd_extra), so read it
+# from there instead of guessing.
+
+def _profile_log_path(profile: dict, profile_id: str):
+    """Where does this profile's engine write serve.log? None if it has none.
+
+    Thin wrapper over the registry's single source of truth
+    (deploylib.models.serve_log_path) so both this script and
+    deploylib/bootphase.py agree on the mapping.
+    """
+    try:
+        sys.path.insert(0, os.path.join(REPO_ROOT, "deploy-lib"))
+        from deploylib.models import serve_log_path
+    except Exception:
+        return None
+    return serve_log_path(profile, profile_id)
+
+
+def boot_default_profile(models):
+    """The profile the boot starts → the model unit linked into default.target.
+
+    Delegates to the registry (deploylib.models.boot_default_profile) so this
+    script, deploylib/bootphase.py and scripts/post-start-link.sh all agree.
+    """
+    try:
+        sys.path.insert(0, os.path.join(REPO_ROOT, "deploy-lib"))
+        from deploylib.models import boot_default_profile as _impl
+    except Exception:
+        return None
+    return _impl(models)
+
+
+def resolve_serve_log(profile_id=None, log_path=None):
+    """Return (serve_log_path, profile_id). Path may be None if undeterminable."""
+    if log_path:
+        return log_path, profile_id
+    try:
+        sys.path.insert(0, os.path.join(REPO_ROOT, "deploy-lib"))
+        from deploylib.models import load_models
+        models = load_models()
+    except Exception as e:  # pragma: no cover - registry unreadable
+        print(f"cannot read the model registry: {e}", file=sys.stderr)
+        return None, profile_id
+    pid = profile_id or boot_default_profile(models)
+    if not pid:
+        return None, None
+    prof = models.get(pid)
+    if not prof:
+        return None, pid
+    return _profile_log_path(prof, pid), pid
+
+
+def last_ready_ts(path):
+    """Cheap check: timestamp of the newest 'fired up' line, or None.
+
+    Tails the log instead of scanning it, so the watchdog can call this every
+    30 s without re-reading a ~400 MB file.
+    """
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        return None
+    tail = 32 * 1024 * 1024
+    try:
+        with open(path, "rb") as fh:
+            if size > tail:
+                fh.seek(size - tail)
+            data = fh.read()
+    except OSError:
+        return None
+    best = None
+    for line in data.split(b"\n"):
+        m = TS_RE.match(line.decode("utf-8", "replace"))
+        if not m:
+            continue
+        if "fired up and ready to roll" in m.group(2):
+            best = m.group(1)
+    return best
+
+
+def recorded_ready_timestamps():
+    """The set of `ready` timestamps already on disk."""
+    out = set()
+    if not os.path.exists(OUT_FILE):
+        return out
+    with open(OUT_FILE) as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if rec.get("ready"):
+                out.add(rec["ready"])
+    return out
 
 
 def parse_window(path, all_windows=False):
@@ -115,6 +244,10 @@ def parse_window(path, all_windows=False):
         phases = {"start": {"t": w["start_dt"].strftime(TS_FMT)}}
         for p, (dt, _t) in w["phases"].items():
             phases[p] = {"t": dt}
+            if p == "engine_timings":
+                # keep the raw line — build_record parses SGLang's own numbers
+                # out of it. No other phase needs the raw text.
+                phases[p]["raw"] = _t
         for p, (_dt, text) in w["phases"].items():
             el = ELAPSED_RE.search(text)
             avail = AVAIL_MEM_RE.search(text)
@@ -142,10 +275,29 @@ def build_record(start_dt, phases, aborted=False):
         "phases": {},
         "gaps": {},
     }
-    for name in ("main_weight", "draft_weight", "mem_pool", "target_graph", "draft_graph"):
+    for name in ("main_weight", "draft_weight", "mem_pool", "target_graph",
+                 "draft_graph", "app_up", "engine_timings"):
         if name in phases:
-            rec["phases"][name] = {k: v for k, v in phases[name].items() if k != "t"}
+            rec["phases"][name] = {k: v for k, v in phases[name].items()
+                                   if k not in ("t", "raw")}
             rec["phases"][name]["t"] = phases[name]["t"]
+    # SGLang's own accounting — keep it verbatim, it is the ground truth for
+    # "where did the boot time go" and costs nothing to carry along.
+    et = phases.get("engine_timings", {}).get("raw", "")
+    if et:
+        m = ENGINE_TIMINGS_RE.search(et)
+        if m:
+            rec["engine_timings"] = {
+                "load_weight": float(m.group(1)),
+                "kv_cache_allocation": float(m.group(2)),
+                "scheduler_e2e": float(m.group(3)),
+            }
+        g = CUDA_GRAPH_RE.search(et)
+        if g:
+            rec["engine_timings"]["cuda_graph"] = {
+                k.strip(): float(v) for k, v in
+                (part.split("=") for part in g.group(1).split(",") if "=" in part)
+            }
     # end-to-end: start → ready
     if "ready" in phases:
         ready_t = datetime.strptime(phases["ready"]["t"], TS_FMT)
@@ -154,9 +306,19 @@ def build_record(start_dt, phases, aborted=False):
     else:
         rec["end_to_end_s"] = None
         rec["ready"] = None
+    # port-open → really-usable. The port opens at "Application startup
+    # complete"; the engine is only truly usable at "fired up". The distance
+    # between them is the warmup/freeze_gc/thrash window (127 s on 2026-12-13).
+    if "app_up" in phases:
+        app_t = datetime.strptime(phases["app_up"]["t"], TS_FMT)
+        rec["app_up"] = phases["app_up"]["t"]
+        rec["app_up_to_ready_s"] = (
+            round((datetime.strptime(rec["ready"], TS_FMT) - app_t).total_seconds(), 1)
+            if rec.get("ready") else None
+        )
     # inter-marker dead time
     chain = ["start", "main_weight", "draft_weight", "mem_pool",
-             "target_graph", "draft_graph", "ready"]
+             "target_graph", "draft_graph", "app_up", "ready"]
     for i in range(len(chain) - 1):
         a, b = chain[i], chain[i + 1]
         g = gap(phases, a, b)
@@ -224,7 +386,8 @@ def print_table(rec):
              ("mem_pool", "draft_weight_to_mem_pool"),
              ("target_graph", "mem_pool_to_target_graph"),
              ("draft_graph", "target_graph_to_draft_graph"),
-             ("ready", "draft_graph_to_ready")]
+             ("app_up", "draft_graph_to_app_up"),
+             ("ready", "app_up_to_ready")]
     for name, gapkey in chain:
         p = rec["phases"].get(name, {})
         el = p.get("elapsed")
@@ -233,6 +396,22 @@ def print_table(rec):
         idle = round(g - el, 1) if (g is not None and el is not None) else g
         print(f"  {name:<12} {fmt(el, ' s'):>9}   {fmt(idle, ' s'):>14}")
     print(f"\n  end-to-end (start → ready): {fmt(rec.get('end_to_end_s'), ' s')}")
+    if rec.get("app_up"):
+        print(f"  port open (app_up):         {rec['app_up']}")
+        print(f"  …but really usable only at: {fmt(rec.get('ready'), '')}"
+              f"   (+{fmt(rec.get('app_up_to_ready_s'), ' s')} of warmup/freeze_gc/thrash)")
+    if rec.get("engine_timings"):
+        et = rec["engine_timings"]
+        print(f"\n  SGLang's own accounting:")
+        print(f"    load_weight          {fmt(et.get('load_weight'), ' s')}")
+        print(f"    kv_cache_allocation  {fmt(et.get('kv_cache_allocation'), ' s')}")
+        print(f"    scheduler_e2e        {fmt(et.get('scheduler_e2e'), ' s')}")
+        cg = et.get("cuda_graph") or {}
+        if cg:
+            hot = {k: v for k, v in cg.items() if v > 0}
+            if hot:
+                print(f"    cuda_graph           "
+                      + ", ".join(f"{k}={v}s" for k, v in hot.items()))
     if rec.get("gpu_free_at_ready_gb") is not None:
         print(f"  GPU free at ready:          {fmt(rec['gpu_free_at_ready_gb'], ' GB')}")
 
@@ -264,6 +443,13 @@ def main():
                     help="record only the still-loading (unclosed) window as an "
                          "abort — used by the watchdog when it kills a load mid-flight")
     ap.add_argument("--no-save", action="store_true", help="parse + print, don't append")
+    ap.add_argument("--profile", default=None,
+                    help="profile id whose serve.log to read "
+                         "(default: the boot-default profile)")
+    ap.add_argument("--log", default=None, help="explicit serve.log to read")
+    ap.add_argument("--quiet", action="store_true",
+                    help="no stdout; exit 0 quietly when there is nothing new "
+                         "to record (for the watchdog)")
     args = ap.parse_args()
 
     if args.all:
@@ -274,12 +460,26 @@ def main():
         print_all(records)
         return
 
-    if not os.path.exists(SERVE_LOG):
-        print(f"serve.log not found: {SERVE_LOG}", file=sys.stderr)
+    serve_log, profile_id = resolve_serve_log(args.profile, args.log)
+    if not serve_log:
+        print(f"cannot determine which serve.log to read "
+              f"(profile={profile_id or 'unknown'})", file=sys.stderr)
+        return 2
+    if not os.path.exists(serve_log):
+        print(f"serve.log not found: {serve_log}", file=sys.stderr)
         return 2
 
-    windows = parse_window(SERVE_LOG, all_windows=args.all_windows or args.record_abort)
+    # Fast path for the watchdog: if the newest "fired up" is already in the
+    # history, there is nothing new — don't re-parse a ~400 MB log.
+    if args.quiet:
+        newest_ready = last_ready_ts(serve_log)
+        if newest_ready is None or newest_ready in recorded_ready_timestamps():
+            return 0
+
+    windows = parse_window(serve_log, all_windows=args.all_windows or args.record_abort)
     if not windows:
+        if args.quiet:
+            return 0
         print("no load window found in serve.log", file=sys.stderr)
         return 2
 
@@ -290,10 +490,13 @@ def main():
     for start_dt, phases, closed in windows:
         rec = build_record(start_dt, phases, aborted=not closed)
         rec = annotate_contention(rec)
+        if profile_id:
+            rec["profile"] = profile_id
         records.append(rec)
 
-    for rec in records:
-        print_table(rec)
+    if not args.quiet:
+        for rec in records:
+            print_table(rec)
 
     if args.record_abort:
         # the still-loading (unclosed) window is the signature of a watchdog
@@ -321,22 +524,33 @@ def main():
         return 0
 
     if not args.no_save:
-        # keep one record per (start, aborted) so re-runs don't double-write
+        # keep one record per (profile, start, aborted) so re-runs don't
+        # double-write and two profiles sharing a start timestamp stay apart
         existing = []
         if os.path.exists(OUT_FILE):
             for line in open(OUT_FILE):
                 if line.strip():
                     existing.append(json.loads(line))
-        seen = {(r.get("start"), r.get("aborted", False)) for r in existing}
+        seen = {(r.get("profile"), r.get("start"), r.get("aborted", False))
+                for r in existing}
+        added = 0
         for rec in records:
-            if (rec.get("start"), rec.get("aborted", False)) not in seen:
+            key = (rec.get("profile"), rec.get("start"), rec.get("aborted", False))
+            if key not in seen:
                 existing.append(rec)
+                seen.add(key)
+                added += 1
         existing.sort(key=lambda r: (r.get("start", ""), r.get("aborted", False)))
         os.makedirs(OUT_DIR, exist_ok=True)
         with open(OUT_FILE, "w") as fh:
             for r in existing:
                 fh.write(json.dumps(r) + "\n")
-        print(f"\n  saved → {OUT_FILE}  ({len(existing)} records on disk)")
+        if not args.quiet:
+            print(f"\n  saved → {OUT_FILE}  ({len(existing)} records on disk)")
+        elif added:
+            print(f"[boot-load] recorded boot {records[0].get('start')} "
+                  f"({records[0].get('end_to_end_s')}s) → {OUT_FILE}",
+                  file=sys.stderr)
     return 0
 
 

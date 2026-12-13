@@ -227,7 +227,7 @@ def cmd_stop(profile_name=None):
         else:
             print("All stopped.")
 
-def cmd_status(profile_name=None):
+def cmd_status(profile_name=None, watch=False):
     defaults, profiles = load_config()
     if profile_name:
         if profile_name not in profiles:
@@ -277,12 +277,42 @@ def cmd_status(profile_name=None):
         except Exception:
             pass
         print(f"  {emoji} {name:18s}  {status:24s}  {engine:12s}  :{port}  sd={sd_state}{port_note}")
+        # 正在加载：进程在，但还远没到能干活的时候。只读 serve.log 尾部，
+        # 告诉人「卡在哪一段、还差多久」。没有这行的话，一次 12 分钟的冷启动
+        # 全程只能靠猜（2026-12-13 实况）。
+        phase_line = _boot_phase_line(name)
+        if phase_line:
+            print(f"     {phase_line}")
         if pid:
             metrics = fetch_metrics(port)
             if metrics:
                 kv, rr, rw = metrics
                 print(f"                                  KV={kv}  Running={rr}  Waiting={rw}")
     gpu_summary()
+
+
+def _boot_phase_line(profile_id):
+    """加载中的话，给一行「阶段 + 已耗时 + 预计剩余」。不是加载中就返回 None。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy-lib"))
+        from deploylib import bootphase
+        from deploylib.models import load_models, serve_log_path
+    except Exception:
+        return None
+    models = load_models()
+    prof = models.get(profile_id)
+    if not prof:
+        return None
+    log_path = serve_log_path(prof, profile_id)
+    if not log_path or not os.path.exists(log_path):
+        return None
+    try:
+        info = bootphase.read_boot_phase(log_path)
+        if not info:
+            return None
+        return bootphase.format_phase_line(info)
+    except Exception:
+        return None
 
 def cmd_list():
     defaults, profiles = load_config()
@@ -416,6 +446,8 @@ def main():
     p_stop.add_argument("--profile", "-p", default=None)
     p_status = sub.add_parser("status", help="Show status")
     p_status.add_argument("--profile", "-p", default=None)
+    p_status.add_argument("--watch", "-w", action="store_true",
+                           help="refresh every 5 s (useful while a model is loading)")
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
     p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对 / 对齐 / 预览")
@@ -465,7 +497,17 @@ def main():
     elif args.command == "stop":
         cmd_stop(args.profile)
     elif args.command == "status":
-        cmd_status(args.profile)
+        if getattr(args, "watch", False):
+            try:
+                while True:
+                    sys.stdout.write("\033[2J\033[H")   # 清屏 + 回顶
+                    sys.stdout.flush()
+                    cmd_status(args.profile)
+                    time.sleep(5)
+            except KeyboardInterrupt:
+                pass
+        else:
+            cmd_status(args.profile)
     elif args.command == "list":
         cmd_list()
     elif args.command == "init":

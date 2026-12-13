@@ -40,6 +40,11 @@ DESIRED_STATE_FILE="/tmp/.deploy-desired-state"
 CURRENT_MODEL_FILE="/tmp/.deploy-current-model"
 WATCHDOG_PID_FILE="/tmp/.deploy-watchdog.pid"
 LOG_FILE="/tmp/deploy-watchdog.log"
+# 开机加载窗口的观测记录。boot-load-profile.py 只在「有新的 ready 标记」时才
+# 真正解析日志，否则走快速路径静默退出，所以每 30 s 调一次几乎不花钱。
+BOOT_PROFILE_LOG="/tmp/deploy-boot-profile.log"
+BOOT_PROFILE_PID=""
+BOOT_PROFILE_PID_MODEL=""
 # FALLBACK list of model CLIs the watchdog may restore. The authoritative
 # list is YAML-derived at runtime (deploylib.models.known_cli_names); this
 # array is only consulted when that import fails. The currently-running
@@ -89,7 +94,7 @@ get_desired_model() {
     # recorded file is missing or holds an unknown name.
     # 2026-10-15: qwen38_fp8 -> sglang_coder390_mixed
     # 2026-12-09: sglang_coder390_mixed -> sglang_qwen4_nvfp4 (Qwen4-35B-A3B-NVFP4 +
-    # DFlash2 成为开机默认, 与 model-ready-check.sh 的 DEFAULT_MODEL_CLI 保持一致)
+    # DFlash2 成为开机默认)
     local DEFAULT_MODEL="sglang_qwen4_nvfp4"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
         local m known k
@@ -173,6 +178,51 @@ record_current_model() {
             log "Current model recorded: $m"
         fi
     fi
+}
+
+# ── Boot-window observation ────────────────────────────────────────────────
+#
+# 每次开机都往 reports/boot-load/load-profile.jsonl 记一条「这一轮启动各阶段
+# 花了多久」。这条链路以前是断的，有两个独立的原因：
+#
+#   1. boot-load-profile.py 的 serve.log 路径写死成旧的 coder390 profile，
+#      开机默认换成 sglang-qwen4-nvfp4 之后就一直在profile一份陈年日志；
+#   2. SGLang 新版给自己的日志行加了 " PID12345" 前缀，而解析器的正则要求
+#      时间戳后面紧跟 "] "，于是所有带 PID 的行全被跳过 —— 窗口能认出来，
+#      但 6 个中间阶段全是空的。
+#
+# 两个都已经修在 scripts/boot-load-profile.py 里（profile 感知 + PID 容忍）。
+# 这里负责在每次加载真正完成（引擎打出 "fired up"）之后把它记下来。
+
+current_profile_id() {
+    # CLI 名 → profile id（profile 的 YAML 里 service.cli_name 是权威）
+    local cli="$1"
+    python3 -c "
+import sys
+sys.path.insert(0, '$REPO_ROOT/deploy-lib')
+from deploylib.models import load_models
+for pid, prof in load_models().items():
+    if (prof.get('service') or {}).get('cli_name') == '$cli':
+        print(pid)
+        break
+" 2>/dev/null
+}
+
+record_boot_profile() {
+    # 记录当前链路的这一轮加载窗口。幂等：profiler 自己判断「有没有新记录」，
+    # 没有就静默退出；所以这里可以每轮巡检都调。
+    local cli pid
+    cli=$(detect_current_model) || return 0
+    [[ -n "$cli" ]] || return 0
+
+    if [[ "$cli" != "$BOOT_PROFILE_PID_MODEL" ]]; then
+        BOOT_PROFILE_PID_MODEL="$cli"
+        BOOT_PROFILE_PID=$(current_profile_id "$cli")
+    fi
+    [[ -n "$BOOT_PROFILE_PID" ]] || return 0
+
+    python3 "${REPO_ROOT}/scripts/boot-load-profile.py" --quiet \
+        --profile "$BOOT_PROFILE_PID" >>"$BOOT_PROFILE_LOG" 2>&1 || true
 }
 
 # ── Health Checks ──
@@ -393,6 +443,8 @@ run_watchdog() {
             backend_ok=true
             # Learn which model is actually running (updates only on change)
             record_current_model
+            # …and keep the boot-window measurement alive (idempotent, cheap)
+            record_boot_profile
         fi
 
         if check_proxy; then
