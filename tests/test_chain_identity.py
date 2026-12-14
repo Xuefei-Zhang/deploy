@@ -25,6 +25,7 @@
 运行： python3 -m pytest tests/test_chain_identity.py -v
 """
 
+import json
 import os
 import re
 import sys
@@ -82,6 +83,8 @@ def _is_serve_start(stripped):
     tokens = s.split()
     if not tokens:
         return False
+    if tokens[0].strip('"').endswith("/bin/basalt") and tokens[1:3] == ["serve", "--config"]:
+        return True
     return tokens[0].strip("\"'").endswith("llama-server")
 
 
@@ -110,6 +113,12 @@ def serve_cmdline(folder):
     joined = " ".join(part.rstrip("\\").strip() for part in block)
     joined = joined.replace('"', "").replace("'", "")
     joined = re.sub(r"^exec\s+", "", joined)  # 真实进程没有 exec 前缀
+    if "/bin/basalt serve --config " in joined:
+        # The server execs Python and spawns the native --serve worker.
+        binary, config = joined.split(" serve --config ", 1)
+        with open(os.path.join(ROOT, folder, os.path.basename(config))) as f:
+            model = json.load(f)["models"][0]
+        return f"{binary} --serve --model {model['model']} --kv {model['kv']}"
     return re.sub(r"\s+", " ", joined).strip()
 
 

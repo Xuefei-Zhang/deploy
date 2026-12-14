@@ -622,6 +622,8 @@ def build_llama_command(config: DeployConfig) -> list[str]:
 
 def build_deploy_command(config: DeployConfig) -> list[str]:
     """根据 engine 类型构建部署命令"""
+    if config.engine == "basalt":
+        return ["bash", config.args["start-script"]]
     if config.engine == "llama-server":
         return build_llama_command(config)
     elif config.engine == "vllm":
@@ -735,7 +737,7 @@ def start_proxy(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
         return None, f"Unknown proxy type: {proxy_type}"
 
 
-def wait_for_model(port: int, timeout: int, label: str = "model") -> tuple[bool, str]:
+def wait_for_model(port: int, timeout: int, label: str = "model", engine: str = "") -> tuple[bool, str]:
     """等待模型服务就绪，通过轮询 /v1/models。"""
     import urllib.request
     start_ts = time.time()
@@ -743,7 +745,12 @@ def wait_for_model(port: int, timeout: int, label: str = "model") -> tuple[bool,
         try:
             req = urllib.request.Request(f"http://localhost:{port}/v1/models", method="GET")
             with urllib.request.urlopen(req, timeout=5) as resp:
-                if resp.status == 200:
+                ready = resp.status == 200
+                if ready and engine == "basalt":
+                    ready = any(m.get("owned_by") == "basalt" and
+                                (m.get("status") or {}).get("value") == "loaded"
+                                for m in json.load(resp).get("data", []))
+                if ready:
                     elapsed = int(time.time() - start_ts)
                     return True, f"{label} ready on :{port} in {elapsed}s"
         except Exception:
@@ -976,7 +983,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
 
             # 2.1 Verify model is already running
             model_port = config.deploy.port
-            model_ready, model_msg = wait_for_model(model_port, 30, label="model")
+            model_ready, model_msg = wait_for_model(model_port, 30, label="model", engine=config.deploy.engine)
             if not model_ready:
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=f"Model not responding on port {model_port}: {model_msg}",
@@ -1017,7 +1024,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
 
             # 2.3 Wait for model ready (track duration)
             startup_start = time.time()
-            ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds)
+            ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds, engine=config.deploy.engine)
             if not ready:
                 cleanup_process(model_process)
                 return StepResult(step=2, name="e2e_test", passed=False,

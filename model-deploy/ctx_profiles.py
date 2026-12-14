@@ -29,6 +29,7 @@ SERVER_CTX = {
     "sglang": ("sglang", "context_length"),
     "llama-server": ("llama_server", "ctx_size"),
     "freetoken": ("freetoken", "max_seq_len_override"),
+    "basalt": ("basalt", "max-context"),
 }
 
 

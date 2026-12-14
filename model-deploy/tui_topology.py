@@ -223,6 +223,12 @@ def check_vllm_health():
         result["models"] = [m.get("id", "") for m in models]
         if models:
             alias = models[0].get("id", "unknown")
+            if models[0].get("owned_by") == "basalt":
+                loaded = (models[0].get("status") or {}).get("value") == "loaded"
+                result.update(engine="basalt", ok=loaded,
+                              detail=f"Basalt (alias {alias})",
+                              error="" if loaded else "Basalt model not loaded")
+                return result
             root = models[0].get("root") or ""
             real = Path(root).name if root else ""
             result["real_model"] = real

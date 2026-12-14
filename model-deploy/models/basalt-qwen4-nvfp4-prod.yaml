@@ -1,0 +1,70 @@
+id: basalt-qwen4-nvfp4-prod
+folder: basalt-qwen4-nvfp4-prod
+description: Basalt Qwen4-35B-A3B NVFP4 with DFlash2, INT8 KV and direct PLE reads
+
+model:
+  display_name: Qwen4-35B-A3B-NVFP4
+  path: /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+  served_name: Qwen3.6-27B-FP8
+  # The HTTP parent has only --config. The native worker owns the model.
+  pgrep_pattern: "basalt --serve --model /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt "
+
+service:
+  name: basalt-qwen4-nvfp4
+  cli_name: basalt_qwen4_nvfp4
+
+engine:
+  type: basalt
+  root: /home/xuefeiz2/3rd/basalt-upstream
+  venv: /home/xuefeiz2/3rd/basalt-upstream/.venv
+  env:
+    PYTHONUNBUFFERED: "1"
+  systemd_extra:
+    StandardOutput: append:/home/xuefeiz2/deploy/logs/basalt-qwen4-nvfp4/serve.log
+    StandardError: inherit
+    TimeoutStopSec: 20s
+
+network:
+  host: 127.0.0.1
+  port: 9070
+
+# Basalt v2 model keys. The draft head and vision weights are in the same file.
+basalt:
+  gpu: "0"
+  kv: int8
+  max-context: 262144
+  max-running: 8
+  vision: dynamic
+  ple-io: direct
+  drafter: dflash2
+  spec: 8
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /health
+  metrics_prefix: ""
+
+startup:
+  timeout_seconds: 180
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: Single-turn arithmetic
+      messages:
+        - role: user
+          content: Calculate 17 times 23. Reply with only the integer.
+      max_tokens: 512
+      expect:
+        non_empty: true
+    - name: streaming
+      description: Stream a short answer
+      messages:
+        - role: user
+          content: Count from 1 to 5.
+      stream: true
+      max_tokens: 512
+      expect:
+        non_empty: true

@@ -1,0 +1,13 @@
+{
+  "name": "BASALT + Qwen4-35B-A3B-NVFP4",
+  "engine": "basalt",
+  "model": "Qwen4-35B-A3B-NVFP4",
+  "model_path": "/home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt",
+  "model_type": "file",
+  "port": 9070,
+  "proxy_port": 15721,
+  "proxy_type": "litellm",
+  "health_endpoint": "/health",
+  "metrics_prefix": "",
+  "description": "Basalt Qwen4-35B-A3B NVFP4 with DFlash2, INT8 KV and direct PLE reads"
+}

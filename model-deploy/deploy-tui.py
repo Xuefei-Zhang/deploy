@@ -419,7 +419,7 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
         v_models = ", ".join(vv.get("models") or []) or "(none)"
         v_detail = vv.get("detail", "") or vv.get("error", "")
         v_attr = curses.color_pair(7) | curses.A_BOLD if vv.get("ok") else curses.color_pair(8) | curses.A_BOLD
-        pr(y, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
+        pr(y, f"    [{v_status}] Inference Backend (:9070) — {v_detail}", v_attr)
         y += 1
         pr(y, f"           Models: {v_models}")
         y += 1
@@ -763,6 +763,11 @@ def refresh_status(profiles, defaults):
             continue
         port = st["port"]
         ok, _data, err = check_http_health(f"http://localhost:{port}/v1/models", timeout=2)
+        if ok and profiles[name].get("engine") == "basalt":
+            ok = any(m.get("owned_by") == "basalt" and (m.get("status") or {}).get("value") == "loaded"
+                     for m in (_data or {}).get("data", []))
+            if not ok:
+                err = "Basalt model not loaded"
         if not ok:
             st["healthy"] = False
             st["error"] = err or "Health check failed"
@@ -1384,7 +1389,7 @@ def build_interactive_nodes(topology, gpu):
     # vLLM node
     vv = topology.get("vllm") or {}
     nodes.append({
-        "name": "vLLM",
+        "name": "Basalt" if vv.get("engine") == "basalt" else "vLLM",
         "type": "vllm",
         "ok": vv.get("ok"),
         "pending": bool(vv.get("pending")),
@@ -1832,6 +1837,15 @@ def execute_agent_action(agent, action, stdscr):
     return True, "Complete"
 
 
+def backend_action_cli():
+    """Keep Basalt resets on the selected backend, including after stop frees 9070."""
+    _, profiles = load_profiles()
+    for cfg in profiles.values():
+        if cfg.get("engine") == "basalt" and process_running(cfg.get("pgrep_pattern")):
+            return os.path.expanduser(cfg["start_script"])
+    return "vllm_fp8"
+
+
 def execute_node_action(node, action, stdscr):
     """Execute a node action with a progress overlay. Returns (success, message)."""
     h, w = stdscr.getmaxyx()
@@ -1866,14 +1880,16 @@ def execute_node_action(node, action, stdscr):
         stdscr.refresh()
 
     try:
+        if node["type"] == "vllm":
+            backend_cli = backend_action_cli()
         if action == "reset":
             if node["type"] == "vllm":
-                show_overlay("Stopping vLLM...", "")
-                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                show_overlay("Stopping backend...", "")
+                subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
                 time.sleep(3)
 
-                show_overlay("Starting vLLM...", "")
-                r = subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)
+                show_overlay("Starting backend...", "")
+                r = subprocess.run([backend_cli, "start"], capture_output=True, text=True, timeout=300)
                 if r.returncode != 0:
                     show_overlay("Start failed", r.stderr[:50], "fail")
                     time.sleep(2)
@@ -1883,13 +1899,13 @@ def execute_node_action(node, action, stdscr):
                 time.sleep(5)
                 ok = check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")[0]
                 if ok:
-                    show_overlay("Reset complete", "vLLM is healthy", "ok")
+                    show_overlay("Reset complete", "Backend is healthy", "ok")
                 else:
                     show_overlay("Reset partial", "Started but health check failed", "fail")
                     time.sleep(2)
                     return False, "Health check failed after restart"
                 time.sleep(1)
-                return True, "vLLM reset successfully"
+                return True, "Backend reset successfully"
 
             elif node["type"] == "litellm":
                 show_overlay("Regenerating config...", "")
@@ -1972,7 +1988,7 @@ def execute_node_action(node, action, stdscr):
 
         elif action == "offload":
             show_overlay("Offloading model...", "")
-            subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+            subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
             time.sleep(5)
 
             # Verify GPU memory released
@@ -1998,14 +2014,14 @@ def execute_node_action(node, action, stdscr):
 
         elif action == "close":
             if node["type"] == "vllm":
-                show_overlay("Stopping vLLM...", "")
-                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                show_overlay("Stopping backend...", "")
+                subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
                 # Update desired state
                 with open("/tmp/.deploy-desired-state", "w") as f:
                     f.write("stopped")
-                show_overlay("vLLM stopped", "", "ok")
+                show_overlay("Backend stopped", "", "ok")
                 time.sleep(1)
-                return True, "vLLM stopped"
+                return True, "Backend stopped"
 
             elif node["type"] == "litellm":
                 show_overlay("Stopping LiteLLM...", "")
@@ -2055,14 +2071,15 @@ def reset_all_overlay(stdscr):
     REPO = "/home/xuefeiz2/deploy"
 
     h, w = stdscr.getmaxyx()
+    backend_cli = backend_action_cli()
     steps = [
-        ("Stopping all services", lambda: subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)),
+        ("Stopping all services", lambda: subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)),
         ("Clearing ports", lambda: (
             subprocess.run(["fuser", "-k", f"{VLLM_PORT}/tcp"], capture_output=True, timeout=10),
             subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"], capture_output=True, timeout=10)
         )),
-        ("Starting vLLM", lambda: subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)),
-        ("Verifying vLLM health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
+        ("Starting backend", lambda: subprocess.run([backend_cli, "start"], capture_output=True, text=True, timeout=300)),
+        ("Verifying backend health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
         ("Verifying proxy health", lambda: wait_for_health(
             f"http://localhost:{LITELLM_PORT}/health",
             headers=LITELLM_HEADERS,
@@ -2131,7 +2148,7 @@ def reset_all_overlay(stdscr):
             return False, f"Error at step: {label}: {str(e)[:50]}"
 
         # For vLLM start, wait for it to load
-        if label == "Starting vLLM":
+        if label == "Starting backend":
             time.sleep(5)
 
     # Update desired state

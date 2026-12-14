@@ -1,0 +1,21 @@
+{
+  "models": [
+    {
+      "alias": "Qwen3.6-27B-FP8",
+      "drafter": "dflash2",
+      "gpu": "0",
+      "kv": "int8",
+      "max-context": 262144,
+      "max-running": 8,
+      "model": "/home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt",
+      "ple-io": "direct",
+      "spec": 8,
+      "vision": "dynamic"
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 9070
+  },
+  "version": 2
+}

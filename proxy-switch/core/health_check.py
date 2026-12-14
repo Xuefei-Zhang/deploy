@@ -17,6 +17,19 @@ class HealthResult:
     details: str
 
 
+def check_basalt(port: int = 9070, timeout: int = 5) -> HealthResult:
+    """Basalt starts HTTP before the model is loaded."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=timeout) as resp:
+            data = json.load(resp)
+        loaded = (data.get("service") == "basalt" and data.get("status") == "ok"
+                  and data.get("loaded") is True and not data.get("loading"))
+        detail = "loaded" if loaded else "not ready"
+        return HealthResult(loaded, "basalt", data, f"Basalt :{port} {detail}")
+    except (OSError, ValueError) as exc:
+        return HealthResult(False, "basalt", {}, f"Basalt :{port} unreachable: {exc}")
+
+
 def check_vllm_metrics(port: int = 9070, timeout: int = 5) -> HealthResult:
     """通过 /metrics 端点验证 vLLM 健康状态"""
     url = f"http://localhost:{port}/metrics"
@@ -49,6 +62,8 @@ def check_backend(port: int = 9070, timeout: int = 5) -> HealthResult:
     """Auto-detect engine type and health-check accordingly."""
     from core.backend_detect import detect
     info = detect(port, timeout)
+    if info.engine == "basalt":
+        return check_basalt(port, timeout)
     # Probe the right endpoint based on detected engine
     url = None
     try:
@@ -179,6 +194,8 @@ def run_all_checks(profile: str) -> list[HealthResult]:
 
     if engine == "vllm":
         results.append(check_vllm_metrics(port))
+    elif engine == "basalt":
+        results.append(check_basalt(port))
     elif engine == "llama-server":
         results.append(check_llama_server(port))
 

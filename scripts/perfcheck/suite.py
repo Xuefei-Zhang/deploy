@@ -34,10 +34,12 @@ from perfcheck import bench_serve as B
 
 # ── profile 注入（增补派工单 T3，治 G5：suite 硬编码 MODEL 不随 profile 走）──
 # 来源：model-deploy/models/*.yaml（单一事实源）。served alias 是 LiteLLM 固定
-# 别名，两个 vLLM profile 共用（AGENTS.md：alias 变更要同步 proxy 模板）。
+# 别名，多个 profile 共用（AGENTS.md：alias 变更要同步 proxy 模板）。
 # 记录里同时写 profile 与引擎实际身份：两者不一致时留下 mismatch 警告 ——
 # "框架跑在 A 链路的档位上，测的是 B 链路"必须能被发现。
 PROFILES = {
+    "basalt-qwen4-nvfp4-prod": {"model": "Qwen3.6-27B-FP8", "port": 9070,
+                                "unit": "basalt-qwen4-nvfp4.service"},
     "qwen38-fp8-prod": {"model": "Qwen3.6-27B-FP8", "port": 9070,
                         "unit": "vllm-qwen38-fp8.service"},
     "vllm-prod":       {"model": "Qwen3.6-27B-FP8", "port": 9070,
@@ -339,7 +341,7 @@ def run_suite(tier: str = "quick", fixture_name: str = FX.DEFAULT_FIXTURE,
                 1 = FAIL（出现硬失败或答错）。
 
     profile（T3，治 G5）：MODEL/PORT/unit 按 profile 注入，框架可换链路复用
-    （qwen38-fp8-prod / vllm-prod）。model 解析顺序：显式参数 > 引擎实际
+    （见 PROFILES）。model 解析顺序：显式参数 > 引擎实际
     served_alias > profile 默认（记录必须写「实际在服务的」）。引擎身份与
     profile 不一致时记录里留 mismatch 警告 —— 档位跑错链路必须能被发现。
     """
