@@ -257,6 +257,11 @@ sglang serve \
 {% endif %}{% endif %}{% if sglang.log_requests %}  --log-requests --log-requests-level {{ sglang.log_requests_level | default(2) }} \
 {% endif %}{% if sglang.enable_metrics %}  --enable-metrics{% if sglang.enable_cache_report %} --enable-cache-report{% endif %}
 {% else %}{% endif %}
+{% elif engine.type == 'basalt' %}
+guard_port9070 "{{ id }}" || exit 1
+test -r "{{ model.path }}" || { echo "Missing model: {{ model.path }}" >&2; exit 1; }
+cd "{{ engine.root }}"
+exec "{{ engine.root }}/bin/basalt" serve --config "/home/xuefeiz2/deploy/{{ folder }}/basalt.json"
 {% elif engine.type == 'freetoken' %}
 guard_port9070 "{{ id }}" || exit 1
 ft serve \

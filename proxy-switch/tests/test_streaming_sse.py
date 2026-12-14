@@ -12,6 +12,8 @@ Runs against the proxy on port 15721. Fails CI if any test fails.
 Usage:
     pytest tests/test_streaming_sse.py -v
 """
+import json
+
 import pytest
 import httpx
 
@@ -32,11 +34,24 @@ OPENAI_HEADERS = {
 
 def count_sse_events(raw: bytes, event_type: str) -> int:
     """Count occurrences of a specific SSE event type in raw bytes."""
-    text = raw.decode("utf-8", errors="replace")
-    return sum(
-        1 for line in text.split("\n")
-        if line.startswith("data:") and f'"type":"{event_type}"' in line
-    )
+    # Basalt and SGLang use different JSON whitespace. Only the top-level
+    # event type counts, never the type of a nested content block.
+    count = 0
+    for line in raw.splitlines():
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if payload and payload != b"[DONE]" and json.loads(payload).get("type") == event_type:
+            count += 1
+    return count
+
+
+def test_count_sse_events_preserves_duplicate_detection():
+    raw = (b'data: {"type":"message_start"}\n\n'
+           b'data: {"type": "message_start"}\r\n\r\n'
+           b'data: {"type":"delta","nested":{"type":"message_start"}}\n\n'
+           b'data: [DONE]\n\n')
+    assert count_sse_events(raw, "message_start") == 2
 
 
 class TestAnthropicStreaming:

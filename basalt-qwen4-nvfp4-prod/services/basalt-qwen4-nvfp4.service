@@ -1,0 +1,17 @@
+[Unit]
+Description=basalt Qwen4-35B-A3B-NVFP4
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/bin/bash /home/xuefeiz2/deploy/basalt-qwen4-nvfp4-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/basalt-qwen4-nvfp4-prod
+StandardOutput=append:/home/xuefeiz2/deploy/logs/basalt-qwen4-nvfp4/serve.log
+StandardError=inherit
+TimeoutStopSec=20s
+
+[Install]
+WantedBy=default.target

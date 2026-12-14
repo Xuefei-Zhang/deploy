@@ -386,3 +386,13 @@ profiles:
       speculative-dflash-block-size: 8
       speculative-draft-kv-cache-dtype: bf16
       speculative-use-block-verification: true
+
+  # ── 13. Basalt Qwen4 NVFP4 + DFlash2 ──
+  basalt-qwen4-nvfp4-prod:
+    engine: basalt
+    model: /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+    port: 9070
+    systemd_service: basalt-qwen4-nvfp4
+    start_script: ~/deploy/basalt-qwen4-nvfp4-prod/basalt_qwen4_nvfp4
+    pgrep_pattern: "basalt --serve --model /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt "
+    served_name: Qwen3.6-27B-FP8

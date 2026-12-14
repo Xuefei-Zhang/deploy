@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Switchable Qwen4 backend. Keep the boot selection independent of runtime switches.
+set -eu
+source "$HOME/deploy/common/desired-state.sh"
+source "$HOME/deploy/common/port9070-guard.sh"
+source "$HOME/deploy/deploy-lib/litellm-register.sh"
+
+service=basalt-qwen4-nvfp4
+# The original interactive session predates the installed unit. Let the TUI
+# stop it gracefully on the first switch, without adopting an arbitrary PID.
+preview=basalt-qwen4-preview
+port=9070
+current_model_file="${CURRENT_MODEL_FILE:-/tmp/.deploy-current-model}"
+active() { systemctl --user is-active --quiet "$1.service"; }
+
+current_unit() {
+    if active "$service"; then echo "$service"
+    elif active "$preview"; then echo "$preview"
+    else return 1
+    fi
+}
+
+ready() {
+    PYTHONPATH="$DEPLOY_DIR/proxy-switch" python3 -c '
+from core.health_check import check_basalt
+import sys
+result = check_basalt(int(sys.argv[1]), timeout=3)
+print(result.details)
+sys.exit(not result.healthy)
+' "$port"
+}
+
+start() {
+    local unit started=0 deadline
+    if ! unit=$(current_unit); then
+        guard_port9070 "$service" || return 1
+        mkdir -p "$DEPLOY_DIR/logs/$service"
+        unit=$service
+        systemctl --user start "$unit.service" || return 1
+        started=1
+    fi
+
+    deadline=$((SECONDS + 180))
+    while active "$unit" && (( SECONDS < deadline )); do
+        if ready >/dev/null; then
+            if register_litellm "$port" true; then
+                # The watchdog already running may predate support for Basalt.
+                echo "basalt_qwen4_nvfp4" > "$current_model_file"
+                set_desired_state running
+                echo "Basalt ready on :$port via LiteLLM :15721"
+                return 0
+            fi
+            break
+        fi
+        sleep 2
+    done
+    echo "Basalt startup or routing failed. Check logs/$service/serve.log" >&2
+    if (( started )); then systemctl --user stop "$unit.service"; fi
+    return 1
+}
+
+stop() {
+    local unit
+    unit=$(current_unit) || return 0
+    set_desired_state stopped
+    systemctl --user stop "$unit.service"
+}
+
+case "${1:-status}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    status)
+        if unit=$(current_unit); then
+            echo "Active unit: $unit"
+            ready
+        else
+            echo "Basalt stopped"
+        fi ;;
+    *) echo "Usage: $0 {start|stop|restart|status}" >&2; exit 2 ;;
+esac

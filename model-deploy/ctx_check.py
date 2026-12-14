@@ -245,6 +245,8 @@ def fetch_server(server: str, timeout: float = 4.0) -> tuple[int | None, str | N
     # 多条目时优先取带 max_model_len 的那条
     entries = sorted(entries, key=lambda e: e.get("max_model_len") is None)
     e = entries[0]
+    if e.get("owned_by") == "basalt":
+        return e.get("context_length"), e.get("id"), ""
     return e.get("max_model_len"), e.get("id"), ""
 
 

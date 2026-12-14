@@ -90,6 +90,8 @@ def build_context(profile: dict) -> dict:
         ctx["sglang"] = profile.get("sglang", {})
     elif engine_type == "freetoken":
         ctx["freetoken"] = profile.get("freetoken", {})
+    elif engine_type == "basalt":
+        ctx["basalt"] = profile["basalt"]
     return ctx
 
 def render_artifact(profile: dict, path_func, template_name):
@@ -145,6 +147,8 @@ def _approx_cmdline(p: dict) -> str:
         return f"llama-server --model {m}"
     if eng == "freetoken":
         return f"ft serve --model-path {m}"
+    if eng == "basalt":
+        return f"basalt --serve --model {m}"
     return m
 
 def check_pgrep_collisions(profiles: dict) -> list[str]:
@@ -237,7 +241,10 @@ def main():
     for pid in target_ids:
         profile = profiles[pid]
         print(f"\n=== {pid} ({profile['engine']['type']}) ===")
-        for path_func, tmpl_name in ARTIFACTS:
+        artifacts = ARTIFACTS
+        if profile["engine"]["type"] == "basalt":
+            artifacts = [*ARTIFACTS, (lambda p: DEPLOY_ROOT / p["folder"] / "basalt.json", "basalt.json.j2")]
+        for path_func, tmpl_name in artifacts:
             if profile.get("kind") == "embedding" and tmpl_name in EMBEDDING_SKIP_TEMPLATES:
                 print(f"  [skip] {tmpl_name} (kind=embedding：sidecar 无对话 e2e / proxy profile)")
                 continue

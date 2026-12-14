@@ -52,7 +52,7 @@ BOOT_PROFILE_PID_MODEL=""
 # recorded in CURRENT_MODEL_FILE. Hardcoding-only here caused the
 # 2026-10-15 incident (sglang_coder390_mixed unknown -> silent restore of
 # the boot default over a live coder390 load).
-KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_coder390_1m sglang_qwen4_nvfp4 sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken)
+KNOWN_MODELS=(vllm_fp8 qwen38 qwen38_fp8 sglang_qwen38 sglang_qwen38_fp8 qwopus qwen35b sglang_coder390_mixed sglang_coder390_1m sglang_qwen4_nvfp4 sglang_qwen38_nvfp4 qwen25-14b-1m qwen35-9b freetoken basalt_qwen4_nvfp4)
 
 # Parse arguments
 MODE="run"
@@ -149,7 +149,7 @@ detect_current_model() {
     # 只取 head -1 会随机认到 sidecar，而 sidecar 不是可切换链路 ——
     # detect_cli_name 会跳过这类 profile，所以这里逐个试，取第一个认得出的。
     local cmdlines out
-    cmdlines=$(pgrep -af 'sglang serve|vllm serve|llama-server|ft serve' 2>/dev/null | head -5 || true)
+    cmdlines=$(pgrep -af 'sglang serve|vllm serve|llama-server|ft serve|basalt --serve --model' 2>/dev/null | head -5 || true)
     [[ -z "$cmdlines" ]] && return 1
     out=$(python3 -c "
 import sys
@@ -275,7 +275,7 @@ model_unit_loading() {
 
     for unit in vllm-fp8 vllm-qwen38 vllm-qwen38-fp8 vllm-qwopus vllm-qwen35b \
                 sglang-fp8 sglang-qwen38 sglang-qwen38-fp8 sglang-qwen38-nvfp4 \
-                sglang-coder390-mixed sglang-coder390-1m sglang-qwen4-nvfp4; do
+                sglang-coder390-mixed sglang-coder390-1m sglang-qwen4-nvfp4 basalt-qwen4-nvfp4; do
         st=$(systemctl --user show -p ActiveState --value "$unit.service" 2>/dev/null || true)
         [[ "$st" == "active" || "$st" == "activating" ]] || continue
         enter_us=$(systemctl --user show -p ActiveEnterTimestampMonotonic \
