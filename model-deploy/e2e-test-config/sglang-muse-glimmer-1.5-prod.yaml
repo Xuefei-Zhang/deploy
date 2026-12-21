@@ -1,0 +1,74 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-muse-glimmer-1.5-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: sglang-muse-glimmer-1.5-prod
+description: Experimental SGLang Muse Glimmer 1.5 30B NVFP4, image/video capable
+
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: sglang
+      check: "sglang version"
+      hint: "Install sglang: pip install sglang"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: sglang
+  model_path: /home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4
+  port: 9070
+  venv: /home/xuefeiz2/deploy/sglang-qwen4-nvfp4-prod/.venv
+  served_model_name: Muse-Glimmer-1.5-30B
+  proxy:
+    enabled: true
+    type: litellm
+  args:
+    tp-size: 1
+    mem-fraction-static: 0.85
+    context-length: 262144
+    kv-cache-dtype: bf16
+    tool-call-parser: muse
+    schedule-policy: fcfs
+    max-running-requests: 4
+  timeout_seconds: 600
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: Basic Muse Glimmer 1.5 reasoning request
+      request:
+        model: Muse-Glimmer-1.5-30B
+        messages:
+          - role: user
+            content: 请用一句话说明 2+2 等于多少，并给出简短理由。
+        max_tokens: 128
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: Streaming text response
+      request:
+        model: Muse-Glimmer-1.5-30B
+        messages:
+          - role: user
+            content: Write one short sentence about local inference.
+        max_tokens: 64
+        stream: true
+      expect:
+        non_empty: true
+
+
+offload:
+  stop_systemd_service: sglang-muse-glimmer-1-5
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4 "
+
+fail_safe:
+  enabled: true
+  stop_systemd_service: basalt-qwen4-nvfp4
+  stop_force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4 "
+  restore_systemd_service: basalt-qwen4-nvfp4
+  restore_wait_seconds: 180

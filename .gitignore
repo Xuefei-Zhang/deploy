@@ -75,6 +75,9 @@ reports/perfcheck/report-*.md
 # 1M 链路的运行时影子模型目录（由 scripts/make_longctx_config.py 生成）
 */model-1m/
 
+# Muse Glimmer candidate's locally copied runtime dependencies
+sglang-muse-glimmer-1.5-prod/deps/
+
 # 临时/备份产物（不进仓）
 *.bak-vllm
 *.bak-ctx-*

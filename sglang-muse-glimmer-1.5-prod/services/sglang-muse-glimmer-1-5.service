@@ -1,0 +1,23 @@
+[Unit]
+Description=SGLang Muse Glimmer 1.5 30B NVFP4 (1TP)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=PYTHONPATH=/home/xuefeiz2/3rd/llm_inference/sglang-muse-glimmer-1.5/python:/home/xuefeiz2/deploy/sglang-muse-glimmer-1.5-prod/deps
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=CUDA_HOME=/usr/local/cuda
+Environment=LIBRARY_PATH=/usr/local/cuda/lib64
+Environment=OTEL_SERVICE_NAME=sglang-muse-glimmer-1-5
+Environment=OMP_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=MAX_JOBS=1
+ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-muse-glimmer-1.5-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/sglang-muse-glimmer-1.5-prod
+StandardOutput=append:/home/xuefeiz2/deploy/logs/sglang-muse-glimmer-1-5/serve.log
+StandardError=append:/home/xuefeiz2/deploy/logs/sglang-muse-glimmer-1-5/serve.log
+
+[Install]
+WantedBy=default.target

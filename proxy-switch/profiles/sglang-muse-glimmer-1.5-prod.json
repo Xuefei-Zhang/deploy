@@ -1,0 +1,13 @@
+{
+  "name": "SGLANG + Muse Glimmer 1.5 30B NVFP4",
+  "engine": "sglang",
+  "model": "Muse Glimmer 1.5 30B NVFP4",
+  "model_path": "/home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4",
+  "model_type": "directory",
+  "port": 9070,
+  "proxy_port": 15721,
+  "proxy_type": "litellm",
+  "health_endpoint": "/v1/models",
+  "metrics_prefix": "sglang-muse-glimmer:",
+  "description": "Experimental SGLang Muse Glimmer 1.5 30B NVFP4, image/video capable"
+}
