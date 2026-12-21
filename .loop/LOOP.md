@@ -115,7 +115,7 @@ L3: Unattended with safety gates + Maker/Checker split
 | `.github/workflows/daily-triage.yml` | Cloud scheduler — self-hosted runner |
 | `scripts/loop-agent-run.sh` | Agent wrapper — model check + prompt + spawn |
 | `scripts/loop-harness.py` | Local executor — concurrency + spawn |
-| `scripts/model-ready-check.sh` | Model readiness check + auto-restore |
+| `scripts/model-ready-check.sh` | Read-only model readiness check |
 | `.loop/STATE.md` | Persistent state |
 | `.loop/loop-budget.md` | Budget constraints |
 | `.loop/loop-run-log.md` | Run history (append-only) |

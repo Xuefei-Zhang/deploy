@@ -73,14 +73,14 @@ if [[ -z "$PROFILE_ID" ]]; then
     exit 1
 fi
 
-read -r PORT SERVE_LOG <<<"$(python3 -c "
+read -r PORT ENGINE SERVE_LOG <<<"$(python3 -c "
 import sys
 sys.path.insert(0, '$REPO_ROOT/deploy-lib')
 from deploylib.models import load_models, serve_log_path
 m = load_models()
 p = m.get('$PROFILE_ID') or {}
 port = (p.get('network') or {}).get('port') or $PORT_DEFAULT
-print(port, serve_log_path(p, '$PROFILE_ID') or '')
+print(port, (p.get('engine') or {}).get('type') or 'unknown', serve_log_path(p, '$PROFILE_ID') or '')
 " 2>/dev/null)"
 PORT="${PORT:-$PORT_DEFAULT}"
 log "profile=$PROFILE_ID port=$PORT serve_log=${SERVE_LOG:-<none>}"
@@ -92,6 +92,8 @@ log "profile=$PROFILE_ID port=$PORT serve_log=${SERVE_LOG:-<none>}"
 # 已经被 logrotate 轮转过（serve.log 被截断，标记进了 .1.gz），这时等下去
 # 是白等 —— 真正的判据是下面的数据路径探测。
 wait_for_fired_up() {
+    # Only SGLang emits this marker. Other engines go directly to the chat probe.
+    [[ "$ENGINE" == "sglang" ]] || return 0
     [[ -z "$SERVE_LOG" || ! -f "$SERVE_LOG" ]] && return 0   # 没有日志的引擎跳过
     local deadline=$(( $(date +%s) + MARKER_BUDGET ))
     while (( $(date +%s) < deadline )); do

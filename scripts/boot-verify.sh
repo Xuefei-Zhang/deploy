@@ -120,7 +120,17 @@ mkdir -p "$EV"
         done | sort | head -20
     echo
     echo "### 模型 unit 的 journal"
-    journalctl --user -b -u sglang-qwen4-nvfp4 --no-pager -o short-iso 2>/dev/null | head -20
+    boot_unit=$(PYTHONPATH="$REPO_ROOT/deploy-lib" python3 -c '
+from deploylib.models import boot_default_profile, load_models
+models = load_models()
+profile = models.get(boot_default_profile(models)) or {}
+print((profile.get("service") or {}).get("name", ""))
+' 2>/dev/null)
+    if [[ -n "$boot_unit" ]]; then
+        journalctl --user -b -u "$boot_unit" --no-pager -o short-iso 2>/dev/null | head -20
+    else
+        echo "未识别到开机模型单元"
+    fi
     echo
     echo "### post-start-link 的日志（开机后置链）"
     tail -20 "$POST_START_LOG" 2>/dev/null || echo "(没有日志 —— 后置链没跑？)"

@@ -92,10 +92,6 @@ set_desired_state() {
 get_desired_model() {
     # Which model CLI to restore. Defaults to the boot-default model when the
     # recorded file is missing or holds an unknown name.
-    # 2026-10-15: qwen38_fp8 -> sglang_coder390_mixed
-    # 2026-12-09: sglang_coder390_mixed -> sglang_qwen4_nvfp4 (Qwen4-35B-A3B-NVFP4 +
-    # DFlash2 成为开机默认)
-    local DEFAULT_MODEL="sglang_qwen4_nvfp4"
     if [[ -f "$CURRENT_MODEL_FILE" ]]; then
         local m known k
         m=$(cat "$CURRENT_MODEL_FILE" 2>/dev/null || true)
@@ -129,7 +125,17 @@ except Exception:
             done
         fi
     fi
-    echo "$DEFAULT_MODEL"
+    # No valid runtime selection. Follow the systemd boot unit, including
+    # after /tmp is cleared and before the first successful health check.
+    local boot_cli
+    boot_cli=$(PYTHONPATH="$REPO_ROOT/deploy-lib" python3 -c '
+from deploylib.models import boot_default_profile, is_chain, load_models
+models = load_models()
+profile = models.get(boot_default_profile(models))
+if profile and is_chain(profile):
+    print(profile["service"]["cli_name"])
+' 2>/dev/null || true)
+    echo "${boot_cli:-basalt_qwen4_nvfp4}"
 }
 
 # ── Current-Model Detection (self-learning) ──

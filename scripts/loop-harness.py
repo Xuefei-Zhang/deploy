@@ -92,14 +92,8 @@ def check_model_ready() -> bool:
         if r.returncode == 0:
             log("Model stack is ready")
             return True
-        else:
-            log("Model stack not ready — attempting restore...", "warn")
-            r2 = subprocess.run(
-                ["bash", str(REPO_ROOT / "scripts" / "model-ready-check.sh")],
-                capture_output=True, text=True, timeout=300,
-                cwd=str(REPO_ROOT),
-            )
-            return r2.returncode == 0
+        log("Model stack not ready; leaving recovery to deploy-watchdog", "warn")
+        return False
     except Exception as e:
         log(f"Model readiness check error: {e}", "error")
         return False
