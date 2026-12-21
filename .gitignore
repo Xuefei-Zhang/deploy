@@ -78,6 +78,11 @@ reports/perfcheck/report-*.md
 # Muse Glimmer candidate's locally copied runtime dependencies
 sglang-muse-glimmer-1.5-prod/deps/
 
+# Runtime-only boot evidence and engine counters
+reports/boot-verify/.evidence-*/
+reports/boot-verify/.ai-analysis.md
+basalt-qwen4-nvfp4-prod/basalt.totals.json
+
 # 临时/备份产物（不进仓）
 *.bak-vllm
 *.bak-ctx-*
