@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
+source ~/deploy/common/desired-state.sh
+
+PORT=9070
+MODEL_NAME="Qwen3.6-27B-FP8 (SGLang)"
+SERVICE_NAME="sglang-fp8"
+MODEL_PATH_PGREP="models/Qwen3.6-27B-FP8"
+
+# First load compiles FP4 GEMM kernels single-threaded (>5 min); the profile's
+# startup.timeout_seconds is 600 and the in-process watchdog is 900. Anything
+# shorter here reports a false failure while weights are still streaming in.
+READY_TIMEOUT=180
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - SGLang failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      echo "  tail ~/deploy/logs/sglang-coder390-mixed/serve.log"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+metrics() {
+  local port=$1
+  local live
+  live=$(curl -sf --max-time 3 "http://localhost:${port}/metrics" 2>/dev/null) || true
+  if [ -n "$live" ]; then
+    local kv rr rw
+    kv=$(echo "$live" | grep "^sglang:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+    rr=$(echo "$live" | grep "^sglang:num_running_reqs{" | tail -1 | awk '{print $NF}')
+    rw=$(echo "$live" | grep "^sglang:num_queued_reqs{" | tail -1 | awk '{print $NF}')
+    echo "  KV Cache  : ${kv:-N/A}"
+    echo "  Running   : ${rr:-N/A}"
+    echo "  Waiting   : ${rw:-N/A}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
+
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [0] RETIRED 2026-12-06 — 权重目录已删除，本 profile 已停用
+  if [ ! -d "/home/xuefeiz2/models/Qwen3.6-27B-FP8" ]; then
+    echo "FATAL: profile 'sglang-prod' retired 2026-12-06 — model dir removed." >&2
+    echo "Use the current production profile instead (e.g. sglang_coder390_mixed)." >&2
+    exit 1
+  fi
+
+  # [1] Already running?
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/5] Already running                        ✓"
+    exit 0
+  fi
+  echo "  [1/5] Not already running                      ✓"
+
+  # [2] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [2/5] systemd start                            ✓"
+
+  # [3] Wait for SGLang — systemctl returns when the process forks, NOT when
+  # the model is served. This wait is the only real readiness gate.
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" "$READY_TIMEOUT"
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [3/5] SGLang ready on :${PORT} (${elapsed}s)    ✓"
+
+  # Signal watchdog: model is up, resume auto-recovery
+  set_desired_state "running"
+
+  # [4] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [4/5] Register with LiteLLM              ✓"
+  else
+    echo "  [4/5] Register with LiteLLM (non-fatal)  ⚠"
+  fi
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  SGLang  : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
+}
+
+# ─── stop ──────────────────────────────────────────────────────
+
+stop() {
+  echo "Stopping ${MODEL_NAME} ..."
+
+  # Signal watchdog: intentional stop, do NOT auto-restart
+  set_desired_state "stopped"
+
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Stopping SGLang (PID $VPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+  fi
+
+  echo "  ${MODEL_NAME} stopped"
+}
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
+
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
+
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+  else
+    echo "  Process  : stopped"
+  fi
+
+  echo ""
+  echo "-- Live Metrics --"
+  metrics "$PORT"
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
+esac

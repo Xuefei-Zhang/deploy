@@ -1,0 +1,60 @@
+# ──────────────────────────────────────────────────────────────
+# basalt-qwen4-nvfp4-prod — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: basalt-qwen4-nvfp4-prod
+description: Basalt Qwen4-35B-A3B NVFP4 with DFlash2, INT8 KV and direct PLE reads
+
+hardware:
+  min_gpu_memory_gb: 26
+  min_gpu_count: 1
+  required_ports: [9070]
+  dependencies:
+    - command: basalt
+      check: "/home/xuefeiz2/3rd/basalt-upstream/bin/basalt config check /home/xuefeiz2/deploy/basalt-qwen4-nvfp4-prod/basalt.json"
+    - command: weights
+      check: "test -r /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt"
+
+deploy:
+  engine: basalt
+  model_path: /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+  port: 9070
+  venv: /home/xuefeiz2/3rd/basalt-upstream/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  proxy:
+    enabled: true
+    type: litellm
+  args:
+    start-script: /home/xuefeiz2/deploy/basalt-qwen4-nvfp4-prod/start.sh
+  timeout_seconds: 180
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: Single-turn arithmetic
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Calculate 17 times 23. Reply with only the integer.
+        max_tokens: 512
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: Stream a short answer
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5.
+        max_tokens: 512
+        stream: true
+      expect:
+        non_empty: true
+
+
+offload:
+  stop_systemd_service: basalt-qwen4-nvfp4
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "basalt --serve --model /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt "

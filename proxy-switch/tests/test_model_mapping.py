@@ -25,10 +25,17 @@ _original_default = DEFAULT_MODEL
 
 @pytest.fixture(autouse=True)
 def _restore_state():
-    """Restore original MODEL_MAP and DEFAULT_MODEL after each test."""
+    """Restore original MODEL_MAP and DEFAULT_MODEL after each test.
+
+    update_model_map() rewrites the module-level DEFAULT_MODEL global, not
+    just MODEL_MAP values; without restoring both, later test files that
+    import core.model_mapping see a stale default (cross-test pollution).
+    """
     yield
     MODEL_MAP.clear()
     MODEL_MAP.update(_original_model_map)
+    import core.model_mapping as _mm
+    _mm.DEFAULT_MODEL = _original_default
 
 
 class TestResolveModel:

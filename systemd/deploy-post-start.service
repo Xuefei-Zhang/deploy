@@ -1,0 +1,17 @@
+[Unit]
+Description=Post-start link — ctx_sync + LiteLLM re-registration for the boot-default model
+Documentation=file:///home/xuefeiz2/deploy/scripts/post-start-link.sh
+# 不 After 具体的模型单元：开机默认会变（commit 8b58b97 就换过一次），
+# 脚本自己会认 default.target.wants 里链着的那个 profile，并在内部等它就绪。
+# 这里只保证本 unit 属于开机序列。
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/xuefeiz2/deploy/scripts/post-start-link.sh
+# 冷启动实测 ~720 s，留足余量。默认的 90 s 会直接把它杀掉。
+TimeoutStartSec=2400
+# 失败不重试到死循环：脚本内部已经对代理注册重试 3 次了。
+Restart=no
+
+[Install]
+WantedBy=default.target

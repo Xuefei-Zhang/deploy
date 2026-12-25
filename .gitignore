@@ -7,6 +7,10 @@ __pycache__/
 *.pyd
 .Python
 
+# Test / lint caches
+.pytest_cache/
+.ruff_cache/
+
 # Build artifacts
 *.o
 *.so
@@ -56,7 +60,31 @@ proxy-switch/sse-dedup-proxy.py
 logs/
 .aider*
 
+# Loop engineering state/logs (kept local only)
+.loop/escalations.md
+.loop/loop-run-log.md
+
 # Agent tooling metadata
 .agents/
 .omo/
+.benchmarks/
 skills-lock.json
+reports/perfcheck/ab-*.json
+reports/perfcheck/report-*.md
+
+# 1M 链路的运行时影子模型目录（由 scripts/make_longctx_config.py 生成）
+*/model-1m/
+
+# Muse Glimmer candidate's locally copied runtime dependencies
+sglang-muse-glimmer-1.5-prod/deps/
+
+# Runtime-only boot evidence and engine counters
+reports/boot-verify/.evidence-*/
+reports/boot-verify/.ai-analysis.md
+basalt-qwen4-nvfp4-prod/basalt.totals.json
+
+# 临时/备份产物（不进仓）
+*.bak-vllm
+*.bak-ctx-*
+*.mov
+.gstack/

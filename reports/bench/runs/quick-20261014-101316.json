@@ -1,0 +1,80 @@
+{
+ "tier": "quick",
+ "model": "Qwen3.6-27B-FP8",
+ "profile": "qwen38-fp8-prod",
+ "port": 9070,
+ "unit_expected": "vllm-qwen38-fp8.service",
+ "fixture": "ctx170k",
+ "fixture_token_count": 167694,
+ "engine": {},
+ "env_fingerprint": "b4d44b6bfe446d9c",
+ "env_verdict": "NO-MODEL",
+ "env_reasons": [
+  ":9070 无监听进程，没有可测对象"
+ ],
+ "env_warnings": [],
+ "perf_allowed": false,
+ "cells": [
+  {
+   "cell": "x_short_live",
+   "kind": "correctness",
+   "ctx_requested": 2048,
+   "via_proxy": false,
+   "enable_thinking": false,
+   "verdict": "HARD-FAIL",
+   "error": "URLError: <urlopen error [Errno 111] Connection refused>",
+   "reason": "180s 内无数据"
+  },
+  {
+   "cell": "x_needle_170k",
+   "kind": "correctness",
+   "ctx_requested": 170000,
+   "via_proxy": false,
+   "enable_thinking": false,
+   "verdict": "HARD-FAIL",
+   "error": "URLError: <urlopen error [Errno 111] Connection refused>",
+   "reason": "180s 内无数据"
+  }
+ ],
+ "refusals": [
+  {
+   "cell": "q_2k_c1",
+   "reason": "REFUSE-TO-MEASURE：环境不达标，拒绝产出速度数字",
+   "env_reasons": [
+    ":9070 无监听进程，没有可测对象"
+   ]
+  },
+  {
+   "cell": "q_2k_c4",
+   "reason": "REFUSE-TO-MEASURE：环境不达标，拒绝产出速度数字",
+   "env_reasons": [
+    ":9070 无监听进程，没有可测对象"
+   ]
+  },
+  {
+   "cell": "q_170k_c1",
+   "reason": "REFUSE-TO-MEASURE：环境不达标，拒绝产出速度数字",
+   "env_reasons": [
+    ":9070 无监听进程，没有可测对象"
+   ]
+  },
+  {
+   "cell": "q_bench_random_c4",
+   "reason": "REFUSE-TO-MEASURE：环境不达标，拒绝产出速度数字",
+   "env_reasons": [
+    ":9070 无监听进程，没有可测对象"
+   ]
+  }
+ ],
+ "aborted": "累计 2 次硬失败，中止整轮",
+ "record_verdict": "FAIL",
+ "exit_code": 1,
+ "noise_floor": {
+  "n": 0,
+  "usable": false,
+  "reason": "需要 ≥2 次重复测量才能估噪声地板"
+ },
+ "run_id": "quick-20261014-101316",
+ "recorded_at": "2026-10-14T10:13:16",
+ "record_sha256": "a3e332c0f8e89b57"
+}

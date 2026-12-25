@@ -1,0 +1,57 @@
+{
+  "profile": "qwen38-fp8-prod",
+  "timestamp": "2026-09-18T23:53:13.130436",
+  "overall_passed": false,
+  "steps": [
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": false,
+      "error": "Proxy not ready, skipping proxy API tests",
+      "duration": 12.140831470489502,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-already-running",
+          "passed": true,
+          "error": null,
+          "duration": 0.020552396774291992,
+          "details": {
+            "message": "model ready on :9070 in 0s"
+          }
+        },
+        {
+          "name": "proxy-health-check",
+          "passed": true,
+          "error": null,
+          "duration": 0.0023262500762939453,
+          "details": {
+            "message": "proxy started: Proxy ready on :15721 in 0s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 0.995344877243042,
+          "details": {
+            "response_preview": "\n\nHello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 1.1172900199890137,
+          "details": {
+            "response_preview": "We need to respond to user: \"Count from 1 to 5\". Simple. Final answer likely \"1 2 3 4 5\" or list. Keep concise.\n\n\n1, 2, 3, 4, 5",
+            "has_tool_calls": false
+          }
+        }
+      ]
+    }
+  ],
+  "total_duration": 12.148224830627441,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen38-fp8-prod.yaml"
+}

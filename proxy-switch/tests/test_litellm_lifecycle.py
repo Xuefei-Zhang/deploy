@@ -138,13 +138,17 @@ class TestTuiDisplay(TestCase):
         tui_script = TUI_DIR / "deploy-tui.py"
         content = tui_script.read_text()
 
-        # Check that cc-switch is marked as deprecated
+        # Check that cc-switch is marked as deprecated (post-TUI-refactor wording)
         self.assertIn("Deprecated", content)
-        self.assertIn("cc-switch replaced by LiteLLM", content)
+        self.assertIn("Deprecated (merged into LiteLLM)", content)
 
     def test_litellm_health_includes_pid(self):
-        """Verify LiteLLM health check includes PID and upstream status."""
-        tui_script = TUI_DIR / "deploy-tui.py"
+        """Verify LiteLLM health check includes PID and upstream status.
+
+        Since the TUI refactor (topology layer extracted to tui_topology.py),
+        the PID + upstream-count display lives in the pure topology module.
+        """
+        tui_script = TUI_DIR / "tui_topology.py"
         content = tui_script.read_text()
 
         # Check that PID is included

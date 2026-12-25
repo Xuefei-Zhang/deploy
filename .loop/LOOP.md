@@ -81,6 +81,7 @@ Four buckets per Loop Engineering convention:
 - Agent timeout: 5 minutes per spawn
 - Append each run to `loop-run-log.md`
 - Kill switch: `loop-pause-all` label on any Issue
+- Shadow triage (TypeSafe): after each run, `scripts/triage_judgments.py --shadow` judges pending issues via `api.typesafe.ai` (the loop's only external call) and appends typed answers to `.loop/triage-answers.jsonl`. Judgment-only — never comments, never writes STATE.md, silent no-op without a key, CI notifications (`proxy-ci` label) short-circuit to noise without an API call
 
 ## Agent
 
@@ -114,7 +115,7 @@ L3: Unattended with safety gates + Maker/Checker split
 | `.github/workflows/daily-triage.yml` | Cloud scheduler — self-hosted runner |
 | `scripts/loop-agent-run.sh` | Agent wrapper — model check + prompt + spawn |
 | `scripts/loop-harness.py` | Local executor — concurrency + spawn |
-| `scripts/model-ready-check.sh` | Model readiness check + auto-restore |
+| `scripts/model-ready-check.sh` | Read-only model readiness check |
 | `.loop/STATE.md` | Persistent state |
 | `.loop/loop-budget.md` | Budget constraints |
 | `.loop/loop-run-log.md` | Run history (append-only) |

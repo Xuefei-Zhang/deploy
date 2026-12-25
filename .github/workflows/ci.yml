@@ -1,0 +1,354 @@
+# ──────────────────────────────────────────────────────────────
+# CI (default test) — NON-invasive.
+#
+# Observes the live production chain (vLLM :9070 + LiteLLM :15721).
+# It never swaps models, never offloads, never restarts anything.
+# If production is down (e.g. mid-swap during a model-ci.yml
+# window), the prod-chain job prints a warning and passes.
+#
+# Invasive model swap/restore CI lives in model-ci.yml.
+# Failure notifications are gated on the repo variable CI_NOTIFY
+# (unset/anything-but-'true' = no issue is created).
+# ──────────────────────────────────────────────────────────────
+
+name: CI (default test)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+env:
+  PYTHON_VERSION: '3.12'
+
+jobs:
+  # ─── Job 1: validate (cloud, no GPU, no live endpoints) ─────
+  validate:
+    name: Validate (drift + syntax + pure-unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: pip install 'pytest>=8.0,<9' pyyaml jinja2 aiohttp
+
+      - name: Drift gate (generated artifacts must match models/*.yaml)
+        run: python3 model-deploy/generate-artifacts.py --check
+
+      - name: Shell syntax check (run-e2e-all.sh)
+        run: bash -n model-deploy/run-e2e-all.sh
+
+      - name: Profile selection contract (--list, strictly read-only)
+        run: |
+          bash model-deploy/run-e2e-all.sh --list
+          PROFILES=all bash model-deploy/run-e2e-all.sh --list
+
+      - name: Python syntax check (e2e_streaming modules)
+        run: |
+          python3 -m py_compile \
+            e2e_streaming/__init__.py \
+            e2e_streaming/__main__.py \
+            e2e_streaming/config.py \
+            e2e_streaming/sse.py \
+            e2e_streaming/tests/__init__.py \
+            e2e_streaming/tests/test_anthropic.py \
+            e2e_streaming/tests/test_openai.py \
+            e2e_streaming/tests/test_multi_agent.py \
+            e2e_streaming/tests/test_scenarios.py \
+            e2e_streaming/tests/test_jcode.py \
+            e2e_streaming/tests/test_diagnostic.py
+          echo "✅ e2e_streaming modules compile"
+
+      # `model-deploy/deploy` 是使用者实际键入的入口（deploy test …），
+      # 在加上本文件的检查之前，没有任何 workflow 检查过它 —— 连语法都没有。
+      - name: Python syntax check (deploy CLI)
+        run: |
+          python3 -m py_compile model-deploy/deploy
+          echo "✅ deploy CLI compiles"
+
+      - name: Python syntax check (perfcheck modules)
+        run: |
+          python3 -m py_compile \
+            scripts/perfcheck/__init__.py \
+            scripts/perfcheck/__main__.py \
+            scripts/perfcheck/assets.py \
+            scripts/perfcheck/theory.py \
+            scripts/perfcheck/probe.py \
+            scripts/perfcheck/segments.py \
+            scripts/perfcheck/spec.py \
+            scripts/perfcheck/telemetry.py \
+            scripts/perfcheck/verdict.py \
+            scripts/perfcheck/env_gate.py \
+            scripts/perfcheck/records.py \
+            scripts/perfcheck/fixtures.py \
+            scripts/perfcheck/suite.py \
+            scripts/perfcheck/bench_serve.py \
+            scripts/perfcheck/export_datasets.py
+          echo "✅ perfcheck modules compile"
+
+      # 门 0（长上下文 RoPE 配置正确性）：纯逻辑层不依赖 torch/sglang，
+      # 所以它在云 runner 上也能编译/单测 —— 这是设计约束，不是巧合。
+      - name: Python syntax check (rope config gate + longctx config generator)
+        run: |
+          python3 -m py_compile scripts/rope_config_gate.py
+          python3 -m py_compile scripts/make_longctx_config.py
+          echo "✅ rope config gate + longctx generator compile"
+
+      - name: Run pure-unit tests (never touch 9070/15721)
+        run: |
+          cd proxy-switch
+          python3 -m pytest \
+            tests/test_backend_detect.py \
+            tests/test_generate_litellm_config.py \
+            tests/test_generate_regression.py \
+            tests/test_load_profile.py \
+            tests/test_model_mapping.py \
+            tests/test_resolve_model.py \
+            tests/test_health_check.py \
+            tests/test_litellm_lifecycle.py \
+            tests/test_cc_switch_proxy.py \
+            tests/test_generate_artifacts_gates.py \
+            tests/test_effort_normalization.py \
+            tests/test_sub_agent_test.py \
+            -v --tb=short
+
+      - name: Run perfcheck pure-unit tests (metrics parsing / spec economics)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest \
+            tests/test_perfcheck_segments.py \
+            tests/test_perfcheck_spec.py \
+            -v --tb=short
+
+      # V0 标准档位（ADR-0002/0003/0004）的回归网：环境门、记录不可变、
+      # 档位编排、fixture 冻结。全部离线，绝不碰 9070/15721。
+      # L2c 社区 client（ADR-0005）单测同属离线群：mock 子进程，无 GPU。
+      - name: Run V0 bench-framework tests (env gate / records / suite / fixtures)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest \
+            tests/test_perfcheck_env_gate.py \
+            tests/test_perfcheck_records.py \
+            tests/test_perfcheck_suite.py \
+            tests/test_perfcheck_bench_serve.py \
+            tests/test_perfcheck_export_datasets.py \
+            tests/test_deploy_test_cli.py \
+            -v --tb=short
+
+      # 门 0 的回归网：RoPE 判据逐条反向用例 + profile YAML 的 override 钉死。
+      # 全部离线（纯逻辑层 + 冻结 fixture），云 runner 上就能拦住「少写一个 key」
+      # 这类静默错配置 —— 那类错误上 GPU 也看不出来。
+      - name: Run rope-config-gate tests (长上下文配置门)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_rope_config_gate.py -v --tb=short
+
+      # 链身份回归网：用**生成物**（start.sh 的 serve 段）复算每条链的 cmdline，
+      # 验证 detect_cli_name 认得出自己、别人的 pattern 抢不走、以及同模型同端口
+      # 的兄弟之间不会互相命中（2026-10-19 事故：新 pattern 命中了生产）。
+      - name: Run chain-identity tests (pgrep_pattern 不变式)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_chain_identity.py -v --tb=short
+
+      # 长上下文 config 生成器的回归网（2026-10-20 事故）：
+      # --json-model-override-args 是浅 setattr，会把 text_config 整体替换
+      # （34 键 → 1），启动崩在 draft 的 get_hf_text_config。
+      # 这里钉死「生成结果保留全部键 + 只改 3 个 rope 键 + 结构不满足就 REFUSED」。
+      - name: Run long-context config generator tests
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m pytest tests/test_longctx_config.py -v --tb=short
+
+      # 上下文窗口核对器的回归网：OVER（会被后端 400）/ THIN / UNDER 三条线，
+      # 以及「拿不到服务端事实时不许假装通过」。全离线（假 HOME + 注入 ctx）。
+      - name: Run context-window drift tests (纯离线)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m py_compile model-deploy/ctx_check.py model-deploy/ctx_sync.py
+          python3 -m pytest tests/test_ctx_check.py tests/test_ctx_sync.py -v --tb=short
+
+      # 代理路由判定的正反用例（假阴性会被回滚、假阳性会放过错路由，两边都钉死）
+      - name: Run routing-verdict tests (纯离线)
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          python3 -m py_compile deploy-lib/verify_routing_check.py
+          python3 -m pytest tests/test_verify_routing.py -v --tb=short
+
+  # ─── Job 2: prod-chain (self-hosted GPU runner, observe-only)
+  prod-chain:
+    name: Prod chain (live, observe-only)
+    runs-on: [self-hosted, gpu, linux]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # 环境门：只观测，不判定 CI 成败。
+      # 理由：GPU 上有外来进程不是**代码**缺陷（ADR-0002），把它变成红叉只会
+      # 训练大家忽略红叉。它的产物是记录（供事后归因），不是门禁。
+      - name: Environment gate (observation only)
+        continue-on-error: true
+        run: |
+          python3 scripts/perfcheck/env_gate.py > /tmp/env-gate.json || true
+          python3 -c "
+          import json
+          d = json.load(open('/tmp/env-gate.json'))
+          g, e = d['gate'], d['env']
+          print('env verdict :', g['verdict'], '| exit', g['exit_code'])
+          print('engine      :', (e.get('engine') or {}).get('pid'),
+                '| cfg', (e.get('engine') or {}).get('config_fingerprint'),
+                '| restarts today', e.get('restarts_today'))
+          for r in g['reasons']:
+              print('  BLOCK :', r)
+          for w in g['warnings']:
+              print('  warn  :', w)
+          "
+
+      - name: Probe production chain
+        run: |
+          vllm_ok=0
+          proxy_ok=0
+          curl -sf --max-time 10 http://127.0.0.1:9070/v1/models > /dev/null && vllm_ok=1
+          curl -sf --max-time 10 -H "Authorization: Bearer sk-litellm-proxy" http://127.0.0.1:15721/v1/models > /dev/null && proxy_ok=1
+          if [ "$vllm_ok" = "1" ] && [ "$proxy_ok" = "1" ]; then
+            echo "✅ Production chain up (vLLM :9070, LiteLLM :15721)"
+            echo "PROD_UP=true" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ production chain down - skipping prod-chain (non-failure)"
+            echo "   vLLM 127.0.0.1:9070     -> $([ "$vllm_ok" = 1 ] && echo up || echo DOWN)"
+            echo "   LiteLLM 127.0.0.1:15721 -> $([ "$proxy_ok" = 1 ] && echo up || echo DOWN)"
+            echo "   (production may be mid-swap during a model-ci window)"
+          fi
+
+      - name: Set up Python venv
+        if: env.PROD_UP == 'true'
+        run: |
+          python3 -m venv .venv-ci
+          echo "${{ github.workspace }}/.venv-ci/bin" >> $GITHUB_PATH
+
+      - name: Install dependencies
+        if: env.PROD_UP == 'true'
+        run: pip install pytest pyyaml openai httpx
+
+      - name: Run live proxy smoke tests
+        if: env.PROD_UP == 'true'
+        run: |
+          cd proxy-switch
+          python3 -m pytest tests/test_smoke.py -v --tb=short
+
+      - name: Run SSE streaming integrity tests
+        if: env.PROD_UP == 'true'
+        run: |
+          cd proxy-switch
+          PYTHONPATH="${{ github.workspace }}/proxy-switch:$PYTHONPATH" \
+          python3 -m pytest tests/test_streaming_sse.py -v --tb=short
+
+      # 窗口漂移：事实源是引擎的 max_model_len，agent 侧的 6 份配置必须与它对上。
+      # OVER = 请求会被后端 400（会话断），所以是硬失败；探不到服务端（exit 2）
+      # 只告警——那说明引擎不在，上面 PROD_UP 已经判过了。
+      - name: Context-window drift (live, read-only)
+        if: env.PROD_UP == 'true'
+        run: |
+          python3 model-deploy/deploy ctx check --json > /tmp/ctx-check.json || true
+          python3 model-deploy/deploy ctx check | tee /tmp/ctx-check.txt
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" = "1" ]; then
+            echo "::error::agent 上下文窗口越线 —— 请求会被后端拒绝(400)"
+            grep -E "OVER|THIN" /tmp/ctx-check.txt || true
+            exit 1
+          elif [ "$rc" = "2" ]; then
+            echo "::warning::读不到 max_model_len，本轮跳过窗口核对"
+          fi
+
+      - name: Run chain link tests (e2e_streaming)
+        if: env.PROD_UP == 'true'
+        run: |
+          PYTHONPATH="${{ github.workspace }}:$PYTHONPATH" \
+          python3 -m e2e_streaming --json /tmp/chain-test-report.json
+
+      - name: Upload chain test report
+        if: always() && hashFiles('/tmp/chain-test-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: chain-test-report
+          path: /tmp/chain-test-report.json
+
+  # ─── Job 3: notify (issue on failure, gated on CI_NOTIFY) ───
+  notify:
+    name: Notify on failure
+    needs: [validate, prod-chain]
+    if: failure() && vars.CI_NOTIFY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create failure issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { execSync } = require('child_process');
+
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const apiBase = `https://api.github.com/repos/${context.repo.owner}/${context.repo.repo}`;
+            const token = process.env.GITHUB_TOKEN;
+
+            let failedJobs = [];
+            let logSnippet = '(log fetch unavailable)';
+            try {
+              const res = await github.rest.actions.listJobsForWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.runId,
+                filter: 'failure',
+              });
+              const failed = res.data.jobs || [];
+              failedJobs = failed.map((j) => j.name);
+              const first = failed[0];
+              if (first) {
+                const cmd =
+                  `curl -sfL --max-time 60 -H "Authorization: Bearer ${token}" ` +
+                  `"${apiBase}/actions/jobs/${first.id}/logs" -o /tmp/faillogs.zip ` +
+                  '&& unzip -p /tmp/faillogs.zip > /tmp/faillog.txt ' +
+                  '&& if grep -q ::error /tmp/faillog.txt; then ' +
+                  'grep -m1 -B5 -A35 ::error /tmp/faillog.txt | head -50; ' +
+                  'else tail -40 /tmp/faillog.txt; fi > /tmp/failsnippet.txt';
+                execSync(cmd, { timeout: 120000 });
+                logSnippet = fs.readFileSync('/tmp/failsnippet.txt', 'utf8').trim();
+              }
+            } catch (e) {
+              console.log(`job-log fetch failed (best effort): ${e.message}`);
+            }
+
+            const title = `[ci] ci.yml failed: ${failedJobs.join(', ') || 'unknown job'}`;
+            const body = [
+              'CI run failed.',
+              '',
+              `**Run:** ${runUrl}`,
+              `**Branch:** \`${context.ref}\``,
+              `**SHA:** \`${context.sha}\``,
+              `**Failed jobs:** ${failedJobs.length ? failedJobs.map((j) => `\`${j}\``).join(', ') : '(could not list)'}`,
+              '',
+              '### Failing log excerpt (~40 lines, best effort)',
+              '```',
+              logSnippet || '(empty)',
+              '```',
+            ].join('\n');
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['proxy-ci', 'failure'],
+            });

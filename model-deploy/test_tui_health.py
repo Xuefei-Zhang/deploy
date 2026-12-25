@@ -33,6 +33,27 @@ def _make_mock_response(body_bytes):
     return mock_resp
 
 
+def _urlopen_router(handlers):
+    """Fake urlopen that dispatches on the URL instead of call order.
+
+    The older tests queued responses positionally (side_effect=[a, b, c]),
+    which silently encoded *the order in which gather_topology() happened to
+    probe*. When the backend probe was de-duplicated (2026-10-22: the backend
+    is now checked once and its result handed to the proxy check) those tests
+    broke even though behaviour was identical. Dispatch by URL: assert what
+    the code asks for, not when it asks.
+    """
+    def _urlopen(req, *args, **kwargs):
+        url = getattr(req, "full_url", str(req))
+        for needle, response in handlers.items():
+            if needle in url:
+                if isinstance(response, Exception):
+                    raise response
+                return response
+        raise Exception(f"unexpected urlopen: {url}")
+    return _urlopen
+
+
 # ── Load deploy-tui.py (has a dash, so use importlib) ──
 
 TUI_PATH = str(Path(__file__).parent / "deploy-tui.py")
@@ -220,11 +241,12 @@ class TestCheckLitellmHealth:
 
     def test_healthy_response(self, tui):
         """/health returns healthy_count, ok=True, models populated."""
-        health_resp = _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}')
-        models_resp = _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}')
+        router = _urlopen_router({
+            "/health": _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}'),
+            "/v1/models": _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}'),
+        })
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [health_resp, models_resp]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             result = tui.check_litellm_health()
 
         assert result["ok"] is True
@@ -244,11 +266,12 @@ class TestCheckLitellmHealth:
 
     def test_empty_models_list(self, tui):
         """/health OK but /v1/models empty, models=[]."""
-        health_resp = _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}')
-        models_resp = _make_mock_response(b'{"data": []}')
+        router = _urlopen_router({
+            "/health": _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}'),
+            "/v1/models": _make_mock_response(b'{"data": []}'),
+        })
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [health_resp, models_resp]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             result = tui.check_litellm_health()
 
         assert result["ok"] is True
@@ -256,11 +279,12 @@ class TestCheckLitellmHealth:
 
     def test_health_returns_unhealthy_count(self, tui):
         """/health has unhealthy_count > 0, detail shows upstream counts."""
-        health_resp = _make_mock_response(b'{"healthy_count": 2, "unhealthy_count": 1}')
-        models_resp = _make_mock_response(b'{"data": [{"id": "model-1"}]}')
+        router = _urlopen_router({
+            "/health": _make_mock_response(b'{"healthy_count": 2, "unhealthy_count": 1}'),
+            "/v1/models": _make_mock_response(b'{"data": [{"id": "model-1"}]}'),
+        })
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [health_resp, models_resp]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             result = tui.check_litellm_health()
 
         assert result["ok"] is True
@@ -305,11 +329,12 @@ class TestGatherTopology:
 
     def test_all_healthy_chain_ok(self, tui):
         """All components healthy, chain_ok=True."""
-        health_resp = _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}')
-        models_resp = _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}')
+        router = _urlopen_router({
+            "/health": _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}'),
+            "/v1/models": _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}'),
+        })
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [health_resp, models_resp, models_resp]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             topology = tui.gather_topology()
 
         assert topology["litellm"]["ok"] is True
@@ -319,13 +344,13 @@ class TestGatherTopology:
 
     def test_litellm_down_chain_broken(self, tui):
         """LiteLLM down, chain_ok=False."""
-        models_resp = _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}')
+        router = _urlopen_router({
+            # proxy down, backend still up: the chain is broken at the proxy
+            "15721": Exception("Connection refused"),
+            "/v1/models": _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}'),
+        })
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [
-                Exception("Connection refused"),
-                models_resp
-            ]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             topology = tui.gather_topology()
 
         assert topology["litellm"]["ok"] is False
@@ -334,15 +359,16 @@ class TestGatherTopology:
 
     def test_vllm_down_chain_broken(self, tui):
         """vLLM down, chain_ok=False."""
-        health_resp = _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}')
-        models_resp = _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}')
+        # 后端在 9070，代理在 15721：按端口分派，不依赖探测顺序
+        def router(req, *a, **k):
+            url = getattr(req, "full_url", str(req))
+            if ":9070" in url:
+                raise Exception("Connection refused")
+            if "/health" in url:
+                return _make_mock_response(b'{"healthy_count": 3, "unhealthy_count": 0}')
+            return _make_mock_response(b'{"data": [{"id": "Qwen3.6-27B-FP8"}]}')
 
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [
-                health_resp,
-                models_resp,
-                Exception("Connection refused")
-            ]
+        with patch.object(tui.urllib.request, 'urlopen', router):
             topology = tui.gather_topology()
 
         assert topology["litellm"]["ok"] is True
@@ -350,17 +376,12 @@ class TestGatherTopology:
         assert topology["chain_ok"] is False
 
     def test_agents_checked(self, tui):
-        """Topology includes all 4 agent statuses."""
-        models_resp = _make_mock_response(b'{"data": [{"id": "model"}]}')
-
-        with patch.object(tui.urllib.request, 'urlopen') as mock_urlopen:
-            mock_urlopen.side_effect = [
-                Exception("not needed"),
-                models_resp
-            ]
+        """Topology reports every agent in AGENTS (count follows the config)."""
+        with patch.object(tui.urllib.request, 'urlopen',
+                          side_effect=Exception("not needed")):
             topology = tui.gather_topology()
 
-        assert len(topology["agents"]) == 4
+        assert len(topology["agents"]) == len(tui.AGENTS)
         assert all("name" in a for a in topology["agents"])
 
 
@@ -429,3 +450,42 @@ class TestIntegration:
             f"Chain degraded: litellm={topology['litellm']['ok']}, "
             f"vllm={topology['vllm']['ok']}"
         )
+
+
+# ==============================================================================
+# Tests: 加载中 (loading) 不是 degraded —— 2026-10-20 误报回归
+# ==============================================================================
+
+
+class TestLoadingVsDegraded:
+    """生产刚起来时 /v1/models 还没响应，TUI 曾亮黄色 [!]（degraded），
+    用户以为部署失败。判据改为「进程年龄 < LOADING_GRACE ⇒ loading」。"""
+
+    def test_process_age_of_self_is_small(self, tui):
+        age = tui.process_age_seconds(os.getpid())
+        assert age is not None and 0 <= age < 60
+
+    def test_process_age_invalid_pid_is_none(self, tui):
+        assert tui.process_age_seconds(":9070") is None
+        assert tui.process_age_seconds("999999999") is None
+
+    def test_young_unhealthy_profile_is_loading(self, tui, monkeypatch):
+        monkeypatch.setattr(tui, "process_running", lambda pat: str(os.getpid()))
+        monkeypatch.setattr(tui, "check_http_health",
+                            lambda *a, **k: (False, None, "Connection refused"))
+        profiles = {"fake-chain": {"pgrep_pattern": "x", "port": 9070}}
+        st = tui.refresh_status(profiles, {})["fake-chain"]
+        assert st["running"] is True
+        assert st["healthy"] is False
+        assert st.get("loading") is True, "刚起的进程应判 loading，不是 degraded"
+        assert st["error"].startswith("loading")
+
+    def test_old_unhealthy_profile_is_degraded(self, tui, monkeypatch):
+        monkeypatch.setattr(tui, "process_running", lambda pat: str(os.getpid()))
+        monkeypatch.setattr(tui, "process_age_seconds", lambda pid: tui.LOADING_GRACE + 60)
+        monkeypatch.setattr(tui, "check_http_health",
+                            lambda *a, **k: (False, None, "Connection refused"))
+        profiles = {"fake-chain": {"pgrep_pattern": "x", "port": 9070}}
+        st = tui.refresh_status(profiles, {})["fake-chain"]
+        assert st["healthy"] is False
+        assert not st.get("loading"), "超过就绪门仍不可用 = 真 degraded"

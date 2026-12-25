@@ -53,12 +53,18 @@ ARTIFACTS = [
     (lambda p: PROFILES_DIR / f"{p['id']}.json", "proxy-profile.j2"),
 ]
 
+# sidecar 类 profile（kind: embedding）不是聊天链路：它没有对话 e2e，也不该在
+# proxy-switch/profiles/ 里留下一条会被人当成「可切换链路」的条目。生成
+# start.sh + systemd unit 就够，其余跳过。
+EMBEDDING_SKIP_TEMPLATES = {"e2e-test.sh.j2", "e2e-test-config.j2", "proxy-profile.j2"}
+
 # ── Rendering ────────────────────────────────────────────────
 
 def build_context(profile: dict) -> dict:
     """Build Jinja2 context from model.yaml profile."""
     ctx = {
         "id": profile["id"],
+        "kind": profile.get("kind", "chat"),
         "folder": profile["folder"],
         "model": profile["model"],
         "service": profile["service"],
@@ -70,6 +76,9 @@ def build_context(profile: dict) -> dict:
         "fail_safe": profile.get("fail_safe", {"enabled": False}),
         "tests": profile.get("tests", {}),
         "description": profile.get("description", ""),
+        # 已退役 profile（权重已删除）——生成物据此自行禁用，见 models/sglang-prod.yaml
+        "retired": profile.get("retired", False),
+        "retired_at": profile.get("retired_at", ""),
     }
     engine_type = profile["engine"]["type"]
     if engine_type == "vllm":
@@ -79,6 +88,10 @@ def build_context(profile: dict) -> dict:
         ctx["llama_server"] = profile.get("llama_server", {})
     elif engine_type == "sglang":
         ctx["sglang"] = profile.get("sglang", {})
+    elif engine_type == "freetoken":
+        ctx["freetoken"] = profile.get("freetoken", {})
+    elif engine_type == "basalt":
+        ctx["basalt"] = profile["basalt"]
     return ctx
 
 def render_artifact(profile: dict, path_func, template_name):
@@ -132,6 +145,10 @@ def _approx_cmdline(p: dict) -> str:
         return f"sglang serve --model-path {m}"
     if eng == "llama-server":
         return f"llama-server --model {m}"
+    if eng == "freetoken":
+        return f"ft serve --model-path {m}"
+    if eng == "basalt":
+        return f"basalt --serve --model {m}"
     return m
 
 def check_pgrep_collisions(profiles: dict) -> list[str]:
@@ -140,9 +157,11 @@ def check_pgrep_collisions(profiles: dict) -> list[str]:
     Patterns are used as plain substrings by pgrep -f / /proc scanning, so a
     pattern is unsafe if it is a substring of another profile's approximate
     command line. This catches the qwen38 (BF16) vs qwen38-fp8 false-positive
-    class that produces false-green status. Approximation is conservative:
-    it checks the canonical serve invocation; engine+boundary-anchored
-    patterns (e.g. 'vllm serve /path/Model ') are expected to pass.
+    class that produces false-green status, and identical-pattern siblings
+    that defeat the watchdog's model detection (2026-10-15: coder390 eval vs
+    mixed — same model dir, different port; the trailing-space boundary
+    anchor must be appended to the approximation too, or the comparison
+    silently passes).
     """
     collisions = []
     ids = sorted(profiles)
@@ -152,11 +171,33 @@ def check_pgrep_collisions(profiles: dict) -> list[str]:
                 (profiles[a]["model"]["pgrep_pattern"], b, a),
                 (profiles[b]["model"]["pgrep_pattern"], a, b),
             ):
-                if pat and pat in _approx_cmdline(profiles[other]):
+                if pat and pat in _approx_cmdline(profiles[other]) + " ":
                     collisions.append(
                         f"{owner} pattern {pat!r} matches {other} cmdline"
                     )
     return collisions
+
+def check_missing_cli_wrappers(profiles: dict) -> list[str]:
+    """Profiles missing their hand-maintained CLI wrapper (port 9070 only).
+
+    The deploy TUI resolves start_script from the YAML; a missing wrapper
+    silently falls back to `systemctl --user start`, which returns when
+    systemd forks the process and reports a half-loaded 27B as deployed
+    (2026-10-15 incident: sglang-coder390-mixed + sglang-prod missing).
+    Eval/parallel profiles on other ports are not TUI-deployed.
+    """
+    missing = []
+    for pid, prof in profiles.items():
+        cli = (prof.get("service") or {}).get("cli_name")
+        if not cli:
+            continue
+        if (prof.get("network") or {}).get("port", 9070) != 9070:
+            continue
+        wrapper = DEPLOY_ROOT / (prof.get("folder") or pid) / cli
+        if not wrapper.is_file():
+            missing.append(f"{pid}: expected {wrapper.relative_to(DEPLOY_ROOT)}")
+    return missing
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -200,7 +241,13 @@ def main():
     for pid in target_ids:
         profile = profiles[pid]
         print(f"\n=== {pid} ({profile['engine']['type']}) ===")
-        for path_func, tmpl_name in ARTIFACTS:
+        artifacts = ARTIFACTS
+        if profile["engine"]["type"] == "basalt":
+            artifacts = [*ARTIFACTS, (lambda p: DEPLOY_ROOT / p["folder"] / "basalt.json", "basalt.json.j2")]
+        for path_func, tmpl_name in artifacts:
+            if profile.get("kind") == "embedding" and tmpl_name in EMBEDDING_SKIP_TEMPLATES:
+                print(f"  [skip] {tmpl_name} (kind=embedding：sidecar 无对话 e2e / proxy profile)")
+                continue
             try:
                 out_path, content = render_artifact(profile, path_func, tmpl_name)
                 if write_or_diff(out_path, content, args.dry_run):
@@ -212,6 +259,15 @@ def main():
 
     print()
     if args.check:
+        # CLI wrapper presence — hand-maintained (not generated), so the
+        # artifact loop above cannot see them. See check_missing_cli_wrappers.
+        missing_clis = check_missing_cli_wrappers(profiles)
+        if missing_clis:
+            print("\nCLI WRAPPERS MISSING — deploy-tui falls back to systemctl "
+                  "start (no readiness gate):")
+            for m in missing_clis:
+                print(f"  ✗ {m}")
+            sys.exit(1)
         if changed:
             print("\nDRIFT DETECTED - run without --check to regenerate, or review the diffs above.")
             sys.exit(1)

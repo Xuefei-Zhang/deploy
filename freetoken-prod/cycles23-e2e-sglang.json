@@ -1,0 +1,57 @@
+{
+  "profile": "sglang-qwen38-fp8-prod",
+  "timestamp": "2026-09-20T13:17:36.065936",
+  "overall_passed": false,
+  "steps": [
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": false,
+      "error": "Proxy not ready, skipping proxy API tests",
+      "duration": 11.191676139831543,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-already-running",
+          "passed": true,
+          "error": null,
+          "duration": 0.02195882797241211,
+          "details": {
+            "message": "model ready on :9070 in 0s"
+          }
+        },
+        {
+          "name": "proxy-health-check",
+          "passed": true,
+          "error": null,
+          "duration": 0.0018129348754882812,
+          "details": {
+            "message": "proxy started: Proxy ready on :15721 in 0s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 0.544769287109375,
+          "details": {
+            "response_preview": "Hello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "streaming",
+          "passed": true,
+          "error": null,
+          "duration": 0.6173243522644043,
+          "details": {
+            "response_preview": "1, 2, 3, 4, 5",
+            "has_tool_calls": false
+          }
+        }
+      ]
+    }
+  ],
+  "total_duration": 11.20101284980774,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/sglang-qwen38-fp8-prod.yaml"
+}

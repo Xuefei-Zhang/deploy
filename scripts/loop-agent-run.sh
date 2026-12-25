@@ -44,7 +44,7 @@ log() {
 
 log "Checking model readiness..."
 if ! bash scripts/model-ready-check.sh; then
-    log "Model not ready after restore attempt — escalating"
+    log "Model stack not ready; leaving recovery to deploy-watchdog"
     # Record escalation
     NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     mkdir -p .loop

@@ -1,0 +1,40 @@
+{
+  "base_url": "http://localhost:9070/v1",
+  "model": "Qwen3.6-27B-FP8",
+  "concurrency": 4,
+  "max_tokens_per_req": 512,
+  "per_request": [
+    {
+      "ttft_s": 0.146,
+      "total_s": 5.417,
+      "content_chunks": 97,
+      "reasoning_chunks": 127
+    },
+    {
+      "ttft_s": 0.145,
+      "total_s": 5.417,
+      "content_chunks": 97,
+      "reasoning_chunks": 127
+    },
+    {
+      "ttft_s": 0.145,
+      "total_s": 5.416,
+      "content_chunks": 97,
+      "reasoning_chunks": 127
+    },
+    {
+      "ttft_s": 0.145,
+      "total_s": 5.416,
+      "content_chunks": 97,
+      "reasoning_chunks": 127
+    }
+  ],
+  "agg": {
+    "ttft_p50_s": 0.145,
+    "wall_s": 5.417,
+    "total_content_chunks": 388,
+    "total_reasoning_chunks": 508,
+    "total_chunks": 896,
+    "throughput_chunks_per_s": 165.39
+  }
+}

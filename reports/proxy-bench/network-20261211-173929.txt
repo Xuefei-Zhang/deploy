@@ -1,0 +1,12 @@
+  openai-models      http=401.0 tls=0.291498s total=0.63596s
+  chatgpt-backend    http=401.0 tls=0.269025s total=0.61012s
+  antigravity        http=200.0 tls=0.282717s total=1.466405s
+  generativelanguage http=404.0 tls=0.288861s total=0.616963s
+Traceback (most recent call last):
+  File "/home/xuefeiz2/deploy/scripts/proxy-llm-bench.py", line 401, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/home/xuefeiz2/deploy/scripts/proxy-llm-bench.py", line 390, in main
+    if args.out:
+       ^^^^^^^^
+AttributeError: 'Namespace' object has no attribute 'out'

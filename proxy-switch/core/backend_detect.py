@@ -86,7 +86,10 @@ def detect(port: int = 9070, timeout: int = 5) -> BackendInfo:
                 owned = m.get("owned_by", "")
                 info.model = mid
                 # Heuristic: owned_by contains "llamacpp" or ".gguf" → llama-server
-                if "llamacpp" in owned or mid.endswith(".gguf") or owned == "ggerganov":
+                if owned == "basalt":
+                    info.engine = "basalt"
+                    info.supports_anthropic_api = True
+                elif "llamacpp" in owned or mid.endswith(".gguf") or owned == "ggerganov":
                     info.engine = "llama-server"
                 else:
                     info.engine = "vllm-openai"

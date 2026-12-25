@@ -6,6 +6,9 @@ id: qwopus-prod
 folder: qwopus-prod
 description: vLLM with Qwopus3.6-27B-v2-FP8, no proxy layer (direct connection)
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: active
+
 model:
   display_name: Qwopus3.6-27B-v2-FP8
   path: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8
@@ -62,7 +65,7 @@ offload:
 
 fail_safe:
   enabled: true
-  restore_service: vllm-fp8
+  restore_service: vllm-qwen38-fp8
   restore_wait_seconds: 180
 
 tests:

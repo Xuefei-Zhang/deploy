@@ -1,0 +1,88 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-coder390-eval — e2e test config (generated from model.yaml, do not edit)
+# ──────────────────────────────────────────────────────────────
+name: sglang-coder390-eval
+description: 评估专用实例 (9071, 独立后端) —— Coder390 NVFP4 W4A4-W8A8 + DFlash2, 不占生产 9070
+
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [9071]
+  dependencies:
+    - command: sglang
+      check: "sglang version"
+      hint: "Install sglang: pip install sglang"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
+
+deploy:
+  engine: sglang
+  model_path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+  port: 9071
+  venv: ~/.venv
+  served_model_name: Qwen3.6-27B-FP8
+  proxy:
+    enabled: false
+  args:
+    tp-size: 1
+    mem-fraction-static: 0.38
+    context-length: 262144
+    attention-backend: flashinfer
+    tool-call-parser: qwen3_coder
+    schedule-policy: fcfs
+    max-running-requests: 8
+  timeout_seconds: 600
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Say "hello" in one word
+        max_tokens: 500
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Count from 1 to 5
+        max_tokens: 200
+        stream: true
+      expect:
+        non_empty: true
+
+    - name: reasoning-convergence
+      description: 长思考收敛性 — 本模型卖点（治「停不下来、写满 94K 不出答案」）；content 必须非空
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: A train leaves city A at 60 km/h toward city B, 300 km away. Another train leaves city B at 80 km/h toward city A at the same time. When and where do they meet? Answer with the time in hours and the distance from city A, in one sentence.
+        max_tokens: 2048
+      expect:
+        non_empty: true
+
+    - name: coding-basic
+      description: 代码能力冒烟（Coder390 的强化方向）
+      request:
+        model: Qwen3.6-27B-FP8
+        messages:
+          - role: user
+            content: Write a Python one-liner that reverses a string. Code only.
+        max_tokens: 400
+      expect:
+        non_empty: true
+
+
+offload:
+  stop_systemd_service: sglang-coder390-eval
+  wait_seconds: 10
+  verify_port_freed: true
+  force_kill_pattern: "sglang.*sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9071 "

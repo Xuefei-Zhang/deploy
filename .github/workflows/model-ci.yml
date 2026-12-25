@@ -1,0 +1,216 @@
+# ──────────────────────────────────────────────────────────────
+# Model CI (invasive) — offloads production, swaps models,
+# restores it. Strictly serial: one GPU.
+#
+# The entire detect -> offload -> per-profile -> restore cycle is
+# owned by model-deploy/run-e2e-all.sh. This workflow adds NO
+# offload/restore/kill logic of its own.
+#
+# Profile selection (run-e2e-all.sh contract): first positional
+# argument = empty (regular set, ci_regular: true) | "all"
+# (every ci_status in {active,watch}) | comma-separated list.
+# Exit code reflects ONLY ci_status:active profiles; watch
+# failures are non-blocking inside the script — a red run here
+# means a real active-profile failure.
+#
+# If production is already down when the probe runs, the job
+# warns and passes (no swap is attempted on a down chain).
+# Failure notifications are gated on the repo variable CI_NOTIFY.
+# ──────────────────────────────────────────────────────────────
+
+name: Model CI (invasive)
+
+on:
+  schedule:
+    - cron: '0 4 * * *'  # Daily UTC 04:00 (Beijing 12:00)
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: 'empty = regular set; all = full matrix; or comma-separated profile names'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+concurrency:
+  group: model-ci
+  cancel-in-progress: false  # one GPU: never overlap runs
+
+jobs:
+  # ─── Job 1: invasive model E2E (self-hosted GPU runner) ─────
+  test:
+    name: Model E2E (invasive)
+    runs-on: [self-hosted, gpu, linux]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe production chain
+        run: |
+          vllm_ok=0
+          proxy_ok=0
+          curl -sf --max-time 10 http://127.0.0.1:9070/v1/models > /dev/null && vllm_ok=1
+          curl -sf --max-time 10 -H "Authorization: Bearer sk-litellm-proxy" http://127.0.0.1:15721/v1/models > /dev/null && proxy_ok=1
+          if [ "$vllm_ok" = "1" ] && [ "$proxy_ok" = "1" ]; then
+            echo "✅ Production chain up (vLLM :9070, LiteLLM :15721)"
+            echo "PROD_UP=true" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ production chain down - skipping model-ci run (non-failure)"
+            echo "   vLLM 127.0.0.1:9070     -> $([ "$vllm_ok" = 1 ] && echo up || echo DOWN)"
+            echo "   LiteLLM 127.0.0.1:15721 -> $([ "$proxy_ok" = 1 ] && echo up || echo DOWN)"
+          fi
+
+      - name: Run parameterized E2E pipeline
+        if: env.PROD_UP == 'true'
+        env:
+          PROFILE_INPUT: ${{ inputs.profiles }}
+        run: |
+          if [ -z "$PROFILE_INPUT" ]; then
+            echo "No 'profiles' input -> running regular set (ci_regular: true)"
+            bash model-deploy/run-e2e-all.sh
+          else
+            echo "Running explicit profile selection: $PROFILE_INPUT"
+            bash model-deploy/run-e2e-all.sh "$PROFILE_INPUT"
+          fi
+
+      - name: Logs on failure (debug aid)
+        if: failure()
+        run: |
+          echo "===== /tmp/e2e-orchestrator.log (last 200 lines) ====="
+          tail -n 200 /tmp/e2e-orchestrator.log 2>/dev/null || echo "(no orchestrator log found)"
+          echo ""
+          echo "===== per-profile reports (/tmp/e2e-reports) ====="
+          found=0
+          for d in /tmp/e2e-reports/*/; do
+            [ -d "$d" ] || continue
+            found=1
+            echo "--- $d"
+            if [ -f "$d/report.json" ]; then
+              python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print('overall_passed:', d.get('overall_passed'), '| duration:', d.get('total_duration'))" "$d/report.json" 2>/dev/null || true
+            fi
+            [ -f "$d/report.md" ] && tail -n 20 "$d/report.md"
+          done
+          [ "$found" = "1" ] || echo "(no per-profile reports found)"
+
+  # ─── Job 2: read-only community bench smoke (L2c, ADR-0005) ─
+  # 严格只读：只发小请求（random 2K/128，c=2，~30s），不 offload、不换模型、
+  # 不碰任何进程。环境脏（外来 GPU 进程 / swap / 引擎未预热）→ **skip 不 fail**：
+  # GPU 有邻居不是代码缺陷（ADR-0002），把它变红叉只会训练忽略红叉。
+  bench-smoke:
+    name: Bench smoke (read-only, L2c)
+    runs-on: [self-hosted, deploy]
+    # 必须等 invasive job 跑完：同一张卡，bench smoke 与 offload/swap 同窗
+    # 会互相污染（一个 GPU；workflow 级 concurrency 只挡 workflow 之间）。
+    needs: [test]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Probe production chain
+        run: |
+          if curl -sf --max-time 10 http://127.0.0.1:9070/v1/models > /dev/null; then
+            echo "✅ vLLM :9070 up"
+            echo "PROD_UP=true" >> "$GITHUB_ENV"
+          else
+            echo "⚠️ production down - skipping bench smoke (non-failure)"
+          fi
+
+      - name: Environment gate (skip on contaminated env — NOT a failure)
+        if: env.PROD_UP == 'true'
+        run: |
+          if python3 scripts/perfcheck/env_gate.py > /tmp/bench-env-gate.json; then
+            echo "ENV_OK=true" >> "$GITHUB_ENV"
+            echo "✅ env gate OK — bench smoke will run"
+          else
+            code=$?
+            echo "⚠️ env gate exit $code — skipping bench smoke (this is NOT a failure)"
+            python3 -c "
+          import json
+          d = json.load(open('/tmp/bench-env-gate.json'))
+          g, e = d['gate'], d['env']
+          print('env verdict :', g['verdict'], '| exit', g['exit_code'])
+          for r in g['reasons']:
+              print('  BLOCK :', r)
+          " || true
+          fi
+
+      - name: Bench smoke — vllm bench serve random c=2 (~30s)
+        if: env.PROD_UP == 'true' && env.ENV_OK == 'true'
+        run: |
+          PYTHONPATH="${{ github.workspace }}/scripts:$PYTHONPATH" \
+          timeout 300 python3 -m perfcheck bench-serve \
+            --dataset-name random --input-len 2048 --output-len 128 \
+            --num-prompts 24 --max-concurrency 2 --seed 0
+          echo "✅ bench smoke done (exit $?)"
+
+  # ─── Job 3: notify (issue on failure, gated on CI_NOTIFY) ────
+  notify:
+    name: Notify on failure
+    needs: [test, bench-smoke]
+    if: failure() && vars.CI_NOTIFY == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create failure issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { execSync } = require('child_process');
+
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const apiBase = `https://api.github.com/repos/${context.repo.owner}/${context.repo.repo}`;
+            const token = process.env.GITHUB_TOKEN;
+
+            let failedJobs = [];
+            let logSnippet = '(log fetch unavailable)';
+            try {
+              const res = await github.rest.actions.listJobsForWorkflowRun({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                run_id: context.runId,
+                filter: 'failure',
+              });
+              const failed = res.data.jobs || [];
+              failedJobs = failed.map((j) => j.name);
+              const first = failed[0];
+              if (first) {
+                const cmd =
+                  `curl -sfL --max-time 60 -H "Authorization: Bearer ${token}" ` +
+                  `"${apiBase}/actions/jobs/${first.id}/logs" -o /tmp/faillogs.zip ` +
+                  '&& unzip -p /tmp/faillogs.zip > /tmp/faillog.txt ' +
+                  '&& if grep -q ::error /tmp/faillog.txt; then ' +
+                  'grep -m1 -B5 -A35 ::error /tmp/faillog.txt | head -50; ' +
+                  'else tail -40 /tmp/faillog.txt; fi > /tmp/failsnippet.txt';
+                execSync(cmd, { timeout: 120000 });
+                logSnippet = fs.readFileSync('/tmp/failsnippet.txt', 'utf8').trim();
+              }
+            } catch (e) {
+              console.log(`job-log fetch failed (best effort): ${e.message}`);
+            }
+
+            const title = `[ci] model-ci.yml failed: ${failedJobs.join(', ') || 'unknown job'}`;
+            const body = [
+              'Model CI run failed.',
+              '',
+              `**Run:** ${runUrl}`,
+              `**Branch:** \`${context.ref}\``,
+              `**SHA:** \`${context.sha}\``,
+              `**Failed jobs:** ${failedJobs.length ? failedJobs.map((j) => `\`${j}\``).join(', ') : '(could not list)'}`,
+              '',
+              '### Failing log excerpt (~40 lines, best effort)',
+              '```',
+              logSnippet || '(empty)',
+              '```',
+            ].join('\n');
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['proxy-ci', 'failure'],
+            });

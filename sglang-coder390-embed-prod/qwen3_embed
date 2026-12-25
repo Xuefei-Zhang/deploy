@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# ──────────────────────────────────────────────────────────────
+# qwen3_embed — Qwen3-Embedding-8B（RAG 向量化）独立 CLI
+#
+# 定位：**额外能力，不是链路**。
+#   · 不让任何链路自动拉起它（默认不占显存）。要用 RAG 就显式 start，
+#     训练/换模型/释放显存就显式 stop。
+#   · 端口 9075，与 9070 的聊天链路互不干扰（但共享同一张卡）。
+#   · 前提是聊天主链已经在跑：SGLang 的 --mem-fraction-static 相对「启动
+#     那一刻的空闲显存」计算，8B 先占 14 GiB 会让 27B 直接起不来。
+#
+# 为什么不做成自动启动（2026-10-22 的教训）
+#   主链 + 8B sidecar 一起长驻 = 92 GiB 常驻，卡片只剩几十 MiB，
+#   训练（~/data/sinsoft/training）直接被挤死。嵌入是「用时才要」的能力，
+#   不该跟聊天链路绑生命周期。
+#
+# 用法:
+#   qwen3_embed start | stop | restart | status | test | logs
+#   qwen3_embed test --proxy-only --json        # 参数原样传给冒烟脚本
+# ──────────────────────────────────────────────────────────────
+set -uo pipefail
+
+SERVICE="sglang-coder390-embed"
+PORT=9075
+MAIN_PORT=9070
+MAIN_CLI="sglang_coder390_mixed"
+MODEL_NAME="Qwen3-Embedding-8B"
+SERVED_NAME="qwen3-embedding-8b"
+PGREP="sglang serve --model-path /home/xuefeiz2/models/Qwen3-Embedding-8B"
+READY_TIMEOUT="${QWEN3_EMBED_READY_TIMEOUT:-300}"
+SMOKE="$HOME/deploy/scripts/embed-smoke.py"
+LOG_DIR="$HOME/deploy/logs/sglang-coder390-embed"
+
+alive()   { pgrep -f "$PGREP" >/dev/null 2>&1; }
+healthy() { curl -sf --max-time 3 "http://localhost:${PORT}/health" >/dev/null 2>&1; }
+
+# 主链是否已经占好显存。**故意不要求 /health 快速返回**：GPU 被别的活（训练）
+# 压住时 /health 可能要 5–10 s（实测 7 s），那时主链其实好好地跑着 —— 用健康
+# 检查当门禁会误判成「主链没起」，把该起的嵌入挡在门外。
+main_up() {
+  systemctl --user is-active --quiet "sglang-coder390-mixed.service" 2>/dev/null && return 0
+  ss -tln 2>/dev/null | grep -q ":${MAIN_PORT} " || return 1
+}
+
+gpu_free_mib() {
+  nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1
+}
+
+self_gpu_mib() {
+  local pid
+  pid=$(pgrep -f "$PGREP" | head -1) || return 0
+  [ -n "${pid:-}" ] || return 0
+  nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader,nounits 2>/dev/null \
+    | awk -F', ' -v p="$pid" '$1==p {print $2; exit}'
+}
+
+# ─── start ────────────────────────────────────────────────────
+
+start() {
+  if healthy; then
+    echo "  ${MODEL_NAME} already serving on :${PORT}   ✓"
+    return 0
+  fi
+
+  # 主链没 ready 就别起。两个理由：显存分配顺序（硬约束），以及主链不在时
+  # 嵌入根本没消费者（agent 都走 15721 → 9070）。
+  if ! main_up; then
+    echo "FATAL: 主链 :${MAIN_PORT} 没在跑 —— 嵌入 sidecar 不能单独启动。"
+    echo "       先起主链: ${MAIN_CLI} start"
+    echo "       然后:     qwen3_embed start"
+    return 1
+  fi
+
+  local before
+  before=$(gpu_free_mib)
+
+  echo "  Starting ${MODEL_NAME} on :${PORT} (独立 sidecar) ..."
+  if ! systemctl --user start "$SERVICE" 2>/dev/null; then
+    echo "  FAILED: systemctl --user start ${SERVICE}"
+    echo "  排查: journalctl --user -u ${SERVICE} -n 30"
+    return 1
+  fi
+
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if healthy; then
+      local after used
+      after=$(gpu_free_mib)
+      used=$(( ${before:-0} - ${after:-0} ))
+      echo "  ready in ${elapsed}s   ✓"
+      echo "  直连 : http://localhost:${PORT}/v1/embeddings"
+      echo "  代理 : http://localhost:15721/v1/embeddings  (model: ${SERVED_NAME})"
+      echo "  显存 : 本次增加约 ${used} MiB（卡片现空闲 ${after} MiB）"
+      echo "  验证 : qwen3_embed test"
+      echo "  释放 : qwen3_embed stop"
+      return 0
+    fi
+    if [ "$elapsed" -ge "$READY_TIMEOUT" ]; then
+      echo "  TIMEOUT after ${READY_TIMEOUT}s"
+      echo "  排查: tail ${LOG_DIR}/serve.log"
+      return 1
+    fi
+    # systemd 已放弃就别空等 —— 最常见是 start.sh 的 min_free_mib 预检挡住
+    if ! systemctl --user is-active --quiet "$SERVICE" 2>/dev/null; then
+      echo "  FAILED: unit 提前退出"
+      echo "  常见原因: 显存不足（start.sh 的 min_free_mib 预检）"
+      echo "  排查: journalctl --user -u ${SERVICE} -n 30"
+      echo "        tail ${LOG_DIR}/serve.log"
+      return 1
+    fi
+    sleep 2
+  done
+}
+
+# ─── stop ─────────────────────────────────────────────────────
+
+stop() {
+  if ! systemctl --user is-active --quiet "$SERVICE" 2>/dev/null && ! alive; then
+    echo "  ${MODEL_NAME} 没在跑（无需操作）"
+    return 0
+  fi
+  local before
+  before=$(gpu_free_mib)
+  echo "  Stopping ${MODEL_NAME} (:${PORT}) ..."
+  systemctl --user stop "$SERVICE" 2>/dev/null || true
+  local waited=0
+  while alive && [ "$waited" -lt 20 ]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if alive; then
+    echo "  WARN: 进程仍在（PID $(pgrep -f "$PGREP" | tr '\n' ' ')）"
+    return 1
+  fi
+  echo "  stopped   ✓   卡片空闲 ${before} → $(gpu_free_mib) MiB"
+}
+
+# ─── status ───────────────────────────────────────────────────
+
+status() {
+  local state
+  # systemctl is-active 会把「inactive」打到 stdout 且返回非零；不先吃掉 stdout
+  # 就会变成 state="inactive\ninactive"，多打一行。
+  state=$(systemctl --user is-active "$SERVICE" 2>/dev/null || true)
+  [ -n "${state:-}" ] || state="inactive"
+  echo "${MODEL_NAME} — RAG 嵌入 sidecar（独立，不随主链自启）"
+  echo "  unit     : ${SERVICE}.service   ${state}"
+  printf "  port     : %s   " "$PORT"
+  if healthy; then echo "health ✓"; else echo "health ✗"; fi
+  if healthy; then
+    local dim
+    dim=$(curl -sf --max-time 5 "http://localhost:${PORT}/v1/embeddings" \
+      -H 'Content-Type: application/json' \
+      -d "{\"model\":\"${SERVED_NAME}\",\"input\":\"status\"}" 2>/dev/null \
+      | grep -o '"embedding":\[[^]]*\]' | tr ',' '\n' | wc -l)
+    echo "  served   : ${SERVED_NAME}   ${dim} 维"
+    local self
+    self=$(self_gpu_mib)
+    [ -n "${self:-}" ] && echo "  显存     : 本服务 ${self} MiB"
+  fi
+  echo "  卡片空闲 : $(gpu_free_mib) MiB"
+  if main_up; then
+    echo "  主链     : :${MAIN_PORT} 在跑 ✓（嵌入可以启动）"
+  else
+    echo "  主链     : :${MAIN_PORT} 没在跑 ✗（嵌入必须先等主链 ready）"
+  fi
+  if [ "$state" = "active" ] && ! healthy; then
+    echo "  注意     : unit 活着但端口不响应 —— tail ${LOG_DIR}/serve.log"
+  fi
+}
+
+# ─── dispatch ─────────────────────────────────────────────────
+
+case "${1:-status}" in
+  start)   start ;;
+  stop)    stop ;;
+  restart) stop; start ;;
+  status)  status ;;
+  test)    shift; exec python3 "$SMOKE" "$@" ;;
+  logs)    exec tail -f "${LOG_DIR}/serve.log" ;;
+  *)
+    echo "Usage: $0 [start|stop|restart|status|test|logs]"
+    echo "  start  显式启动（前提：主链 :${MAIN_PORT} 已 ready）"
+    echo "  stop   立刻释放约 19 GiB（训练/换模型前用这个）"
+    echo "  test   活体冒烟：维度/语义排序/检索 top-1/代理路由（参数透传）"
+    echo "  logs   tail -f 服务日志"
+    ;;
+esac

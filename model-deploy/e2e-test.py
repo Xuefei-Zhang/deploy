@@ -92,6 +92,12 @@ class DeployConfig:
     chat_template: Optional[str] = None
     proxy: Optional[dict] = None
     args: dict = field(default_factory=dict)
+    # 2026-10-19: profile 声明的环境变量（e2e 框架自拉起的进程读不到
+    # systemd unit 里的 Environment=）。目前唯一用途:
+    # SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1 —— context_length 高于
+    # checkpoint 原生 max_position_embeddings 时必需的放行开关
+    # （只放行长度，不提供 YaRN；YaRN 走 args.json-model-override-args）。
+    env: dict = field(default_factory=dict)
     timeout_seconds: int = 180
 
 
@@ -232,6 +238,7 @@ def load_profile_config(profile_name: str) -> ProfileConfig:
         chat_template=_resolve_path(dep.get("chat_template")) if dep.get("chat_template") else None,
         proxy=dep.get("proxy"),
         args=dep.get("args", {}),
+        env={str(k): str(v) for k, v in (dep.get("env") or {}).items()},
         timeout_seconds=dep.get("timeout_seconds", 180),
     )
 
@@ -529,6 +536,62 @@ def build_vllm_command(config: DeployConfig) -> list[str]:
     return cmd
 
 
+def build_freetoken_command(config: DeployConfig) -> list[str]:
+    """构建 FreeToken ft serve 命令"""
+    cmd = [
+        "ft", "serve", "--model-path", config.model_path,
+        "--host", "0.0.0.0",
+        "--port", str(config.port),
+    ]
+
+    # 处理 args dict 中的每个参数
+    args = config.args
+    for key, value in args.items():
+        flag = f"--{key}"
+        if isinstance(value, bool):
+            if value:
+                cmd.append(flag)
+        elif isinstance(value, (int, float)):
+            cmd.extend([flag, str(value)])
+        elif isinstance(value, str):
+            cmd.extend([flag, value])
+        elif isinstance(value, dict):
+            cmd.extend([flag, json.dumps(value)])
+
+    if config.served_model_name:
+        cmd.extend(["--served-model-name", config.served_model_name])
+
+    return cmd
+
+
+def build_sglang_command(config: DeployConfig) -> list[str]:
+    """构建 SGLang sglang serve 命令"""
+    cmd = [
+        "sglang", "serve", "--model-path", config.model_path,
+        "--host", "0.0.0.0",
+        "--port", str(config.port),
+    ]
+
+    # 处理 args dict 中的每个参数
+    args = config.args
+    for key, value in args.items():
+        flag = f"--{key}"
+        if isinstance(value, bool):
+            if value:
+                cmd.append(flag)
+        elif isinstance(value, (int, float)):
+            cmd.extend([flag, str(value)])
+        elif isinstance(value, str):
+            cmd.extend([flag, value])
+        elif isinstance(value, dict):
+            cmd.extend([flag, json.dumps(value)])
+
+    if config.served_model_name:
+        cmd.extend(["--served-model-name", config.served_model_name])
+
+    return cmd
+
+
 def build_llama_command(config: DeployConfig) -> list[str]:
     """构建 llama-server 命令"""
     llama_server = shutil.which("llama-server")
@@ -559,10 +622,16 @@ def build_llama_command(config: DeployConfig) -> list[str]:
 
 def build_deploy_command(config: DeployConfig) -> list[str]:
     """根据 engine 类型构建部署命令"""
+    if config.engine == "basalt":
+        return ["bash", config.args["start-script"]]
     if config.engine == "llama-server":
         return build_llama_command(config)
     elif config.engine == "vllm":
         return build_vllm_command(config)
+    elif config.engine == "freetoken":
+        return build_freetoken_command(config)
+    elif config.engine == "sglang":
+        return build_sglang_command(config)
     else:
         raise ValueError(f"Unknown engine: {config.engine}")
 
@@ -586,6 +655,15 @@ def start_model(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
     env = _source_venv(config.venv) if config.venv else os.environ.copy()
     if config.engine == "vllm":
         env["VLLM_USE_PRECOMPILED_FUSED_MOE"] = "1"
+    if config.engine == "freetoken" and config.venv:
+        # CUDA JIT needs libnvrtc-builtins.so.13.0 from the venv
+        env["LD_LIBRARY_PATH"] = os.path.join(
+            os.path.expanduser(config.venv),
+            "lib/python3.12/site-packages/nvidia/cu13/lib",
+        ) + os.pathsep + env.get("LD_LIBRARY_PATH", "")
+    # profile 声明的 env（见 DeployConfig.env）：加在最后，profile 的意图
+    # 覆盖上面的缺省值，但不覆盖调用者继承的环境（不存在同名冲突时无影响）。
+    env.update(config.env)
 
     log_path = Path(f"/tmp/e2e-test-{config.engine}-{config.port}.log")
     try:
@@ -659,7 +737,7 @@ def start_proxy(config: DeployConfig) -> tuple[Optional[subprocess.Popen], Optio
         return None, f"Unknown proxy type: {proxy_type}"
 
 
-def wait_for_model(port: int, timeout: int, label: str = "model") -> tuple[bool, str]:
+def wait_for_model(port: int, timeout: int, label: str = "model", engine: str = "") -> tuple[bool, str]:
     """等待模型服务就绪，通过轮询 /v1/models。"""
     import urllib.request
     start_ts = time.time()
@@ -667,7 +745,12 @@ def wait_for_model(port: int, timeout: int, label: str = "model") -> tuple[bool,
         try:
             req = urllib.request.Request(f"http://localhost:{port}/v1/models", method="GET")
             with urllib.request.urlopen(req, timeout=5) as resp:
-                if resp.status == 200:
+                ready = resp.status == 200
+                if ready and engine == "basalt":
+                    ready = any(m.get("owned_by") == "basalt" and
+                                (m.get("status") or {}).get("value") == "loaded"
+                                for m in json.load(resp).get("data", []))
+                if ready:
                     elapsed = int(time.time() - start_ts)
                     return True, f"{label} ready on :{port} in {elapsed}s"
         except Exception:
@@ -900,7 +983,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
 
             # 2.1 Verify model is already running
             model_port = config.deploy.port
-            model_ready, model_msg = wait_for_model(model_port, 30, label="model")
+            model_ready, model_msg = wait_for_model(model_port, 30, label="model", engine=config.deploy.engine)
             if not model_ready:
                 return StepResult(step=2, name="e2e_test", passed=False,
                                   error=f"Model not responding on port {model_port}: {model_msg}",
@@ -909,22 +992,18 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
             sub_results.append(TestResult(name="model-already-running", passed=True,
                                           details={"message": model_msg}, duration=elapsed))
 
-            # 2.2 Start proxy (managed lifecycle)
+            # 2.2 Proxy: readiness-only (--no-deploy never starts or kills the proxy)
             proxy_cfg = config.deploy.proxy or {}
             if proxy_cfg.get("enabled", False):
-                proxy_process, proxy_err = start_proxy(config.deploy)
-                if proxy_err:
-                    errors.append(f"Failed to start proxy: {proxy_err}")
+                proxy_port = proxy_cfg.get("port", 15721)
+                proxy_start = time.time()
+                proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=15)
+                proxy_elapsed = time.time() - proxy_start
+                if proxy_ready:
+                    sub_results.append(TestResult(name="proxy-already-running", passed=True,
+                                                  details={"message": proxy_msg}, duration=proxy_elapsed))
                 else:
-                    proxy_port = proxy_cfg.get("port", 15721)
-                    proxy_start = time.time()
-                    proxy_ready, proxy_msg = wait_for_proxy(proxy_port, timeout=30)
-                    if proxy_ready:
-                        proxy_elapsed = time.time() - proxy_start
-                        sub_results.append(TestResult(name="proxy-health-check", passed=True,
-                                                      details={"message": f"proxy started: {proxy_msg}"}, duration=proxy_elapsed))
-                    else:
-                        errors.append(f"Proxy not responding: {proxy_msg}")
+                    errors.append(f"Proxy not responding on :{proxy_port} (start it before --no-deploy run): {proxy_msg}")
         else:
             # ── Deploy mode: start fresh ──
 
@@ -945,7 +1024,7 @@ def run_step2_e2e(config: ProfileConfig, no_deploy: bool = False) -> StepResult:
 
             # 2.3 Wait for model ready (track duration)
             startup_start = time.time()
-            ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds)
+            ready, msg = wait_for_model(config.deploy.port, config.deploy.timeout_seconds, engine=config.deploy.engine)
             if not ready:
                 cleanup_process(model_process)
                 return StepResult(step=2, name="e2e_test", passed=False,
@@ -1122,7 +1201,15 @@ def restore_production(config: ProfileConfig) -> Optional[str]:
     print(f"[FAIL-SAFE] 恢复生产服务: {fs.restore_systemd_service}")
 
     # 1. 确保测试模型已被停止
-    force_kill_processes(f"vllm serve.*{config.deploy.model_path}")
+    _kill_patterns = {
+        "vllm": f"vllm serve.*{config.deploy.model_path}",
+        "freetoken": f"ft serve.*{config.deploy.model_path}",
+        "sglang": f"sglang serve.*{config.deploy.model_path}",
+    }
+    force_kill_patterns = _kill_patterns.get(
+        config.deploy.engine, config.deploy.model_path
+    )
+    force_kill_processes(force_kill_patterns)
     time.sleep(1)
 
     # 2. 等待端口释放
@@ -1412,7 +1499,10 @@ def _run_e2e_inner(profile_name: str, config: ProfileConfig,
     """E2E 测试核心流程 (不带 fail-safe wrapper)。"""
     # 确定运行哪些步骤
     active_steps = steps
-    if skip_hardware:
+    if skip_hardware or no_deploy:
+        # no_deploy (live test): the model under test already occupies the
+        # GPU + port it is supposed to need, so the "resources free" check
+        # is self-contradictory. Skip it (symmetric with Step 3 below).
         active_steps.discard(1)
     if skip_offload or no_deploy:
         active_steps.discard(3)

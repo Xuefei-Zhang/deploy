@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>GPU 功耗与稳定性调研报告 — RTX PRO 6000 Blackwell（450W 限制评估）</title>
+<style>
+  :root {
+    --bg: #f6f8fa; --panel: #ffffff; --panel2: #eef2f6; --border: #d8dee4;
+    --fg: #1f2328; --muted: #656d76; --accent: #0969da;
+    --red: #cf222e; --orange: #bc4c00; --green: #1a7f37; --yellow: #9a6700; --purple: #8250df;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: -apple-system, "Segoe UI", "Noto Sans CJK SC", "PingFang SC", sans-serif; line-height: 1.65; padding: 32px 24px; max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  h2 { font-size: 1.15em; margin: 36px 0 12px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  h3 { font-size: 1em; margin: 20px 0 8px; }
+  .meta { color: var(--muted); font-size: 0.85em; margin-bottom: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 12px 0; }
+  .kpi-row { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
+  .kpi { flex: 1; min-width: 150px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; text-align: center; }
+  .kpi .v { font-size: 1.6em; font-weight: 700; }
+  .kpi .l { font-size: 0.8em; color: var(--muted); margin-top: 2px; }
+  .v.red { color: var(--red); } .v.orange { color: var(--orange); } .v.green { color: var(--green); } .v.blue { color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.88em; margin: 10px 0; background: var(--panel); }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel2); color: var(--accent); white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  code, .mono { font-family: "JetBrains Mono", Consolas, monospace; font-size: 0.9em; background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+  pre.codeblock { font-family: "JetBrains Mono", Consolas, monospace; font-size: 0.8em; background: #0d1117; color: #c9d1d9; border-radius: 8px; padding: 14px 16px; overflow-x: auto; margin: 10px 0; line-height: 1.5; }
+  pre.codeblock .g { color: #7ee787; } pre.codeblock .r { color: #ff7b72; } pre.codeblock .y { color: #e3b341; } pre.codeblock .c { color: #8b949e; }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.78em; font-weight: 600; margin-right: 4px; white-space: nowrap; }
+  .tag.p0 { background: var(--red); color: #fff; } .tag.p1 { background: var(--orange); color: #fff; } .tag.p2 { background: var(--yellow); color: #fff; } .tag.ok { background: var(--green); color: #fff; } .tag.info { background: var(--accent); color: #fff; }
+  .note { color: var(--muted); font-size: 0.85em; }
+  ul, ol { padding-left: 22px; margin: 8px 0; }
+  li { margin: 5px 0; }
+  .hl { color: var(--yellow); font-weight: 600; }
+  .good { color: var(--green); font-weight: 600; }
+  .bad { color: var(--red); font-weight: 600; }
+  .warn { color: var(--orange); font-weight: 600; }
+  svg { max-width: 100%; height: auto; display: block; margin: 8px 0; }
+  .footnote { color: var(--muted); font-size: 0.78em; border-top: 1px solid var(--border); margin-top: 36px; padding-top: 12px; }
+</style>
+</head>
+<body>
+
+<h1>GPU 功耗与稳定性调研报告 — 450W 限制到底在保护什么</h1>
+<div class="meta">
+  日期：2026-12-10 ｜ 机器：xuefeiz2-server（Ubuntu 24.04, Arrow Lake Ultra 9 285K, 内核 6.17.0-40-generic）｜ GPU：NVIDIA RTX PRO 6000 Blackwell Workstation Edition<br>
+  数据源（全部只读）：<code>nvidia-smi</code>、<code>systemctl</code> / <code>journalctl</code>、<code>/var/log/kern.log*</code>、<code>/var/log/gpu-watchdog.log</code>、<code>/usr/local/bin/nvidia-stability.sh</code>、<code>/etc/modprobe.d/nvidia.conf</code>、Prometheus <code>127.0.0.1:9091</code>（DCGM exporter, 7 天 28,370 个 15s 采样点）
+</div>
+
+<h2>1. 结论（TL;DR）</h2>
+<div class="card">
+  <ol>
+    <li><b>450W 限制确实在生效</b>：开机脚本每次启动都把功耗上限从默认 600W 压到 450W，并同时锁定了 GPU/显存时钟（2950 / 13500 MHz）。</li>
+    <li><b>近 7 天数据表明 450W 是被"顶满"的，不是"富余"的</b>：活跃期（&gt;150W）功耗 p95 = 450.1W，564 个采样点 ≥ 440W（占 2.0%），瞬时峰值 469.57W。也就是说推理负载经常贴着上限跑，抬高上限能直接换回性能。</li>
+    <li><b>两次严重故障都没有归因于功耗上限</b>：2026-08-24 的 Xid 79（GPU 从 PCIe 总线脱落）是 GSP 通信全断；2026-12-04 的 GPU 无响应是<b>驱动版本错配</b>（用户态 595.112.07 vs 内核模块 595.91.07）。功耗上限不解决这两类问题，驱动一致性才是。</li>
+    <li><b>当前温度余量很大</b>：7 天最高 GPU 温度 77°C，SW Power Capping 累计仅触发 98.86 秒（驱动加载以来），没有热降频、没有 HW Slowdown。</li>
+    <li><b><code>nvidia-stability.service</code> 的 failed 是假警报</b>：失败的只是脚本第 12 行写 <code>intel_pstate/performance</code>（该文件在本机根本不存在），第 4 行的 <code>nvidia-smi -pl 450</code> 每次都成功（journal 有确认日志）。一行低风险清理即可让服务恢复绿色。</li>
+  </ol>
+</div>
+
+<h2>2. 硬件与当前配置</h2>
+<table>
+  <tr><th>项</th><th>值</th><th>备注</th></tr>
+  <tr><td>型号</td><td>NVIDIA RTX PRO 6000 Blackwell Workstation Edition</td><td>PCI <code>0000:02:00.0</code>（Device 2bb1），188 SM, sm_120</td></tr>
+  <tr><td>显存</td><td class="num">97,887 MiB（≈96 GB GDDR7）</td><td>ECC：<b class="bad">Disabled</b></td></tr>
+  <tr><td>PCIe 链路</td><td class="num">Gen5 ×16（current = max）</td><td>无降速降宽</td></tr>
+  <tr><td>VBIOS</td><td>98.02.81.00.07</td><td>—</td></tr>
+  <tr><td>驱动</td><td>595.112.07（<b>Open Kernel Module</b>）</td><td>NVRM Release Build 2026-10-20；CUDA 13.2；2026-12-05 起与用户态对齐</td></tr>
+  <tr><td>GSP 固件</td><td><code>NVreg_EnableGpuFirmware=0</code>（<code>/etc/modprobe.d/nvidia.conf</code>）</td><td>GSP 固件已禁用（8 月 Xid 79 正是 GSP RPC 故障）</td></tr>
+  <tr><td><b>功耗上限（当前）</b></td><td class="num"><b>450.00 W</b></td><td>默认 600.00 W ｜ 可调范围 150–600 W ｜ 由 <code>nvidia-stability.sh</code> 每次开机设置</td></tr>
+  <tr><td>锁定时钟</td><td class="num">GPU 2950 MHz / 显存 13500 MHz</td><td><code>nvidia-smi -lgc 2950 -lmc 13500</code>（硬件上限为 3090 / 14001，锁定值低于上限）</td></tr>
+  <tr><td>当前状态（采样时刻）</td><td class="num">36°C / 91.7W / P1</td><td>所有 Clocks Event Reasons 均 Not Active；Replays Since Reset = 0</td></tr>
+</table>
+
+<h3>开机配置链条（谁在设置 450W）</h3>
+<div class="card mono" style="font-size:0.82em; overflow-x:auto; white-space:pre; background:var(--panel2)">/usr/local/bin/nvidia-stability.sh（创建于 2026-05-14 21:26）
+  L4   nvidia-smi -pl 450          # <span class="g">✓ 每次开机成功：journal 有 "set to 450.00 W from 600.00 W"</span>
+  L5   nvidia-smi -pm 1            # <span class="g">✓ Persistence Mode = Enabled</span>
+  L7   nvidia-smi -lgc 2950        # <span class="g">✓ GPU 时钟锁定 2950 MHz</span>
+  L8   nvidia-smi -lmc 13500       # <span class="g">✓ 显存时钟锁定 13500 MHz</span>
+  L11  echo performance &gt; .../cpu*/cpufreq/scaling_governor   # CPU 调速器 = performance
+<span class="r">  L12  echo performance &gt; /sys/devices/system/cpu/intel_pstate/performance   # ✗ 该文件不存在 → exit 1 → 整个服务判 failed</span>
+
+/etc/modprobe.d/nvidia.conf
+  options nvidia NVreg_EnableGpuFirmware=0        # GSP 固件禁用（已加载生效：/proc/driver/nvidia/params）</div>
+
+<div class="card">
+  <b>为什么 <code>nvidia-stability.service</code> 显示 <code>ActiveState=failed</code>？</b>
+  <p style="margin-top:6px">脚本第 12 行尝试写 <code>/sys/devices/system/cpu/intel_pstate/performance</code>。本机 <code>intel_pstate</code> 目录下只有 <code>hwp_dynamic_boost / max_perf_pct / min_perf_pct / no_turbo / status</code>，<b>没有 <code>performance</code> 这个文件</b>，写入失败（bash 报 <code>Permission denied</code>），脚本以退出码 1 结束，systemd 判 <code>Result=exit-code, Failed with result 'exit-code'</code>。</p>
+  <p style="margin-top:6px"><span class="good">关键点：这只影响服务的"状态颜色"，不影响任何已生效的配置</span> —— journal 每次启动都有 <code>Power limit for GPU 00000000:02:00.0 was set to 450.00 W from 600.00 W.</code>，且 <code>nvidia-smi</code> 实测确认 power.limit = 450W、时钟锁定、persistence 开启。近 7 次开机（12-06 至 12-10）全部如此。</p>
+</div>
+
+<h2>3. 稳定性事件时间线</h2>
+<p class="note">时间轴为事件示意（非等比例），详情见各行文字与原始日志摘录（§7）。</p>
+
+<svg viewBox="0 0 880 190" role="img" aria-label="GPU 稳定性事件时间线">
+  <line x1="30" y1="95" x2="850" y2="95" stroke="#d8dee4" stroke-width="3"/>
+  <!-- node 1: 05-14 -->
+  <circle cx="60" cy="95" r="9" fill="#0969da"/>
+  <text x="60" y="70" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="600">2026-05-14</text>
+  <text x="60" y="125" text-anchor="middle" font-size="11" fill="#656d76">nvidia-stability.sh 创建</text>
+  <text x="60" y="140" text-anchor="middle" font-size="11" fill="#656d76">（450W + 锁频落地）</text>
+  <!-- node 2: 08-24 -->
+  <circle cx="255" cy="95" r="9" fill="#cf222e"/>
+  <text x="255" y="70" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="600">2026-08-24</text>
+  <text x="255" y="125" text-anchor="middle" font-size="11" fill="#cf222e">Xid 79：GPU 从总线脱落</text>
+  <text x="255" y="140" text-anchor="middle" font-size="11" fill="#656d76">D3hot + GSP RPC 全断</text>
+  <text x="255" y="155" text-anchor="middle" font-size="11" fill="#656d76">Node Reboot Required</text>
+  <!-- node 3: 11-02/03 -->
+  <circle cx="450" cy="95" r="9" fill="#bc4c00"/>
+  <text x="450" y="70" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="600">2026-11-02/03</text>
+  <text x="450" y="125" text-anchor="middle" font-size="11" fill="#bc4c00">watchdog 触发 PCI rescan ×1</text>
+  <text x="450" y="140" text-anchor="middle" font-size="11" fill="#656d76">（11-02 20:21 三次失败；</text>
+  <text x="450" y="155" text-anchor="middle" font-size="11" fill="#656d76">11-03 22:17 一次失败后恢复）</text>
+  <!-- node 4: 12-04/05 -->
+  <circle cx="655" cy="95" r="9" fill="#cf222e"/>
+  <text x="655" y="70" text-anchor="middle" font-size="12" fill="#1f2328" font-weight="600">2026-12-04 → 12-05</text>
+  <text x="655" y="125" text-anchor="middle" font-size="11" fill="#cf222e">NVRM API mismatch（595.112.07 vs 595.91.07）</text>
+  <text x="655" y="140" text-anchor="middle" font-size="11" fill="#656d76">触发 3 轮 gpu-watchdog PCI rescan；</text>
+  <text x="655" y="155" text-anchor="middle" font-size="11" fill="#1a7f37">12-05 11:14 驱动对齐 595.112.07</text>
+  <!-- node 5: clean -->
+  <circle cx="840" cy="95" r="9" fill="#1a7f37"/>
+  <text x="820" y="70" text-anchor="end" font-size="12" fill="#1f2328" font-weight="600">12-05 → 12-10</text>
+  <text x="820" y="125" text-anchor="end" font-size="11" fill="#1a7f37">最近 7 次开机全部干净</text>
+  <text x="820" y="140" text-anchor="end" font-size="11" fill="#656d76">0 条 Xid / 0 条 AER 错误</text>
+</svg>
+
+<div class="card">
+  <h3 style="margin-top:0">逐事件说明</h3>
+  <ul>
+    <li><b>2026-05-14</b>：<code>nvidia-stability.sh</code> 与对应 systemd unit 创建（birth 2026-05-14 21:26，最后修改 21:48）。这是 450W 限制和锁频的唯一落地点，此后每次开机重复执行。</li>
+    <li><b>2026-08-24 22:11</b>：<span class="bad">Xid 79 "GPU has fallen off the bus"</span>，Xid 154 恢复策略升到 <code>0x2 Node Reboot Required</code>。当时驱动为 595.71.05，GPU 处于 D3hot（离线态），GSP RPC 全部失败（<code>status 0x0000000f</code>，NV_ERR_GPU_IS_LOST），DRM flip event 超时 ×5。软件重置不可行，只能重启整机。<span class="note">（详见 gpu-diagnosis-2026-08-24.md；当时的候选原因：过载/过热、供电、PCIe 信号、硬件缺陷。此后 modprobe 配置加上了 <code>NVreg_EnableGpuFirmware=0</code> 禁用 GSP。）</span></li>
+    <li><b>2026-11-02 20:21 / 11-03 22:17</b>：gpu-watchdog 各记录一次 <code>nvidia-smi</code> 连续失败。11-02 达到 3/3 阈值触发 PCI rescan；11-03 仅 1/3 即自行恢复，未 rescan。</li>
+    <li><b>2026-12-04 14:11–14:54</b>：<span class="bad">驱动版本错配</span> —— 用户态 <code>nvidia-smi</code> 是 595.112.07，内核模块仍是 595.91.07，NVRM API mismatch 反复出现；GPU 检查连续失败，watchdog 在 14:24 / 14:39 / 14:54 触发 <b>3 轮 PCI rescan</b>。这是"升级驱动后没重启、旧内核模块还在跑"的典型症状，<b>与功耗上限无关</b>。</li>
+    <li><b>2026-12-05 11:14</b>：重启加载 595.112.07 Open Kernel Module，用户态/内核态对齐，问题根除。</li>
+    <li><b>2026-12-05 之后（最近 7 次开机）</b>：kern.log / journal 中 <span class="good">0 条 Xid、0 条 AER 错误</span>（只有正常的 <code>AER: enabled with IRQ</code> 初始化行）；watchdog 日志无新事件；7 天窗口内 power.limit 恒为 450W，无异常回落。</li>
+  </ul>
+</div>
+
+<h2>4. 近 7 天功耗与温度分析</h2>
+<p class="note">数据源：Prometheus <code>127.0.0.1:9091</code>（DCGM exporter <code>nvidia_gpu</code> job），窗口 2026-12-03 → 12-10，原始序列 28,370 个 15s 采样点；直方图部分为 60s 重采样（2,441 点）。</p>
+
+<div class="kpi-row">
+  <div class="kpi"><div class="v red">469.57 W</div><div class="l">7 天瞬时峰值<br>2026-12-05 15:00:49 +08:00</div></div>
+  <div class="kpi"><div class="v orange">564 次</div><div class="l">采样点 ≥ 440W<br>（占全部样本 2.0%）</div></div>
+  <div class="kpi"><div class="v blue">450.1 W</div><div class="l">活跃期（&gt;150W）p95<br>= 上限被顶满</div></div>
+  <div class="kpi"><div class="v blue">318.43 W</div><div class="l">全体样本 p95<br>（含大量空闲时段）</div></div>
+  <div class="kpi"><div class="v green">77 °C</div><div class="l">7 天最高 GPU 温度<br>无热降频记录</div></div>
+  <div class="kpi"><div class="v green">98.86 s</div><div class="l">SW Power Capping<br>累计触发时长（驱动加载以来）</div></div>
+</div>
+
+<h3>功耗分布直方图（60s 重采样，2,441 点）</h3>
+<svg viewBox="0 0 880 452" role="img" aria-label="7 天 GPU 功耗分布直方图">
+  <!-- gridline-ish background -->
+  <text x="15" y="18" font-size="11" fill="#656d76">条宽按 √(占比) 缩放（85% 的空闲段会压扁其余所有桶）</text>
+  <!-- buckets: label | bar | pct. y = 34 + i*26 -->
+  <g font-size="12" font-family="-apple-system, 'Noto Sans CJK SC', sans-serif">
+    <!-- 75-100 85.25% idle gray -->
+    <text x="108" y="50" text-anchor="end" fill="#1f2328">75–100 W</text>
+    <rect x="118" y="38" width="700" height="18" rx="3" fill="#c8d1d9"/>
+    <text x="824" y="52" fill="#656d76" font-size="11">85.25%（空闲/待机）</text>
+    <!-- 100-125 4.34 -->
+    <text x="108" y="76" text-anchor="end" fill="#1f2328">100–125 W</text>
+    <rect x="118" y="64" width="158" height="18" rx="3" fill="#adbac7"/>
+    <text x="282" y="78" fill="#656d76" font-size="11">4.34%</text>
+    <!-- 125-150 0.29 -->
+    <text x="108" y="102" text-anchor="end" fill="#1f2328">125–150 W</text>
+    <rect x="118" y="90" width="41" height="18" rx="3" fill="#8c959f"/>
+    <text x="165" y="104" fill="#656d76" font-size="11">0.29%</text>
+    <!-- 150-175 0.29 -->
+    <text x="108" y="128" text-anchor="end" fill="#1f2328">150–175 W</text>
+    <rect x="118" y="116" width="41" height="18" rx="3" fill="#8c959f"/>
+    <text x="165" y="130" fill="#656d76" font-size="11">0.29%</text>
+    <!-- 175-200 0.20 -->
+    <text x="108" y="154" text-anchor="end" fill="#1f2328">175–200 W</text>
+    <rect x="118" y="142" width="34" height="18" rx="3" fill="#6e93b0"/>
+    <text x="158" y="156" fill="#656d76" font-size="11">0.20%</text>
+    <!-- 200-225 0.98 -->
+    <text x="108" y="180" text-anchor="end" fill="#1f2328">200–225 W</text>
+    <rect x="118" y="168" width="75" height="18" rx="3" fill="#54aeff"/>
+    <text x="199" y="182" fill="#656d76" font-size="11">0.98%</text>
+    <!-- 225-250 2.38 -->
+    <text x="108" y="206" text-anchor="end" fill="#1f2328">225–250 W</text>
+    <rect x="118" y="194" width="117" height="18" rx="3" fill="#54aeff"/>
+    <text x="241" y="208" fill="#656d76" font-size="11">2.38%</text>
+    <!-- 250-275 0.74 -->
+    <text x="108" y="232" text-anchor="end" fill="#1f2328">250–275 W</text>
+    <rect x="118" y="220" width="65" height="18" rx="3" fill="#54aeff"/>
+    <text x="189" y="234" fill="#656d76" font-size="11">0.74%</text>
+    <!-- 275-300 0.16 -->
+    <text x="108" y="258" text-anchor="end" fill="#1f2328">275–300 W</text>
+    <rect x="118" y="246" width="30" height="18" rx="3" fill="#54aeff"/>
+    <text x="154" y="260" fill="#656d76" font-size="11">0.16%</text>
+    <!-- 300-325 0.20 -->
+    <text x="108" y="284" text-anchor="end" fill="#1f2328">300–325 W</text>
+    <rect x="118" y="272" width="34" height="18" rx="3" fill="#4ac26b"/>
+    <text x="158" y="286" fill="#656d76" font-size="11">0.20%</text>
+    <!-- 325-350 0.57 -->
+    <text x="108" y="310" text-anchor="end" fill="#1f2328">325–350 W</text>
+    <rect x="118" y="298" width="57" height="18" rx="3" fill="#4ac26b"/>
+    <text x="181" y="312" fill="#656d76" font-size="11">0.57%</text>
+    <!-- 350-375 0.94 -->
+    <text x="108" y="336" text-anchor="end" fill="#1f2328">350–375 W</text>
+    <rect x="118" y="324" width="73" height="18" rx="3" fill="#4ac26b"/>
+    <text x="197" y="338" fill="#656d76" font-size="11">0.94%</text>
+    <!-- 375-400 0.37 -->
+    <text x="108" y="362" text-anchor="end" fill="#1f2328">375–400 W</text>
+    <rect x="118" y="350" width="46" height="18" rx="3" fill="#4ac26b"/>
+    <text x="170" y="364" fill="#656d76" font-size="11">0.37%</text>
+    <!-- 400-425 0.45 -->
+    <text x="108" y="388" text-anchor="end" fill="#1f2328">400–425 W</text>
+    <rect x="118" y="376" width="51" height="18" rx="3" fill="#e8a33d"/>
+    <text x="175" y="390" fill="#656d76" font-size="11">0.45%</text>
+    <!-- 425-450 2.21 -->
+    <text x="108" y="414" text-anchor="end" fill="#1f2328">425–450 W</text>
+    <rect x="118" y="402" width="113" height="18" rx="3" fill="#e8a33d"/>
+    <text x="237" y="416" fill="#bc4c00" font-size="11" font-weight="600">2.21%（贴着上限跑）</text>
+    <!-- 450-475 0.61 -->
+    <text x="108" y="440" text-anchor="end" fill="#1f2328">450–475 W</text>
+    <rect x="118" y="428" width="59" height="18" rx="3" fill="#cf222e"/>
+    <text x="183" y="442" fill="#cf222e" font-size="11" font-weight="600">0.61%（瞬时传感器读数越线）</text>
+  </g>
+</svg>
+<p class="note">450–475W 桶不是"超限运行"：功耗上限是调度目标，nvidia-smi / DCGM 的瞬时功率读数在负载突变时可以短暂越过上限值（7 天最高一次 469.57W，2026-12-05 15:00:49），属于测量抖动而非配置失效。</p>
+
+<h3>按天分布（有采样的日子）</h3>
+<table>
+  <tr><th>日期</th><th>样本数(60s)</th><th>日均功耗</th><th>当日峰值</th><th>当日 p95</th><th>≥440W 采样</th><th>解读</th></tr>
+  <tr><td>12-04（部分，午后）</td><td class="num">67</td><td class="num">284.3 W</td><td class="num">449.7 W</td><td class="num">449.0 W</td><td class="num">9</td><td>驱动错配日：GPU 反复无响应，负载贴顶</td></tr>
+  <tr><td>12-05</td><td class="num">764</td><td class="num">111.3 W</td><td class="num"><b class="bad">459.1 W</b></td><td class="num">229.3 W</td><td class="num">10</td><td>驱动对齐日；含 7 天瞬时峰值</td></tr>
+  <tr><td>12-06</td><td class="num">276</td><td class="num">137.6 W</td><td class="num">450.6 W</td><td class="num">441.4 W</td><td class="num">15</td><td>晚间有长推理负载贴顶</td></tr>
+  <tr><td>12-07</td><td class="num">0</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td class="num">—</td><td>无数据（机器关机/无采样）</td></tr>
+  <tr><td>12-08</td><td class="num">79</td><td class="num">121.7 W</td><td class="num">449.5 W</td><td class="num">427.0 W</td><td class="num">2</td><td>两次开机 + 夜间短负载</td></tr>
+  <tr><td>12-09</td><td class="num">742</td><td class="num">101.8 W</td><td class="num">450.3 W</td><td class="num">105.9 W</td><td class="num">8</td><td>白天推理为主，早晚间歇负载</td></tr>
+  <tr><td>12-10（至 17:00）</td><td class="num">513</td><td class="num">110.8 W</td><td class="num">402.0 W</td><td class="num">346.0 W</td><td class="num">0</td><td>当天负载未触顶（本报告编写日）</td></tr>
+</table>
+
+<div class="card">
+  <b>怎么读这组数字：</b>
+  <ul>
+    <li><b>大部分时间是空闲的</b>：85% 的采样在 75–100W（待机基线 ~92W），全体 p95 = 318.43W。日常负载对 450W 上限没有持续性压力。</li>
+    <li><b>但活跃期是贴顶的</b>：只看 &gt;150W 的活跃采样，p95 = 450.1W，≥440W 的采样 564 次且分布在 6 个日子里 —— 长 prefill / 并发 decode 场景经常把 450W 用满。抬高上限的收益恰好落在这类场景（吞吐/TTFT）。</li>
+    <li><b>温度不是瓶颈</b>：7 天最高 77°C（Blackwell 工作站卡的热设计余量充足），SW Power Capping 计数器自 12-05 驱动加载以来累计只有 98.86 秒，HW Thermal Slowdown / HW Power Brake 均为 0。</li>
+    <li><b>上限恒定</b>：7 天内 <code>nvidia_power_limit_watts</code> 的 min/max 都是 450，没有任何回落或漂移。</li>
+  </ul>
+</div>
+
+<h2>5. 评估：450W 在保护什么？历史上真正的故障是什么？</h2>
+<div class="card">
+  <p><b>把故障和功耗上限对起来看：</b></p>
+  <table>
+    <tr><th>事件</th><th>直接原因</th><th>450W 能防住吗？</th></tr>
+    <tr><td>2026-08-24 Xid 79（GPU 脱落）</td><td>GSP RPC 通信全断 → 驱动判定 GPU lost，Node Reboot Required（当时驱动 595.71.05；当时未锁功耗/时钟）</td><td><span class="warn">间接、不确定</span>。降低功耗上限会减小供电/发热波动，可能降低触发概率，但根因在 GSP/驱动栈。之后系统加了 <code>NVreg_EnableGpuFirmware=0</code>（禁用 GSP）—— 这一项比功耗上限更直接针对该故障。</td></tr>
+    <tr><td>2026-11-02/03 watchdog 事件</td><td>GPU 检查瞬时失败（原因未深究，一次自行恢复）</td><td><span class="warn">未知</span>。无内核错误伴生，证据不足以归因。</td></tr>
+    <tr><td>2026-12-04 GPU 无响应 ×3</td><td><b>驱动版本错配</b>：用户态 595.112.07 vs 内核模块 595.91.07（升级后未重启）</td><td><span class="bad">完全不能</span>。与功耗无关，重启对齐驱动后根除。</td></tr>
+  </table>
+  <p style="margin-top:8px">结论：<span class="hl">现有证据不支持"450W 解决了不响应问题"</span>。真正解决问题的两件事是「禁用 GSP 固件」和「驱动版本对齐并保持」。450W 的实际作用是保守的功耗/发热管理，代价是活跃负载被削顶（§4：活跃期 p95 恰好卡在上限）。</p>
+</div>
+
+<h3>三个选项对比</h3>
+<table>
+  <tr><th>选项</th><th>操作</th><th>预期收益</th><th>风险 / 代价</th><th>适合谁</th></tr>
+  <tr>
+    <td><span class="tag ok">A</span><b>保持 450W（现状）</b></td>
+    <td>不改</td>
+    <td>7 次开机零 Xid/AER 的既有稳定记录；温度/风扇噪音更低；对供电瞬态余量最大</td>
+    <td>活跃负载贴顶运行（p95 = 450.1W），长 prefill / 高并发时吞吐被削；SW Power Capping 已实际触发过 98.86s</td>
+    <td>把"再也不出事"排在性能前面</td>
+  </tr>
+  <tr>
+    <td><span class="tag info">B</span><b>折中上调 500–550W</b></td>
+    <td>改 <code>nvidia-stability.sh</code> L4 的 <code>-pl 450</code> → <code>-pl 500</code>（或 550），重启生效</td>
+    <td>解开大部分贴顶场景；仍保留 50–100W 的供电/发热余量；一步可回退</td>
+    <td>峰值功耗与温度上升（按 7 天数据，预计峰值 +10~20%，温度余量充足）；需要观察 1–2 天</td>
+    <td><b>推荐</b>：既回应"最近稳定了"，又不放弃保护垫</td>
+  </tr>
+  <tr>
+    <td><span class="tag p1">C</span><b>恢复 600W（默认）</b></td>
+    <td>L4 改 <code>-pl 600</code>，或删掉该行</td>
+    <td>性能上限完全释放；回到出厂默认</td>
+    <td>8 月 Xid 79 发生时并未设限功耗，所以"600W 必炸"不成立，但当时"过载/过热/供电"被列为高可能性原因，恢复满限等于重新接受这个尾部风险；建议配合机箱供电检查</td>
+    <td>追求极限吞吐、且接受重新观察</td>
+  </tr>
+</table>
+<p class="note">无论选哪个：gpu-watchdog（300s 轮询 + 3 次失败才 rescan）和 nvidia-persistenced 都保持开启；改动只动 <code>nvidia-stability.sh</code> 一处，回退即改回数字。</p>
+
+<h2>6. 低风险清理建议（与功耗选项无关，建议都做）</h2>
+<table>
+  <tr><th>优先级</th><th>建议</th><th>说明</th></tr>
+  <tr>
+    <td><span class="tag p0">P0</span></td>
+    <td><b>修 <code>nvidia-stability.sh</code> 的退出码</b>：第 12 行写入的 <code>/sys/devices/system/cpu/intel_pstate/performance</code> 在本机不存在（intel_pstate 目录只有 hwp_dynamic_boost / max_perf_pct / min_perf_pct / no_turbo / status）。加 <code>|| true</code> 或直接删除该行（CPU performance 已由 L11 的 scaling_governor 达成）。</td>
+    <td>服务恢复绿色，消除每次开机的假失败噪声；不影响任何已生效配置（-pl/-pm/-lgc/-lmc 都已成功）。</td>
+  </tr>
+  <tr>
+    <td><span class="tag p1">P1</span></td>
+    <td><b>把"驱动升级后必须重启"写进流程</b>：12-04 的 API mismatch 是升级驱动后未重启导致。可在驱动升级脚本尾部检查 <code>nvidia-smi</code> 可用性 + <code>/proc/driver/nvidia/version</code> 与包版本一致，不一致就提示重启。</td>
+    <td>防止下一次升级复现"GPU 无响应 + 3 轮 PCI rescan"。</td>
+  </tr>
+  <tr>
+    <td><span class="tag p2">P2</span></td>
+    <td><b>考虑开启 ECC</b>（当前 Disabled）：<code>nvidia-smi -e 1</code> 需要重启。对 96GB 显存的推理负载，ECC 能防静默数据损坏；代价约百分之几的显存容量。</td>
+    <td>可选。开/关都合理，取决于对数据完整性的要求。</td>
+  </tr>
+  <tr>
+    <td><span class="tag p2">P2</span></td>
+    <td><b>若上调功耗上限，同步观察指标</b>：Grafana（127.0.0.1:3000）已有 <code>nvidia_power_draw_watts / nvidia_power_limit_watts / nvidia_gpu_temperature_celsius</code> 面板，调后 48h 看温度峰值与 Xid 是否为零即可裁决。</td>
+    <td>给选项 B/C 一个明确的验证闭环。</td>
+  </tr>
+</table>
+
+<h2>7. 关键原始证据摘录</h2>
+<div class="card mono" style="font-size:0.8em; overflow-x:auto; white-space:pre; background:#0d1117; border-color:#0d1117; color:#c9d1d9">
+<span class="c"># nvidia-smi（2026-12-10 采样）</span>
+name, driver_version, vbios_version, pci.bus_id, memory.total [MiB], power.limit [W], power.default_limit [W], power.min_limit [W], power.max_limit [W]
+NVIDIA RTX PRO 6000 Blackwell Workstation Edition, 595.112.07, 98.02.81.00.07, 00000000:02:00.0, 97887 MiB, <span class="y">450.00 W</span>, 600.00 W, 150.00 W, 600.00 W
+pcie.link.gen.current, pcie.link.gen.max, pcie.link.width.current, pcie.link.width.max, ecc.mode.current
+5, 5, 16, 16, <span class="r">Disabled</span>
+
+<span class="c"># 时钟锁定与 GSP 状态</span>
+GPU clocks set to "(gpuClkMin 2950, gpuClkMax 2950)" ; Memory clocks set to "(memClkMin 13500, memClkMax 13500)"
+GSP Firmware Version: 595.112.07 ; /proc/driver/nvidia/params → EnableGpuFirmware: 0
+Clocks Event Reasons Counters → SW Power Capping: 98861599 us（≈98.86s）; HW/SW Thermal Slowdown、HW Power Brake: 0 us
+
+<span class="c"># nvidia-stability.service 失败真相（journalctl -b -u nvidia-stability.service）</span>
+Power limit for GPU 00000000:02:00.0 was set to <span class="g">450.00 W from 600.00 W.</span>          <span class="c">← L4 成功</span>
+/usr/local/bin/nvidia-stability.sh: <span class="r">line 12: /sys/devices/system/cpu/intel_pstate/performance: Permission denied</span>
+nvidia-stability.service: Main process exited, code=exited, <span class="r">status=1/FAILURE</span>       <span class="c">← L12 失败拖垮整个 unit</span>
+
+<span class="c"># 2026-08-24 Xid 79（gpu-diagnosis-2026-08-24.md / kern.log）</span>
+Aug 24 22:11:41 kernel: NVRM: Xid (PCI:0000:02:00): 79, GPU has fallen off the bus.
+Aug 24 22:11:41 kernel: NVRM: Xid (PCI:0000:02:00): 154, GPU recovery action changed from 0x0 (None) to 0x2 (Node Reboot Required)
+NVRM: GPU0 _issueRpcAndWait: rpcSendMessage failed with status 0x0000000f
+NVRM: GPU0 nvCheckOkFailedNoLog: Check failed: GPU lost from the bus [NV_ERR_GPU_IS_LOST] (0x0000000F)
+
+<span class="c"># 2026-12-04 驱动错配（kern.log.1:1623）+ watchdog 连锁响应（gpu-watchdog.log）</span>
+2026-12-04T14:11:29 kernel: NVRM: API mismatch: the client 'nvidia-smi' has the version 595.112.07,
+                             but this kernel module has the version 595.91.07.
+Fri Dec  4 02:24:16 PM 2026: CRITICAL - GPU unresponsive (3 consecutive failures), forcing PCI rescan
+Fri Dec  4 02:39:16 PM 2026: CRITICAL - GPU unresponsive (3 consecutive failures), forcing PCI rescan
+Fri Dec  4 02:54:16 PM 2026: CRITICAL - GPU unresponsive (3 consecutive failures), forcing PCI rescan
+
+<span class="c"># 2026-12-05 驱动对齐（kern.log.1:10708）</span>
+2026-12-05T11:14:47 kernel: NVRM: loading NVIDIA UNIX Open Kernel Module for x86_64  595.112.07
+
+<span class="c"># 最近 7 次开机内核日志（journalctl _TRANSPORT=kernel, grep Xid/AER 错误）：仅正常的</span>
+<span class="g"># "pcieport 0000:00:07.x: AER: enabled with IRQ 126/127" 初始化行，0 条 Xid、0 条 PCIe Bus Error</span>
+
+<span class="c"># Prometheus 7 天汇总（127.0.0.1:9091, nvidia_gpu job）</span>
+max_over_time(nvidia_power_draw_watts[7d])                      = 469.57   @ 2026-12-05T15:00:49+08:00
+count_over_time(nvidia_power_draw_watts[7d])                    = 28367    (15s 分辨率)
+quantile_over_time(0.95, (nvidia_power_draw_watts &gt; 150)[7d:15s]) = 450.1   <span class="c">← 活跃期贴顶</span>
+count_over_time((nvidia_power_draw_watts &gt;= 440)[7d:15s])        = 564      ≈ 2.0% 样本
+quantile_over_time(0.95, nvidia_power_draw_watts[7d:15s])        = 318.43   <span class="c">← 全体 p95</span>
+max_over_time(nvidia_gpu_temperature_celsius[7d])                = 77       <span class="c">°C</span>
+min/max_over_time(nvidia_power_limit_watts[7d])                  = 450 / 450 <span class="c">← 上限恒定</span>
+</div>
+
+<div class="footnote">
+  本报告为只读调研产物：未修改任何系统/GPU 配置、未重启任何服务。所有数字可在上述数据源用相同命令复核。功耗直方图与按天表格基于 60s 重采样（Prometheus query_range），汇总 KPI 基于原始 15s 序列。生成时间：2026-12-10 17:00 +08:00。
+</div>
+
+</body>
+</html>

@@ -1,0 +1,333 @@
+#!/usr/bin/env bash
+# sglang_coder390_1m — CLI for the 1M-context coder390 chain (see
+# model-deploy/models/sglang-coder390-1m-prod.yaml).
+#
+# Contract: identical to sglang_coder390_mixed (start/stop/status/restart,
+# readiness gate, LiteLLM registration, desired-state signalling), plus two
+# 1M-specific differences that MUST NOT be dropped:
+#
+#   [A] PRE-FLIGHT PORT CHECK. The chain shares port 9070 with production.
+#       start.sh's guard_port9070 would refuse — but only *inside* systemd,
+#       after the unit has been started; the wrapper would then sit in
+#       wait_for_ready() for the full 600 s before reporting failure. We check
+#       first and refuse immediately, naming whoever holds 9070.
+#       This is the mechanism that makes it impossible to silently knock the
+#       live production chain over: 9070 must be free (i.e. production was
+#       deliberately stopped and a restore target recorded) before we start.
+#
+#   [B] MODEL_PATH_PGREP = the SHADOW MODEL DIR, NOT the checkpoint path.
+#       Both chains serve the same checkpoint on the same port (9070) and their
+#       command lines differ only in tunable values, so any path-based or
+#       tunable-value-based pattern matches EITHER process:
+#         · the checkpoint path substring matches production too — "stop" would
+#           stop production from the 1M CLI;
+#         · "... --port 9070 --tp-size 1 " *did* match live production
+#           (measured 2026-10-19);
+#         · "--context-length 1048576" is this profile's defining value (may be
+#           tuned during acceptance) and is not contiguous with the engine
+#           prefix, so it loses longest-match to the sibling.
+#       The shadow model dir (--model-path .../sglang-coder390-1m-prod/model-1m)
+#       is a *structural* mark: this chain is the only one that can have it,
+#       because only a context-extended chain needs a derived config. It also
+#       survives any tuning of mem-fraction/context/mamba ratios.
+#       History: the first discriminator was "--json-model-override-args"
+#       (2026-10-19) — that mechanism was dropped on 2026-10-20 because
+#       transformers' PretrainedConfig.update() is a shallow setattr and
+#       replaced text_config wholesale (34 keys -> 1), crashing the draft
+#       config load. See model-deploy/models/sglang-coder390-1m-prod.yaml.
+#       The YAML pgrep_pattern uses the same discriminator; the invariant
+#       "exactly one profile matches a given cmdline" is locked by
+#       tests/test_chain_identity.py.
+#
+#   [C] KV CAPACITY REPORT. After ready, the startup log's
+#       max_total_num_tokens is printed with a ✓/✗ against 1,048,576. That
+#       number — not the exit code — is what decides whether a single 1M
+#       request can be served at all. It is reported, not enforced: the
+#       verdict belongs to the acceptance run
+#       (docs/coder390-long-context-acceptance-2026-10-15.md).
+#
+#   [D] 门 0 (scripts/rope_config_gate.py) runs as pre-flight, *before* the
+#       port check. The failure mode this chain introduces is *silent*: a YaRN
+#       override that is merely incomplete still boots and serves short
+#       prompts fine. Ordering matters: if the gate ran after the port check it
+#       would only fire once production had already been stopped — i.e. the
+#       gate would be useless exactly when it matters. Zero GPU, read-only.
+#       Dry-run it alone with: sglang_coder390_1m check-config
+#       See the script's docstring for the checks and exit codes.
+
+set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
+source ~/deploy/common/desired-state.sh
+
+PORT=9070
+SERVICE_NAME="sglang-coder390-1m"
+PROFILE_ID="sglang-coder390-1m-prod"
+MODEL_NAME="Qwen3.8-27B-Coder390-W4A4-W8A8 1M (SGLang + DFlash2, YaRN 4.0)"
+MODEL_PATH_PGREP="/sglang-coder390-1m-prod/model-1m"
+LOG_FILE="$HOME/deploy/logs/sglang-coder390-1m/serve.log"
+TARGET_TOKENS=1048576
+
+# First load compiles FP4 GEMM kernels single-threaded (>5 min); the profile's
+# startup.timeout_seconds is 600 and the in-process watchdog is 900. Anything
+# shorter here reports a false failure while weights are still streaming in.
+READY_TIMEOUT=600
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+port_owner() {
+  local pid
+  pid=$(ss -tlnp 2>/dev/null | grep ":${PORT} " | grep -oP 'pid=\K[0-9]+' | head -1) || true
+  if [ -z "$pid" ]; then
+    return 0
+  fi
+  tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-160 || echo "unknown"
+}
+# shellcheck disable=SC2317  # referenced by name in start()
+port_is_free() {
+  ! ss -tlnp 2>/dev/null | grep -q ":${PORT} "
+}
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - SGLang failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      echo "  tail $LOG_FILE"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+metrics() {
+  local port=$1
+  local live
+  live=$(curl -sf --max-time 3 "http://localhost:${port}/metrics" 2>/dev/null) || true
+  if [ -n "$live" ]; then
+    local kv rr rw
+    kv=$(echo "$live" | grep "^sglang:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+    rr=$(echo "$live" | grep "^sglang:num_running_reqs{" | tail -1 | awk '{print $NF}')
+    rw=$(echo "$live" | grep "^sglang:num_queued_reqs{" | tail -1 | awk '{print $NF}')
+    echo "  KV Cache  : ${kv:-N/A}"
+    echo "  Running   : ${rr:-N/A}"
+    echo "  Waiting   : ${rw:-N/A}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+# [C] The one number that decides whether 1M is served at all.
+report_kv_capacity() {
+  local n
+  n=$(grep -a -o 'max_total_num_tokens=[0-9]*' "$LOG_FILE" 2>/dev/null \
+      | tail -1 | cut -d= -f2) || true
+  if [ -z "$n" ]; then
+    echo "  KV pool   : 未从日志读到 max_total_num_tokens（看 $LOG_FILE）"
+    return 0
+  fi
+  if [ "$n" -ge "$TARGET_TOKENS" ]; then
+    echo "  KV pool   : ${n} tokens  ✓ (≥ ${TARGET_TOKENS}，可装单条 1M)"
+  else
+    echo "  KV pool   : ${n} tokens  ✗ (< ${TARGET_TOKENS}，**单条 1M 装不下**)"
+    echo "              调参顺序见 profile 内 mem_fraction_static 注释；"
+    echo "              本数字必须先进验收记录，禁止用短请求成功代替 1M 证据。"
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
+
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [1] Already running? (1M-only pattern — see header note [B])
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/7] Already running                        ✓"
+    exit 0
+  fi
+  echo "  [1/7] Not already running                      ✓"
+
+  # [2] 门 0：RoPE 配置正确性（零 GPU，秒级）。
+  #     放在端口检查**之前**是有意的：配置不对必须**在操作者停掉生产之前**就被
+  #     否决 —— 否则顺序会变成「停生产 → 才发现配置错 → 生产已下线、1M 也起不来」，
+  #     那正是本链路最不想制造的停机。脚本只读 config.json，不碰 9070/15721。
+  #     也可以单独 dry-run（不启动任何东西）：sglang_coder390_1m check-config
+  #     跳过开关只给「明知 profile 正在手改」的人用：SKIP_ROPE_GATE=1
+  if [ "${SKIP_ROPE_GATE:-0}" = "1" ]; then
+    echo "  [2/7] 门 0 RoPE 配置 (SKIP_ROPE_GATE=1)      ⚠ 已跳过"
+  else
+    if python3 "$HOME/deploy/scripts/rope_config_gate.py" \
+         --profile "${PROFILE_ID}" >/tmp/rope-gate-${SERVICE_NAME}.log 2>&1; then
+      echo "  [2/7] 门 0 RoPE 配置                        ✓"
+    else
+      rc=$?
+      echo "  [2/7] 门 0 未通过 (exit ${rc})               ✗"
+      echo ""
+      grep -E "✗|⚠|结论" "/tmp/rope-gate-${SERVICE_NAME}.log" || tail -20 "/tmp/rope-gate-${SERVICE_NAME}.log"
+      echo ""
+      echo "  配置不正确，拒绝启动（**没有**碰 9070、没有动生产）。"
+      echo "  完整报告: /tmp/rope-gate-${SERVICE_NAME}.log"
+      exit 1
+    fi
+  fi
+
+  # [3] PRE-FLIGHT: 9070 must be free (see header note [A]).
+  #     If this trips, the live chain is someone else's — production, most
+  #     likely. Do not stop it from here; stop it deliberately via its own CLI.
+  if ! port_is_free; then
+    echo ""
+    echo "  [3/7] REFUSED: port ${PORT} is occupied       ✗"
+    echo "        持有者: $(port_owner)"
+    echo ""
+    echo "  本链路与 sglang-coder390-mixed 互斥共用 9070，不会「共存」。"
+    echo "  启动前必须先由操作者显式停掉生产并记下恢复目标："
+    echo "    1) ss -tlnp | grep :9070                 # 确认当前是谁"
+    echo "    2) sglang_coder390_mixed stop            # 显式停，写 desired-state"
+    echo "    3) sglang_coder390_1m start              # 本命令"
+    echo "    4) 验收结束后: sglang_coder390_1m stop && sglang_coder390_mixed start"
+    exit 1
+  fi
+  echo "  [3/7] Port ${PORT} free (生产已显式停)         ✓"
+
+  # [4] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [4/7] systemd start                            ✓"
+
+  # [5] Wait for SGLang — systemctl returns when the process forks, NOT when
+  # the model is served. This wait is the only real readiness gate.
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" "$READY_TIMEOUT"
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [5/7] SGLang ready on :${PORT} (${elapsed}s)    ✓"
+
+  # Signal watchdog: model is up, resume auto-recovery
+  set_desired_state "running"
+
+  # [6] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [6/7] Register with LiteLLM              ✓"
+  else
+    echo "  [6/7] Register with LiteLLM (non-fatal)  ⚠"
+  fi
+
+  # [7] 1M-specific: report the pool capacity the chain actually got.
+  report_kv_capacity
+  echo "  [7/7] KV 容量已报告                           ✓"
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  SGLang  : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
+  echo ""
+  echo "  ⚠️  1M 尚未验收。短请求成功 ≠ 长上下文可用，证据见"
+  echo "      docs/coder390-long-context-acceptance-2026-10-15.md"
+}
+
+# ─── stop ──────────────────────────────────────────────────────
+
+stop() {
+  echo "Stopping ${MODEL_NAME} ..."
+
+  # Signal watchdog: intentional stop, do NOT auto-restart
+  set_desired_state "stopped"
+
+  # 1M-only pattern: this cannot match (or stop) the mixed chain.
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Stopping SGLang (PID $VPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+  fi
+
+  echo "  ${MODEL_NAME} stopped"
+}
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
+
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
+
+  local OURS_RUNNING
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+    OURS_RUNNING=1
+  else
+    echo "  Process  : stopped"
+    OURS_RUNNING=0
+  fi
+
+  # Identity check: if 9070 is held by a chain that is NOT this one, say so —
+  # otherwise "stopped" above reads as "nothing is running" while production
+  # is in fact serving.
+  if ! port_is_free; then
+    if [ "$OURS_RUNNING" = "0" ]; then
+      echo "  Port 9070 : 被**其他链路**占用（不是本链路）:"
+      echo "              $(port_owner)"
+    fi
+  fi
+
+  # 9070 是共享端口：本链路没在跑时，/metrics 与日志里的数字属于**别人**，
+  # 不许当成自己的报告（否则「status 看着正常」会变成最危险的假信号）。
+  if [ "$OURS_RUNNING" = "0" ]; then
+    echo ""
+    echo "-- 本链路未运行，故不报告 9070 上的实时指标 / KV 容量 --"
+    echo "   （那些数字属于当前占用 9070 的链路；要看本链路的先 start）"
+  else
+    echo ""
+    echo "-- Live Metrics --"
+    metrics "$PORT"
+
+    echo ""
+    echo "-- KV pool --"
+    report_kv_capacity
+  fi
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── check-config ──────────────────────────────────────────────
+# 零 GPU、只读、不启动任何东西：门 0 的独立入口。
+# 用途：**停生产之前**先确认这份 1M 配置是对的。
+check_config() {
+  echo "门 0 · RoPE 配置正确性（profile ${PROFILE_ID}，零 GPU）"
+  echo ""
+  python3 "$HOME/deploy/scripts/rope_config_gate.py" --profile "${PROFILE_ID}"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  check-config) check_config ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart|check-config]"
+    ;;
+esac

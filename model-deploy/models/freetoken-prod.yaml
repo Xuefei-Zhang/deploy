@@ -1,0 +1,149 @@
+# ──────────────────────────────────────────────────────────────
+# freetoken-prod: FreeToken + Qwen3.8-27B-FP8
+#
+# Single declarative source for the freetoken-prod deployment.
+# Artifacts (start.sh, systemd unit, e2e config, proxy profile)
+# are generated from this file.
+#
+# Manual selection only (deploy-tui). Boot default stays vllm-qwen38-fp8.
+# ──────────────────────────────────────────────────────────────
+
+id: freetoken-prod
+folder: freetoken-prod
+description: FreeToken with Qwen3.8-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: watch
+ci_regular: false
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B-FP8
+  path: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+  served_name: Qwen3.6-27B-FP8
+  # Engine-anchored: "ft serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8"
+  pgrep_pattern: "ft serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8"
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  name: freetoken-ft
+  cli_name: freetoken_ft
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: freetoken
+  venv: ~/deploy/freetoken-prod/.venv
+  env:
+    # CUDA JIT needs libnvrtc-builtins.so.13.0 from the venv (absolute path: systemd does not expand ~)
+    LD_LIBRARY_PATH: /home/xuefeiz2/deploy/freetoken-prod/.venv/lib/python3.12/site-packages/nvidia/cu13/lib
+  systemd_extra: {}
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  port: 9070
+  host: 0.0.0.0
+
+# ── FreeToken-specific options (1:1 aligned with vLLM qwen38-fp8-prod) ──
+
+freetoken:
+  memory_ratio: 0.85            # vLLM --gpu-memory-utilization 0.85
+  max_seq_len_override: 262144  # vLLM --max-model-len 262144
+  max_running_requests: 8       # vLLM --max-num-seqs 8
+  max_prefill_length: 8192      # chunked prefill block size (vLLM --max-num-batched-tokens 16384, no exact equivalent)
+  cache_type: radix             # vLLM --enable-prefix-caching
+  tool_call_parser: qwen3_coder # vLLM --tool-call-parser qwen3_coder
+  reasoning_parser: qwen3       # vLLM --reasoning-parser qwen3
+  moe_strategy: auto            # dense→fused
+  # NO kv-cache-dtype equivalent (vLLM uses fp8 KV; FreeToken KV is BF16/FP16 — higher KV memory)
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /v1/models   # FreeToken has no /metrics
+  metrics_prefix: null
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  timeout_seconds: 180
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ────────────────
+
+fail_safe:
+  enabled: true
+  restore_service: vllm-qwen38-fp8
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: multi-turn
+      description: 多轮对话 — 上下文保持
+      max_tokens: 200
+      messages:
+        - role: user
+          content: My name is Alice
+        - role: assistant
+          content: Nice to meet you, Alice!
+        - role: user
+          content: What is my name?
+      expect:
+        contains:
+          - Alice
+        non_empty: true
+
+    - name: tool-calling
+      description: Tool calling 测试
+      max_tokens: 100
+      messages:
+        - role: user
+          content: "What's the weather like in Beijing?"
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get weather for a city
+            parameters:
+              type: object
+              properties:
+                city:
+                  type: string
+                  description: City name
+              required:
+                - city
+      expect:
+        has_tool_calls: true
+
+  anthropic_messages:
+    - name: anthropic-basic
+      description: Anthropic API 格式对话（通过 proxy 层）
+      model: claude-sonnet-4-6
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true

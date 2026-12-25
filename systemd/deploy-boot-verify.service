@@ -1,0 +1,15 @@
+[Unit]
+Description=Boot verification — collect evidence, judge, publish to md-bridge
+Documentation=file:///home/xuefeiz2/deploy/scripts/boot-verify.sh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /home/xuefeiz2/deploy/scripts/boot-verify.sh
+# 最多：等 e2e 45 min + 内存回落 5 min + AI 分析 10 min
+TimeoutStartSec=3600
+Restart=no
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=SGLang Qwen3.8-27B-Coder390-W4A4-W8A8 (1TP)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=OTEL_SERVICE_NAME=sglang-coder390-eval
+Environment=OMP_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=MAX_JOBS=1
+ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-coder390-eval/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/sglang-coder390-eval
+StandardOutput=append:/home/xuefeiz2/deploy/logs/sglang-coder390-eval/serve.log
+StandardError=append:/home/xuefeiz2/deploy/logs/sglang-coder390-eval/serve.log
+
+[Install]
+WantedBy=default.target

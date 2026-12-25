@@ -1,0 +1,22 @@
+[Unit]
+Description=SGLang Qwen4-35B-A3B-NVFP4 (1TP)
+After=network-online.target nvidia-driver.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
+Environment=CUDA_HOME=/usr/local/cuda
+Environment=LIBRARY_PATH=/usr/local/cuda/lib64
+Environment=OTEL_SERVICE_NAME=sglang-qwen4-nvfp4
+Environment=OMP_NUM_THREADS=2
+Environment=MKL_NUM_THREADS=2
+Environment=MAX_JOBS=1
+ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-qwen4-nvfp4-prod/start.sh
+Restart=no
+WorkingDirectory=/home/xuefeiz2/deploy/sglang-qwen4-nvfp4-prod
+StandardOutput=append:/home/xuefeiz2/deploy/logs/sglang-qwen4-nvfp4/serve.log
+StandardError=append:/home/xuefeiz2/deploy/logs/sglang-qwen4-nvfp4/serve.log
+
+[Install]
+WantedBy=default.target

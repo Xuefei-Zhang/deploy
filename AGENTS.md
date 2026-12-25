@@ -13,6 +13,7 @@ This is a **local LLM inference infrastructure** project on a single machine:
 - **Machine**: Ubuntu 24.04 | Arrow Lake Ultra 9 285K | NVIDIA Blackwell RTX PRO 6000 (sm_120, CUDA 13.2)
 - **Models**: Qwen3.6-27B-FP8 (vLLM), Qwopus3.6-27B-v2-FP8 (vLLM), Qwen3.8-27B / -FP8 (vLLM + SGLang), Qwen3.6-35B-A3B-GGUF (llama.cpp), Qwen3.6-27B-NVFP4 (vLLM)
 - **All traffic on 127.0.0.1** — zero external network
+  - _Exception (2026-09-22): loop shadow triage (`scripts/triage_judgments.py`) may call `api.typesafe.ai` — the loop's only external call. Key at `~/.config/deploy/typesafe.key` (600, never commit); no key = silent no-op._
 
 ### Claude Code → Model Path
 
@@ -28,7 +29,8 @@ Claude Code → cc-switch-proxy (15721) → vLLM (9070) → GPU
 deploy/
 ├── model-deploy/            # Unified deployment CLI (start/stop/status/list) + TUI
 │   ├── models/*.yaml       #   ← single source of truth for all deployment artifacts
-│   ├── config.yaml          #   (generated view — do not edit by hand)
+│   ├── config.yaml          #   (TUI/deploy registry — hand-maintained, NOT generated;
+│   │                        #    gated by tests/test_config_registry.py)
 │   └── generate-artifacts.py  # YAML → start.sh/service/e2e/proxy profile
 ├── proxy-switch/            # Health check framework + LiteLLM proxy
 ├── vllm-prod/               # vLLM + Qwen3.6-27B-FP8 (primary Claude Code model)
@@ -73,6 +75,7 @@ deploy/
 | `qwen35-9b` | Qwen3.5-9B-GGUF | llama.cpp | 9070 |
 | `qwen25-14b-1m` | Qwen2.5-14B-1M | llama.cpp | 9070 |
 | `nvfp4` | Qwen3.6-27B-NVFP4 | vLLM (frozen) | 9070 |
+| `qwen3_embed` | Qwen3-Embedding-8B（RAG sidecar） | SGLang | **9075** |
 | `deploy` | 任意 profile | 统一 CLI (start/stop/status/list) | — |
 | `deploy-tui` | 任意 profile | curses TUI | — |
 
@@ -95,12 +98,77 @@ vllm_fp8 report         # Today's token/cost/throughput summary
 vllm_fp8 full-report    # 7-day HTML report
 vllm_fp8 cleanup        # Delete old logs (>30d) and traces (>90d)
 
+# Performance verification (perfcheck, read-only; docs/perfcheck-verification-framework.md)
+perfcheck segments      # 断点分段: queue/prefill/decode 逐段速度+效率 (+--via-proxy/--sweep/--csv)
+perfcheck spec          # 投机解码经济学: 净收益=f(验收率α, 草稿步δ, N) + 谁需下载模型
+perfcheck methods       # 加速手段目录: 零下载(mtp/ngram_gpu/suffix) vs 需下载(dflash/eagle3)
+perfcheck alpha --window 60  # 实测验收率 α（投机解码唯一硬指标；Δdraft=0 即未开启）
+perfcheck report        # 全层报告 → reports/perfcheck/<ts>.md
+perfcheck ab-baseline / ab-compare   # A/B 基线与裁决（改动前后各跑一次）
+
+# 标准测试档位（V0；`deploy test` 是它的简单入口，见下方说明）
+perfcheck env           # 环境指纹 + REFUSE-TO-MEASURE 门（exit 3 = 环境脏，拒绝出数）
+perfcheck suite quick   # quick 档：2K solo/4并发 + 170K 长上下文 + 正确性（~10 min）
+perfcheck suite full    # full 档：全矩阵 + 并发扫描 + 过 15721 的 agent 路径（1-2 h）
+perfcheck suite sweep   # sweep 档：换配置扫描（默认只出计划；--yes 才重启 9070）
+perfcheck baseline --promote v0   # 把最近一次运行提升为不可变基线
+perfcheck baseline --list / perfcheck compare   # 基线列表 / 与基线对比裁决
+
 # Unified CLI
 deploy list                         # List all profiles
 deploy start --profile vllm-prod    # Start by profile
 deploy stop                         # Stop all services
 deploy status
+deploy test quick                   # 标准性能+正确性档位（= perfcheck suite quick）
+deploy test full                    # 全矩阵
+deploy test sweep                   # 换配置扫描（默认只出计划）
+
+# 上下文窗口核对：事实源 = 引擎的 max_model_len（能力）+ profile YAML 的
+#   context_length / agent_ctx_cap（意图与策略）。agent 侧配置必须与它对上。
+#   OVER = window+输出 > 服务端 ⇒ 请求会被后端 400（会话断），exit 1
+#   THIN = 余量 <5%；UNDER = 窗口不到可用预算一半（1M 上线但 agent 还停在 200K）
+#   拿不到服务端事实 ⇒ exit 2，不下结论
+deploy ctx check                    # 人读表格；--json 给 CI；--from-profile 离线核对某条链路
+deploy ctx sync                     # 把越界的窗口改回来（默认只出计划，--yes 才写）
+                                    #   target = min(cap, ctx − 输出 − 32K)，向下对齐 8K
+                                    #   cap = profile 的 agent_ctx_cap（缺省 256K）
+deploy ctx plan                     # 离线矩阵：切到任意链路时 agent 窗口会变成多少
+                                    #   （--probe 标记正在跑的那条；不用启模型）
 ```
+
+**切换链路会自动改 agent 配置**（2026-10-21 起）：每个 CLI wrapper 在
+`wait_for_ready` 之后调 `set_desired_state running`，`common/desired-state.sh` 在
+这个跳变上跑 `ctx_sync --auto --yes` —— 6 个 agent（opencode / grok / jcode /
+openclaw / codex / claude-code）的窗口跟着当前链路走，不需要人记得敲命令。
+`CI=true` 或 `DEPLOY_CTX_SYNC=0` 时跳过；失败不阻断启动，日志在
+`/tmp/ctx-sync-last.log`。细节见 `docs/agent-context-windows.md`。
+
+---
+
+## 标准测试档位（V0）— `deploy test quick|full|sweep`
+
+**先看这一条：性能数字只在环境干净时产出。**
+
+```bash
+deploy test quick     # ~10 min，任何改动提交前必跑
+deploy test full      # 1-2 h，里程碑 / 夜间
+```
+
+退出码：**0 = PASS**（环境干净且全部通过）/ **3 = REFUSED**（环境脏，拒绝出速度数字；正确性格照跑）/ **1 = FAIL**（硬失败、答错、不出数据）。
+
+| 规则 | 说明 |
+|---|---|
+| 两个口径必须同时给 | `per_req_tok_s`（体感）与 `aggregate_tok_s`（容量），只给一个视为无效报告（ADR-0003） |
+| 环境脏就拒不出数 | GPU 上有外来 compute app / 活跃 swap I/O / 可用内存 <2GiB / 引擎未预热 → 硬阻断（ADR-0002） |
+| 正确性格不被环境阻断 | "接口不出数据 / 挂起"本身就是故障，邻居在不在都要抓 |
+| 基线带身份且不可变 | 指纹不一致判 `STALE-BASELINE`，不是 NEUTRAL；重启事件进同一记录流（ADR-0004） |
+| 无数据不许判"通过" | 两侧都没有出过数的格 → `NO-DATA`（**不是 NEUTRAL** —— 后者在 `perfcheck compare` 里等于 exit 0）；REFUSED 的记录不得提升为基线，`--force` 也不行 |
+| 记录位置 | `reports/bench/runs.jsonl`（只追加）+ `runs/<id>.json` + `baselines/<name>.json` |
+| A 档 fixture | `tests/fixtures/bench/ctx170k.txt`，**167 694 token 已用真 tokenizer 校验**，冻结不可手改 |
+
+**硬门**：单请求 180 s 无数据 = 硬失败；累计 2 次硬失败中止整轮；热态 TTFT p50 >60 s 判 SLOW-TTFT（冷 prefill 不计，170K 冷前缀实测 97–138 s 属正常）。
+
+设计依据见 `docs/adr/0002`–`0004`；`deploy test` 的详细入口仍是 `perfcheck suite`。
 
 ---
 
@@ -374,6 +442,11 @@ Agent/Claude Code → LiteLLM proxy (15721) → vLLM backend (9070) → GPU
 
 - **NEVER trust the PID file** to determine if the proxy is running. Always use `fuser 15721/tcp`.
 - **Always verify routing end-to-end**. A 200 on `/health` or `/v1/models` does NOT mean routing works.
+- **判定的两层是「身份 + 有没有出词」**（`deploy-lib/verify_routing_check.py`）：
+  响应自报的 `model` 必须等于请求的 `model`（这才是 routing），且 `content` /
+  `reasoning_content` / `thinking_blocks` / `usage.completion_tokens` 任一非空。
+  **不要只看 `content`** —— 推理模型会把 token 预算先花在 `reasoning_content` 上，
+  旧判定因此在 2026-10-20 把好链路判成坏的（假阴性 → 会被回滚）。
 - **The template `model_name` is intentionally hardcoded**. `Qwen3.6-27B-FP8` in `litellm-proxy-config.template.yaml` is a fixed alias — it's the name agents use to request the model. The backend routing (`litellm_params.model`) uses `__CURRENT_MODEL__` which is replaced dynamically.
 - **When debugging proxy issues**, check: (1) what's on port 15721 (`fuser`), (2) what config LiteLLM loaded (`/tmp/litellm-advanced.log`), (3) send a real request through the proxy, not just health checks.
 - **`anthropic/` prefix and `api_base` must be changed together**. The template uses `anthropic/__CURRENT_MODEL__` with `api_base: http://localhost:{{BACKEND_PORT}}` (no trailing `/v1`). LiteLLM's anthropic handler appends `/v1/messages` automatically. Changing the prefix without adjusting `api_base` (or vice versa) causes 404 errors on all requests.
@@ -647,3 +720,70 @@ python3 a2a/a2a_client.py http://127.0.0.1:41241 "任务文本" --timeout 300
 
 
 ## Git
+
+---
+
+## 当前服役模型与上下文纪律（2026-10-14 起，覆盖上方旧条目）
+
+**9070 现在跑的是 `sglang-coder390-mixed`**（Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 + DFlash2 8 草稿 + decode CUDA graph），经 15721 统一 alias `Qwen3.6-27B-FP8` 服务所有 agent。vLLM FP8 生产（`vllm-qwen38-fp8`）退为备用 profile。
+
+**上下文硬纪律（违反 = 请求 400 直接断，不是变慢）**：
+
+| 项 | 值 |
+|---|---|
+| 服务端硬顶 | **262,144 token（原生，未开 YaRN）** |
+| 触发条件 | prompt + max_completion_tokens > 262144 即 400 |
+| agent 侧 compact 阈值 | **200,000**（已配：jcode / grok `qwen-local` / OpenCode / OpenClaw 全部 200K） |
+| 为什么不是 256K | grok 输出配额 32K：200K+32K=232K ≤ 262K，留 29K 余量吸收工具结果洪峰；256K+32K 必爆 |
+
+**速度随上下文的实测（graph-on）**：2K=168 → 64K=95 → 200K=81 tok/s（真 token 率）。**短会话本身就是最大的提速手段**，compact 不只是纪律，是性能。数据与调参记录见 `docs/coder390-perf-report-2026-10-14.md`。
+
+**回到旧 1M 配置的方法**（不推荐，仅记录）：旧 vLLM 的 YaRN factor 4.0 override 可迁移到 SGLang `--json-model-override-args`，但 mrope+yarn 组合未经发布方验证、1M 质量无人测过。要开先跑长程 needle 冒烟。
+
+---
+
+## RAG 嵌入 sidecar（2026-10-21 起）
+
+9075 上跑 **Qwen3-Embedding-8B**（bf16，4096 维），作为 `sglang-coder390-mixed-prod`
+的 **sidecar**（不是可切换链路，不在 `config.yaml` 注册表里，没有独立 CLI）。
+agent 侧统一走 15721 的 `/v1/embeddings`，模型名 **`qwen3-embedding-8b`**。
+
+| 项 | 值 |
+|---|---|
+| 事实源 | `model-deploy/models/sglang-coder390-embed-prod.yaml`（`kind: embedding`） |
+| 端口 / 入口 | 9075 直连 / `http://127.0.0.1:15721/v1/embeddings` |
+| 显存 | 实占 **18.17 GiB**（权重 15.27 + KV 1.13 + 运行时 1.7），卡片留白 ~2 GiB |
+| 生命周期 | **独立**：`qwen3_embed start/stop`。主链 start 不拉起它，stop 会回收它 |
+| 路由来源 | `generate-litellm-config.py` 从 YAML 里 `kind: embedding` 派生（不探测端口） |
+
+**它是独立单元，不是链路的一部分**（2026-10-22 起）：主链起来不会带它，要显式
+`qwen3_embed start`；主链 stop 会顺手回收它（防孤儿）。做这个拆分的原因很实际：
+主链 73 GiB + sidecar 19.5 GiB 长驻 = **92 GiB**，卡片只剩 89 MiB，
+`~/data/sinsoft/training` 的 YOLO 训练被挤在 3.7 GiB 里跑不动。
+要跑训练：`qwen3_embed stop` → `sglang_coder390_mixed stop`。
+
+**顺序铁律仍然有效：先聊天模型 ready，再起嵌入模型。** SGLang 的 `--mem-fraction-static`
+是相对「启动那一刻的空闲显存」算的，8B 先占 19 GiB 会让 27B 直接
+`Loaded weights leave no GPU memory`。这条由 `qwen3_embed start` 的主链门禁（看
+systemd + 端口，**不看 `/health`** —— 训练压住时它要 7 s 才回）、start.sh 的
+「等主链 + `min_free_mib` 预检」和 unit 的 `PartOf=` 共同保证，**不要改成并行启动**。
+
+**显存不够时**：`sglang.max_total_tokens`（当前 8192）是唯一有效的旋钮 ——
+降到 4096 省 1.13 GiB，代价是并发嵌入批量减半。1M 链路下 sidecar 会被
+`min_free_mib` 预检挡下，这是有意为之。
+
+**这个池同时也是单请求的硬上限，且超池不报错**（2026-10-22 实测）：
+单个请求超过 8,192 token 时调度器排不上它，请求**永远排队**——不返回 400、
+服务端无日志、客户端挂到超时，而服务本身健康（其他请求仍 16 ms）。
+8,135 tok → 200（0.0 s）；~10,013 tok → 挂住。所以「客户端超时」的正确读法
+是「块切太大」，出路是调大池或客户端切块。
+
+**验证它不是「进程活着」**：`qwen3_embed test`（= `deploy embed test`
+= `sglang_coder390_mixed embed-test` = `scripts/embed-smoke.py`，唯一实现处）。判据落在数据上：维度 == profile 的
+`embedding_dim`、向量非常数、`同义 > 相关 > 无关` 且差值 ≥ 0.15、检索 top-1 命中、
+过代理时 `response.model` == 别名、按池的 80% 发一个大块。退出码 **0 PASS /
+3 NO-DATA（没跑就不下结论）/ 1 FAIL**。`--probe-ceiling` 可复现「超池 = 挂住」。
+离线回归：`tests/test_embedding_smoke.py`（假后端构造三种坏法，断言脚本必须失败）、
+`tests/test_embedding_sidecar.py`（profile 形态 / 生命周期接线 / 路由派生）。
+
+细节、实测性能、rerank 说明与排障：`docs/embedding-rag.md`。

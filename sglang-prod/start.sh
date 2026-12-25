@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 set -eu
+# RETIRED 2026-12-06 — 权重目录已删除，本 profile 已停用（勿手动启动）。
+if [ ! -d "/home/xuefeiz2/models/Qwen3.6-27B-FP8" ]; then
+  echo "FATAL: profile 'sglang-prod' retired 2026-12-06 — /home/xuefeiz2/models/Qwen3.6-27B-FP8 missing." >&2
+  echo "Use the current production profile instead (e.g. sglang-coder390-mixed)." >&2
+  exit 1
+fi
 source ~/deploy/common/port9070-guard.sh
 
 source ~/deploy/vllm-prod/.venv/bin/activate

@@ -1,0 +1,13 @@
+{
+  "name": "SGLANG + Qwen3.8-27B-Coder390-W4A4-W8A8-1M",
+  "engine": "sglang",
+  "model": "Qwen3.8-27B-Coder390-W4A4-W8A8-1M",
+  "model_path": "/home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8",
+  "model_type": "directory",
+  "port": 9070,
+  "proxy_port": 15721,
+  "proxy_type": "litellm",
+  "health_endpoint": "/metrics",
+  "metrics_prefix": "sglang:",
+  "description": "SGLang + Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 + DFlash2, 1M context (YaRN 4.0), alias Qwen3.6-27B-FP8"
+}

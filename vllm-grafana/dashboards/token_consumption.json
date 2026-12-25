@@ -83,7 +83,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:generation_tokens_total[$__range])) + sum(increase(vllm:prompt_tokens_total[$__range]))",
+          "expr": "(sum(increase(vllm:generation_tokens_total[$__range])) + sum(increase(vllm:prompt_tokens_total[$__range]))) or (sum(increase(sglang:generation_tokens_total[$__range])) + sum(increase(sglang:prompt_tokens_total[$__range])))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -139,7 +139,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:generation_tokens_total[$__range]))",
+          "expr": "(sum(increase(vllm:generation_tokens_total[$__range]))) or (sum(increase(sglang:generation_tokens_total[$__range])))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -195,7 +195,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:prompt_tokens_total[$__range]))",
+          "expr": "(sum(increase(vllm:prompt_tokens_total[$__range]))) or (sum(increase(sglang:prompt_tokens_total[$__range])))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -251,7 +251,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:request_success_total[$__range]))",
+          "expr": "(sum(increase(vllm:request_success_total[$__range]))) or (sum(increase(sglang:num_requests_total[$__range])))",
           "refId": "A",
           "legendFormat": ""
         }
@@ -320,7 +320,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(rate(vllm:generation_tokens_total[5m]))",
+          "expr": "(sum(rate(vllm:generation_tokens_total[5m]))) or (sum(rate(sglang:generation_tokens_total[5m])))",
           "refId": "A",
           "legendFormat": "输出 tokens/s"
         },
@@ -329,7 +329,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(rate(vllm:prompt_tokens_total[5m]))",
+          "expr": "(sum(rate(vllm:prompt_tokens_total[5m]))) or (sum(rate(sglang:prompt_tokens_total[5m])))",
           "refId": "B",
           "legendFormat": "输入 tokens/s"
         }
@@ -386,7 +386,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[1h]) + increase(vllm:prompt_tokens_total[1h])",
+          "expr": "(increase(vllm:generation_tokens_total[1h]) + increase(vllm:prompt_tokens_total[1h])) or (increase(sglang:generation_tokens_total[1h]) + increase(sglang:prompt_tokens_total[1h]))",
           "refId": "A",
           "legendFormat": "1h 增量"
         },
@@ -395,7 +395,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[6h]) + increase(vllm:prompt_tokens_total[6h])",
+          "expr": "(increase(vllm:generation_tokens_total[6h]) + increase(vllm:prompt_tokens_total[6h])) or (increase(sglang:generation_tokens_total[6h]) + increase(sglang:prompt_tokens_total[6h]))",
           "refId": "B",
           "legendFormat": "6h 增量"
         },
@@ -404,7 +404,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[24h]) + increase(vllm:prompt_tokens_total[24h])",
+          "expr": "(increase(vllm:generation_tokens_total[24h]) + increase(vllm:prompt_tokens_total[24h])) or (increase(sglang:generation_tokens_total[24h]) + increase(sglang:prompt_tokens_total[24h]))",
           "refId": "C",
           "legendFormat": "24h 增量"
         }
@@ -473,7 +473,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:generation_tokens_total[1d]))",
+          "expr": "(sum(increase(vllm:generation_tokens_total[1d]))) or (sum(increase(sglang:generation_tokens_total[1d])))",
           "refId": "A",
           "legendFormat": "输出 Token"
         },
@@ -482,7 +482,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:prompt_tokens_total[1d]))",
+          "expr": "(sum(increase(vllm:prompt_tokens_total[1d]))) or (sum(increase(sglang:prompt_tokens_total[1d])))",
           "refId": "B",
           "legendFormat": "输入 Token"
         },
@@ -491,7 +491,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:generation_tokens_total[1d])) + sum(increase(vllm:prompt_tokens_total[1d]))",
+          "expr": "(sum(increase(vllm:generation_tokens_total[1d])) + sum(increase(vllm:prompt_tokens_total[1d]))) or (sum(increase(sglang:generation_tokens_total[1d])) + sum(increase(sglang:prompt_tokens_total[1d])))",
           "refId": "C",
           "legendFormat": "总 Token"
         }
@@ -548,7 +548,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "histogram_quantile(0.5, rate(vllm:request_prompt_tokens_bucket[5m]))",
+          "expr": "(histogram_quantile(0.5, rate(vllm:request_prompt_tokens_bucket[5m]))) or (histogram_quantile(0.5, rate(sglang:prompt_tokens_histogram_bucket[5m])))",
           "refId": "A",
           "legendFormat": "输入 (P50)"
         },
@@ -557,7 +557,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "histogram_quantile(0.5, rate(vllm:request_generation_tokens_bucket[5m]))",
+          "expr": "(histogram_quantile(0.5, rate(vllm:request_generation_tokens_bucket[5m]))) or (histogram_quantile(0.5, rate(sglang:generation_tokens_histogram_bucket[5m])))",
           "refId": "B",
           "legendFormat": "输出 (P50)"
         }
@@ -626,7 +626,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(rate(vllm:generation_tokens_total[5m]))",
+          "expr": "(sum(rate(vllm:generation_tokens_total[5m]))) or (sum(rate(sglang:generation_tokens_total[5m])))",
           "refId": "A",
           "legendFormat": "输出 tokens/s"
         }
@@ -683,7 +683,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(rate(vllm:request_success_total[5m]))",
+          "expr": "(sum(rate(vllm:request_success_total[5m]))) or (sum(rate(sglang:num_requests_total[5m])))",
           "refId": "A",
           "legendFormat": "请求/秒"
         }
@@ -740,7 +740,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[5m])",
+          "expr": "(increase(vllm:generation_tokens_total[5m])) or (increase(sglang:generation_tokens_total[5m]))",
           "refId": "A",
           "legendFormat": "5m"
         },
@@ -749,7 +749,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[15m])",
+          "expr": "(increase(vllm:generation_tokens_total[15m])) or (increase(sglang:generation_tokens_total[15m]))",
           "refId": "B",
           "legendFormat": "15m"
         },
@@ -758,7 +758,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[30m])",
+          "expr": "(increase(vllm:generation_tokens_total[30m])) or (increase(sglang:generation_tokens_total[30m]))",
           "refId": "C",
           "legendFormat": "30m"
         },
@@ -767,7 +767,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[1h])",
+          "expr": "(increase(vllm:generation_tokens_total[1h])) or (increase(sglang:generation_tokens_total[1h]))",
           "refId": "D",
           "legendFormat": "1h"
         },
@@ -776,7 +776,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[6h])",
+          "expr": "(increase(vllm:generation_tokens_total[6h])) or (increase(sglang:generation_tokens_total[6h]))",
           "refId": "E",
           "legendFormat": "6h"
         },
@@ -785,7 +785,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "increase(vllm:generation_tokens_total[24h])",
+          "expr": "(increase(vllm:generation_tokens_total[24h])) or (increase(sglang:generation_tokens_total[24h]))",
           "refId": "F",
           "legendFormat": "24h"
         }
@@ -842,7 +842,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:generation_tokens_total[$__range]))",
+          "expr": "(sum(increase(vllm:generation_tokens_total[$__range]))) or (sum(increase(sglang:generation_tokens_total[$__range])))",
           "refId": "A",
           "legendFormat": "输出累计"
         },
@@ -851,7 +851,7 @@
             "type": "prometheus",
             "uid": "PBFA97CFB590B2093"
           },
-          "expr": "sum(increase(vllm:prompt_tokens_total[$__range]))",
+          "expr": "(sum(increase(vllm:prompt_tokens_total[$__range]))) or (sum(increase(sglang:prompt_tokens_total[$__range])))",
           "refId": "B",
           "legendFormat": "输入累计"
         }

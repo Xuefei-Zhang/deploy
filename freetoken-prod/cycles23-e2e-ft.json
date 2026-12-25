@@ -1,0 +1,67 @@
+{
+  "profile": "freetoken-prod",
+  "timestamp": "2026-09-20T13:14:00.906527",
+  "overall_passed": false,
+  "steps": [
+    {
+      "step": 2,
+      "name": "e2e_test",
+      "passed": false,
+      "error": "Proxy not ready, skipping proxy API tests; Proxy not ready, skipping Anthropic API tests",
+      "duration": 23.776194095611572,
+      "details": null,
+      "sub_results": [
+        {
+          "name": "model-already-running",
+          "passed": true,
+          "error": null,
+          "duration": 0.022531747817993164,
+          "details": {
+            "message": "model ready on :9070 in 0s"
+          }
+        },
+        {
+          "name": "proxy-health-check",
+          "passed": true,
+          "error": null,
+          "duration": 0.001974344253540039,
+          "details": {
+            "message": "proxy started: Proxy ready on :15721 in 0s"
+          }
+        },
+        {
+          "name": "basic-chat",
+          "passed": true,
+          "error": null,
+          "duration": 1.2791147232055664,
+          "details": {
+            "response_preview": "hello",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "multi-turn",
+          "passed": true,
+          "error": null,
+          "duration": 0.9750583171844482,
+          "details": {
+            "response_preview": "Your name is Alice!",
+            "has_tool_calls": false
+          }
+        },
+        {
+          "name": "tool-calling",
+          "passed": true,
+          "error": null,
+          "duration": 1.4871618747711182,
+          "details": {
+            "response_preview": null,
+            "has_tool_calls": true
+          }
+        }
+      ]
+    }
+  ],
+  "total_duration": 23.79133677482605,
+  "config_path": "/home/xuefeiz2/deploy/model-deploy/e2e-test-config/freetoken-prod.yaml"
+}

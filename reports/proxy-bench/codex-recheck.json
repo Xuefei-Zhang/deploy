@@ -1,0 +1,94 @@
+{
+  "started_at": "2026-12-11T10:00:58+00:00",
+  "proxy": "http://127.0.0.1:7890",
+  "network": {
+    "at": "2026-12-11T10:00:58+00:00",
+    "proxy": "http://127.0.0.1:7890",
+    "probes": [
+      {
+        "probe": "openai-models",
+        "url": "https://api.openai.com/v1/models",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.7e-05,
+        "tcp_s": 9.2e-05,
+        "tls_s": 0.323327,
+        "ttfb_s": 0.699325,
+        "total_s": 0.69937,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "chatgpt-backend",
+        "url": "https://chatgpt.com/backend-api/me",
+        "ok": true,
+        "http": 401,
+        "dns_s": 1.5e-05,
+        "tcp_s": 8.8e-05,
+        "tls_s": 0.337434,
+        "ttfb_s": 0.685391,
+        "total_s": 0.685423,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "antigravity",
+        "url": "https://antigravity.google/",
+        "ok": false,
+        "http": 0,
+        "dns_s": 1.6e-05,
+        "tcp_s": 8.8e-05,
+        "tls_s": 0.0,
+        "ttfb_s": 0.0,
+        "total_s": 10.234963,
+        "remote_ip": "127.0.0.1"
+      },
+      {
+        "probe": "generativelanguage",
+        "url": "https://generativelanguage.googleapis.com/",
+        "ok": true,
+        "http": 404,
+        "dns_s": 1.5e-05,
+        "tcp_s": 8.3e-05,
+        "tls_s": 0.330409,
+        "ttfb_s": 0.626629,
+        "total_s": 0.626647,
+        "remote_ip": "127.0.0.1"
+      }
+    ]
+  },
+  "openai_codex": {
+    "backend": "openai-codex",
+    "node": "🇸🇬 2x 新加坡 01",
+    "turns": [
+      {
+        "backend": "openai-codex",
+        "model": "gpt-6.2-sol",
+        "wall_s": 7.365,
+        "timed_out": false,
+        "rc": 1,
+        "at": "2026-12-11T10:01:17+00:00",
+        "status": "USAGE_LIMIT"
+      },
+      {
+        "backend": "openai-codex",
+        "model": "gpt-6.2-sol",
+        "wall_s": 7.786,
+        "timed_out": false,
+        "rc": 1,
+        "at": "2026-12-11T10:01:26+00:00",
+        "status": "USAGE_LIMIT"
+      }
+    ]
+  },
+  "summary": [
+    {
+      "backend": "openai-codex",
+      "node": "🇸🇬 2x 新加坡 01",
+      "turns_total": 2,
+      "turns_ok": 0,
+      "failures": [
+        "USAGE_LIMIT",
+        "USAGE_LIMIT"
+      ]
+    }
+  ]
+}

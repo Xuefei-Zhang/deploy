@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2026-12-10 重启后模型部署 Profiling — sglang-qwen4-nvfp4</title>
+<style>
+  :root {
+    --bg: #0f1419; --panel: #1a2129; --panel2: #212a34; --border: #2e3a46;
+    --fg: #d8dee6; --muted: #8b98a5; --accent: #4fc3f7;
+    --red: #ef5350; --orange: #ffa726; --green: #66bb6a; --yellow: #ffee58; --purple: #ba68c8;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: -apple-system, "Segoe UI", "Noto Sans CJK SC", sans-serif; line-height: 1.6; padding: 32px 24px; max-width: 1100px; margin: 0 auto; }
+  h1 { font-size: 1.5em; margin-bottom: 4px; }
+  h2 { font-size: 1.15em; margin: 36px 0 12px; color: var(--accent); border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  h3 { font-size: 1em; margin: 20px 0 8px; }
+  .meta { color: var(--muted); font-size: 0.85em; margin-bottom: 24px; }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 16px 20px; margin: 12px 0; }
+  .kpi-row { display: flex; gap: 12px; flex-wrap: wrap; margin: 16px 0; }
+  .kpi { flex: 1; min-width: 160px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; text-align: center; }
+  .kpi .v { font-size: 1.7em; font-weight: 700; }
+  .kpi .l { font-size: 0.8em; color: var(--muted); margin-top: 2px; }
+  .v.red { color: var(--red); } .v.orange { color: var(--orange); } .v.green { color: var(--green); } .v.blue { color: var(--accent); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.88em; margin: 10px 0; }
+  th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel2); color: var(--accent); white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  code, .mono { font-family: "JetBrains Mono", Consolas, monospace; font-size: 0.92em; background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+  .timeline { margin: 16px 0; }
+  .trow { display: flex; align-items: center; margin: 3px 0; font-size: 0.85em; }
+  .tlabel { width: 250px; flex-shrink: 0; color: var(--muted); text-align: right; padding-right: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ttrack { flex: 1; background: var(--panel2); border-radius: 4px; height: 22px; position: relative; }
+  .tbar { position: absolute; height: 100%; border-radius: 4px; display: flex; align-items: center; padding: 0 6px; font-size: 0.85em; color: #0f1419; font-weight: 600; white-space: nowrap; overflow: visible; }
+  .bad { background: var(--red); } .warn { background: var(--orange); } .ok { background: var(--green); } .dead { background: #546e7a; color: #cfd8dc; } .idle { background: var(--panel2); border: 1px dashed var(--border); color: var(--muted); }
+  .tag { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.78em; font-weight: 600; margin-right: 4px; }
+  .tag.p0 { background: var(--red); color: #fff; } .tag.p1 { background: var(--orange); color: #000; } .tag.p2 { background: var(--yellow); color: #000; } .tag.p3 { background: var(--purple); color: #fff; }
+  .note { color: var(--muted); font-size: 0.85em; }
+  ul, ol { padding-left: 22px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  .hl { color: var(--yellow); }
+</style>
+</head>
+<body>
+
+<h1>重启后模型部署 Profiling 报告</h1>
+<div class="meta">
+  日期：2026-12-10 ｜ 开机：08:52:49 ｜ 模型：Qwen4-35B-A3B-NVFP4 + DFlash2（SGLang, 端口 9070, served-name Qwen3.6-27B-FP8）<br>
+  数据源：<code>~/deploy/logs/sglang-qwen4-nvfp4/serve.log</code>、<code>journalctl</code>（system + user）、<code>/tmp/deploy-watchdog.log</code>、<code>/tmp/deploy-loop-harness.log</code>、<code>~/deploy/logs/agent-e2e/boot-20261210-085305.log</code>、<code>~/deploy/reports/boot-load/load-profile.jsonl</code>（历史基线）
+</div>
+
+<div class="kpi-row">
+  <div class="kpi"><div class="v red">6min13s</div><div class="l">开机 → 端口首次就绪<br>(08:52:49 → 08:59:02)</div></div>
+  <div class="kpi"><div class="v orange">7min54s</div><div class="l">开机 → 部署完成<br>(09:00:43 ctx_sync 对齐)</div></div>
+  <div class="kpi"><div class="v red">~81s</div><div class="l">纯浪费：加载到一半<br>被杀重来</div></div>
+  <div class="kpi"><div class="v blue">−110s</div><div class="l">冷启动权重加载可优化空间<br>(205s → ~95s)</div></div>
+</div>
+
+<h2>1. 结论（TL;DR）</h2>
+<div class="card">
+  部署慢 <b>不是模型或 GPU 本身的问题</b>，是三个因素叠加：
+  <ol>
+    <li><span class="hl">~81 秒纯浪费</span>：sglang 服务 08:53:05 开机自启，权重正常加载到 56 秒处，被 <code>deploy-loop-harness</code> 定时器触发的 <code>model-ready-check.sh</code> 误判为"栈没起来"，<b>stop + 从头再来</b>（它自己的 120s 等待窗口也等不到冷启动完成，最后还报了 300s 超时）。</li>
+    <li><span class="hl">冷启动权重加载放大 ×2.2</span>：重启后 page cache 全空、swap 在用（当前 6.9GB），44GB 权重从 NVMe 冷读 + 换页，主模型加载 205s；同机热 page-cache 基线只要 91–93s。这是历史 trace（<code>boot-load/load-profile.jsonl</code>）里反复出现的冷启动模式。</li>
+    <li><span class="hl">就绪后还有 ~100s 隐性收尾</span>：端口 08:59:02 就能服务，但 sglang 的 "fired up" 到 09:00:07（中间夹 e2e warmup 长上下文请求 46s + <code>post-warmup freeze_gc failed</code> 报错），desired-state → running 和 ctx_sync agent 窗口对齐再到 09:00:43。</li>
+  </ol>
+  引擎内部各段（权重 212s、KV 池 11s、CUDA graph 8.8s、GDN prewarm 22.5s）在 serve.log 里都有逐秒计时，见下。
+</div>
+
+<h2>2. 端到端时间线（08:52:49 开机 → 09:01 全绿）</h2>
+<p class="note">时间轴：08:52:49 = 0s，宽度按墙钟秒数等比（1s ≈ 0.167%）。灰色虚线 = 空等；红 = 浪费；橙 = 偏慢。</p>
+
+<div class="timeline">
+  <div class="trow"><div class="tlabel">08:52:49 开机 → 用户 session</div><div class="ttrack"><div class="tbar ok" style="left:0%;width:2.7%">16s</div></div></div>
+  <div class="trow"><div class="tlabel">08:53:05 sglang 自启（第 1 次）</div><div class="ttrack"><div class="tbar warn" style="left:2.7%;width:12.7%">32s 自检 → 加载 44s → 被杀</div></div></div>
+  <div class="trow"><div class="tlabel">08:53:05 deploy-watchdog</div><div class="ttrack"><div class="tbar idle" style="left:2.7%;width:3.3%"></div><div class="tbar dead" style="left:6%;width:113%">08:54:32–08:59:14 误信 stale desired-state='stopped'，10 次 "skipping recovery"</div></div></div>
+  <div class="trow"><div class="tlabel">08:54:15 deploy-loop-harness（timer）</div><div class="ttrack"><div class="tbar bad" style="left:15.7%;width:87.3%">restore: stop 第1次 + start 第2次 → 120s 等不到 → 08:59:20 exit 1</div></div></div>
+  <div class="trow"><div class="tlabel">08:54:25 sglang 重启（第 2 次，存活）</div><div class="ttrack"><div class="tbar warn" style="left:19.2%;width:4.7%">自检+init 29s</div><div class="tbar warn" style="left:23.8%;width:41.3%">Load weight 205s（冷）</div><div class="tbar ok" style="left:65.2%;width:9.7%">KV+GDN 35s</div><div class="tbar ok" style="left:74.8%;width:1.8%">graph 8.8s</div></div></div>
+  <div class="trow"><div class="tlabel">08:59:02 端口 9070 就绪 ✓</div><div class="ttrack"><div class="tbar warn" style="left:76.5%;width:10.8%">warmup 46s + freeze_gc 报错</div></div></div>
+  <div class="trow"><div class="tlabel">09:00:07 "fired up"</div><div class="ttrack"><div class="tbar idle" style="left:87.3%;width:6%"></div></div></div>
+  <div class="trow"><div class="tlabel">09:00:43 ctx_sync 完成 ✓ 部署完成</div><div class="ttrack"><div class="tbar dead" style="left:93.3%;width:6%">+31s 状态流转</div></div></div>
+  <div class="trow"><div class="tlabel">09:00:58 e2e sweep 结束</div><div class="ttrack"><div class="tbar ok" style="left:99.3%;width:0.7%"></div></div></div>
+</div>
+
+<h2>3. 阶段耗时分解</h2>
+<table>
+  <tr><th>阶段</th><th>时间</th><th>耗时</th><th>性质</th><th>证据</th></tr>
+  <tr><td>开机 → sglang systemd 自启</td><td>08:52:49 → 08:53:05</td><td class="num">16s</td><td>正常</td><td>unit enabled，随 default.target 起</td></tr>
+  <tr><td>start.sh 自检 + python import（venv 冷）</td><td>08:53:05 → 08:53:37</td><td class="num">32s</td><td>正常</td><td>serve.log 首条 08:53:37</td></tr>
+  <tr><td>第 1 次：init + 权重加载（进行中）</td><td>08:53:37 → 08:54:20</td><td class="num">~43s</td><td><b style="color:var(--red)">被杀浪费</b></td><td>journal 08:54:20 Stopping（PID 14364，Consumed 31.1s CPU）</td></tr>
+  <tr><td>harness stop→start 间隙</td><td>08:54:20 → 08:54:25</td><td class="num">5s</td><td>脚本设计</td><td>model-ready-check.sh L97–99（stop; sleep 5; start）</td></tr>
+  <tr><td>第 2 次：自检 + init</td><td>08:54:25 → 08:54:54</td><td class="num">29s</td><td>正常</td><td>08:54:46 server_args 打印</td></tr>
+  <tr><td>主模型 Load weight</td><td>08:54:54 → 08:58:19</td><td class="num"><b>205.05s</b></td><td><b style="color:var(--orange)">冷启动 ×2.2</b></td><td>热基线 91.4s / 93.1s（12-09 两次，serve.log）</td></tr>
+  <tr><td>DFlash2 draft 权重</td><td>08:58:20 → 08:58:28</td><td class="num">7.43s</td><td>偏慢（热 1.0s）</td><td>同上</td></tr>
+  <tr><td>KV/Mamba 池 + GDN prewarm</td><td>08:58:28 → 08:59:03</td><td class="num">35s</td><td>正常</td><td>KV 10.91s；FlashInfer GDN prefill 22.5s</td></tr>
+  <tr><td>CUDA graph capture（target 7.26 + draft 1.54）</td><td>08:59:03 → 08:59:12</td><td class="num">8.8s</td><td>正常（缓存命中）</td><td>triton/inductor 缓存 743MB（12-09 生成）</td></tr>
+  <tr><td>引擎 startup 汇总</td><td>—</td><td class="num">260.9s</td><td>—</td><td>"Engine startup timings: load_weight=212.48, scheduler_e2e=260.92"</td></tr>
+  <tr><td>warmup 请求 + freeze_gc 失败</td><td>08:59:16 → 09:00:07</td><td class="num">51s</td><td><b style="color:var(--orange)">隐性收尾</b></td><td>"fired up" 比端口就绪晚 65s；traceback http_server.py L2610（urllib3 ConnectionError）</td></tr>
+  <tr><td>desired-state → running + ctx_sync</td><td>09:00:12 → 09:00:43</td><td class="num">31s</td><td>正常但串联</td><td>desired-state.sh：引擎起来后才对齐 6 个 agent 窗口（timeout 90）</td></tr>
+</table>
+
+<h2>4. 冷启动 vs 热启动对比（为什么权重加载从 91s 变 205s）</h2>
+<table>
+  <tr><th>阶段</th><th>12-09 11:39（当日首次）</th><th>12-09 12:33（page-cache 热）</th><th>12-10 08:54（重启后冷）</th><th>历史 trace 冷启动*</th></tr>
+  <tr><td>主模型 Load weight</td><td class="num">93.1s</td><td class="num">91.4s</td><td class="num"><b style="color:var(--red)">205.1s</b></td><td class="num">140–454s</td></tr>
+  <tr><td>DFlash2 draft</td><td class="num">1.0s</td><td class="num">1.1s</td><td class="num"><b style="color:var(--red)">7.4s</b></td><td class="num">4–22s</td></tr>
+  <tr><td>CUDA graph（target+draft）</td><td class="num">274.7s + 663.9s</td><td class="num">4.0s + 1.5s</td><td class="num">7.3s + 1.5s</td><td class="num">3–9s（图缓存命中时）</td></tr>
+  <tr><td>端到端</td><td class="num">~23 min</td><td class="num">~2.5 min</td><td class="num">4.4 min（引擎）</td><td class="num">89–820s</td></tr>
+</table>
+<p class="note">* 来自 <code>~/deploy/reports/boot-load/load-profile.jsonl</code>（旧模型的开机 profiling 记录，字段 start/phases/gaps/end_to_end_s）。冷启动权重加载 140–200s 在该文件里是常态，不是今天独有。</p>
+<div class="card">
+  <p>12-09 12:33 的"热"是同一开机周期内、44GB 权重仍留在内存 page cache 的情况。重启后 page cache 清零，且机器只有 30GB 内存却装着 44GB 权重（<code>free</code>: used 13Gi + swap 6.9Gi 在用），加载期间旧页被持续换出腾缓存——读取走的是 <b>NVMe 冷读 + 换页混合路径</b>，有效速率 ≈215MB/s，远低于 NVMe 顺序读。瓶颈在内存压力，不在模型格式或 GPU。</p>
+  <p class="note">佐证：/tmp 随开机清空，上一周期残留的 desired-state "stopped" 已消失（当前文件 08:59 才写入 running），watchdog 计时从 "0s (budget 1800s)" 重新开始——stale 状态本身没跨 boot，但 watchdog 运行中读到的仍是旧值（见 §5）。</p>
+</div>
+
+<h2>5. 根因 #1：中途"杀掉重来"（浪费 ~81s）——证据链</h2>
+<div class="card">
+  <ol>
+    <li><code>08:54:15</code> deploy-loop-harness.timer 触发 → <code>/tmp/deploy-loop-harness.log</code>: <code>[08:54:20] Model stack not ready — attempting restore...</code></li>
+    <li><code>model-ready-check.sh</code> Phase 1 <b>无条件</b>执行 <code>"$DEFAULT_MODEL_CLI" stop</code>（L97）——此时第 1 次 sglang（PID 14364）已正常加载 44s，一杀了之。</li>
+    <li><code>08:54:20</code> journal: Stopping/Stopped（Consumed 31.1s CPU, 12.0G peak）；<code>08:54:25</code> 第 2 次启动（PID 18565，最终存活）。</li>
+    <li>harness 等待窗口只有 <code>max 120s</code>（L102–114），冷启动要 4.4 分钟 → <code>08:59:20</code> "readiness check ... timed out after 300 seconds"，exit 1。它既杀了正在健康的加载，自己也没等到结果。</li>
+    <li>watchdog 同期每 30s 报 <code>Service down but desired state is 'stopped' — skipping recovery</code>（08:54:32–08:59:14 ×10）：它读到的 desired-state 是旧值 "stopped"，在最需要恢复的 5 分钟里全程休眠。直到 08:59:16 第 2 次 start 的 wait_for_ready 通过、写入 running 为止。</li>
+  </ol>
+</div>
+
+<h2>6. 根因 #2：就绪后 ~100s 的隐性收尾</h2>
+<div class="card">
+  <ul>
+    <li>sglang 自己的 "fired up"（09:00:07）比端口可服务（08:59:02）晚 <b>65 秒</b>：中间是 agent-e2e sweep 08:59:16 发出的长上下文 warmup 请求（系统 prompt 含完整工具定义，09:00:36 才 Finish）。</li>
+    <li>warmup 后 <code>post-warmup freeze_gc failed</code>（http_server.py L2610，urllib3 ConnectionError——去连一个当时没起来的端口，疑似 headroom-proxy/langfuse 之一）。不致命，但拖长了"就绪"的定义。</li>
+    <li>09:00:43 desired-state → running 后 <code>ctx_sync.py</code>（≤90s）对齐 6 个 agent 上下文窗口，watchdog/e2e 才转绿（09:00:58）。</li>
+    <li>注意：<code>/tmp/.deploy-desired-state</code> 的 mtime 是 08:59 而 watchdog 09:00:12 才记录 current model——start 成功与 watchdog 确认之间存在状态写时序缝隙，值得在 P0-2 里一并核对。</li>
+  </ul>
+</div>
+
+<h2>7. 优化建议</h2>
+<table>
+  <tr><th>优先级</th><th>建议</th><th>预期收益</th><th>改动点</th></tr>
+  <tr>
+    <td><span class="tag p0">P0</span></td>
+    <td><b>修 harness 与自启服务的竞态</b>：<code>model-ready-check.sh</code> restore 前先看 systemd unit——unit 处于 activating 且已启动时间 &lt; budget（如 600s）时只等待、绝不 stop+restart；或让 harness 只调 <code>--check-only</code>，恢复完全交给 watchdog（它本来就有 1800s budget 和 "still loading — waiting" 逻辑）。</td>
+    <td>省 ~81s；消除"永远追不上"的循环重启风险</td>
+    <td>model-ready-check.sh L88–99；用 <code>systemctl --user show -p ActiveState,ActiveEnterTimestamp</code> 判断</td>
+  </tr>
+  <tr>
+    <td><span class="tag p0">P0</span></td>
+    <td><b>修 watchdog 对 desired-state 的信任逻辑</b>：给状态文件加开机周期标识（如 <code>/proc/sys/kernel/random/boot_id</code>）或时间戳，跨 boot / 过期的 "stopped" 一律不采信；unit 是 enabled 自启时，watchdog 首轮应把 "down + stopped" 视为"正在自启"而非"用户不想跑"。</td>
+    <td>恢复路径在冷启动窗口内真正可用，不再 10 连 "skipping recovery"</td>
+    <td>common/desired-state.sh + deploy-watchdog 脚本</td>
+  </tr>
+  <tr>
+    <td><span class="tag p1">P1</span></td>
+    <td><b>压掉冷启动权重加载的 110s</b>：
+      ① 开机 timer 在 sglang 加载前对模型目录做预读（44GB 顺序读 ~3GB/s ≈ 15s，可把 205s 拉回 ~95s）；
+      ② 缓解内存压力：30GB 内存 vs 44GB 权重 + 缓存很紧，考虑给 sglang unit 设合理 <code>MemoryHigh</code>、减少常驻服务、或加大 swap/换 zram；
+      ③ 长期：权重放 tmpfs（需 ~44GB 空闲内存）或探索 SGLang 的 mmap/preload 加载选项。</td>
+    <td>权重加载 205s → ~95s（−110s）</td>
+    <td>开机 timer / systemd unit / 内存规划</td>
+  </tr>
+  <tr>
+    <td><span class="tag p1">P1</span></td>
+    <td><b>harness 等待窗口对齐真实冷启动</b>：120s → ≥600s（serve.log 自身 timeout 1800s）；配合 P0-1 后此项自动消解。</td>
+    <td>消除 "timed out after 300 seconds" 误报</td>
+    <td>model-ready-check.sh L102–114；harness 300s 包裹超时</td>
+  </tr>
+  <tr>
+    <td><span class="tag p2">P2</span></td>
+    <td><b>查 freeze_gc 的 urllib3 连接目标</b>：http_server.py L2610 warmup 后连不上某端口，修掉可让 "fired up" 提前且日志干净。</td>
+    <td>−几秒 + 日志干净</td>
+    <td>sglang 自编译分支或对应上游服务（headroom-proxy / langfuse）</td>
+  </tr>
+  <tr>
+    <td><span class="tag p2">P2</span></td>
+    <td><b>统一"部署完成"口径</b>：现在端口可服务(08:59:02)、"fired up"(09:00:07)、watchdog 记录(09:00:12)、ctx_sync 完成(09:00:43)、e2e 全绿(09:00:58) 是 5 个时间点。建议以 watchdog 确认 + ctx_sync 完成为唯一事件，并把每次启动的 phases/gaps 追加进 <code>boot-load/load-profile.jsonl</code>——下次 profiling 不用再手工扒日志。</td>
+    <td>口径清晰 + 自动化下次分析</td>
+    <td>deploy-lib / watchdog / boot-load 采集脚本</td>
+  </tr>
+  <tr>
+    <td><span class="tag p3">P3</span></td>
+    <td><b>开机前 60s 并行化</b>：watchdog 的 LiteLLM proxy restart（08:53:06–08:53:31，25s）可延后到 backend 就绪后再做，减少开机早期的互相踩踏。</td>
+    <td>开机前 1 分钟更干净</td>
+    <td>deploy-watchdog 脚本</td>
+  </tr>
+</table>
+
+<h2>8. 关键原始日志摘录</h2>
+<div class="card mono" style="font-size:0.82em; overflow-x:auto; white-space:pre">
+# journal（user unit）— 第 1 次启动被杀
+08:53:05 Started sglang-qwen4-nvfp4.service
+08:54:20 Stopping sglang-qwen4-nvfp4.service...
+08:54:20 Consumed 31.087s CPU time, 12.0G memory peak   ← 只活 75s，白加载
+08:54:25 Started sglang-qwen4-nvfp4.service              ← 第 2 次（最终存活）
+
+# /tmp/deploy-loop-harness.log
+[08:54:20] Model stack not ready — attempting restore...
+[08:59:20] error: Model readiness check ... timed out after 300 seconds
+
+# /tmp/deploy-watchdog.log
+08:54:02 Model unit still loading — waiting instead of restart (56s, budget 1800s)
+08:54:32 … 08:59:14  Service down but desired state is 'stopped' — skipping recovery  ×10
+09:00:12 Current model recorded: sglang_qwen4_nvfp4
+
+# serve.log（第 2 次，引擎内部计时）
+08:54:54 Load weight begin (avail 94.21GB)
+08:58:19 Load weight end. elapsed=205.05s   ← 主模型，冷
+08:58:28 Load weight end. elapsed=7.43s     ← DFlash2 draft
+08:58:39 KV Cache allocated (10.88+2.72 GB ×2) + Mamba cache
+08:59:03 Prewarmed FlashInfer GDN prefill (22.5s)
+08:59:10 Capture target verify CUDA graph end (7.26s)
+08:59:12 Capture draft verify CUDA graph end (1.54s)
+08:59:12 Engine startup timings (s): load_weight=212.48, kv_cache_allocation=10.91, scheduler_e2e=260.92
+08:59:02 端口 9070 首次可服务（/v1/models 200）
+09:00:07 The server is fired up and ready to roll!   ← 中间 46s warmup + freeze_gc 报错
+
+# 基线（serve.log, 12-09）
+11:39 Load weight 93.14s | 12:33 Load weight 91.44s（page-cache 热）
+12:33 全程 ~2.5 min（graph capture 仅 4.0s+1.5s，缓存命中）
+
+# 历史 trace（boot-load/load-profile.jsonl，旧模型开机记录）
+12-08 22:42  e2e=216s  main_weight=139.4s
+12-09 02:02  e2e=89s   main_weight=49.7s   ← 最理想的一次
+</div>
+
+<p class="note" style="margin-top:24px">报告生成：2026-12-10 ｜ 分析过程未触碰任何 vLLM/SGLang 进程，全部基于既有日志与状态文件。</p>
+</body>
+</html>

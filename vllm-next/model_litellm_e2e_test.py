@@ -32,9 +32,11 @@ LITELLM_PORT = 15721
 API_KEY = "sk-litellm-proxy"
 REPORT_DIR = DEPLOY_DIR / "vllm-next" / "e2e-reports"
 PROFILES = [
+    # RETIRED 2026-12-06: Qwen3.6-27B-FP8 权重已删除；此项会因
+    # skip_if_missing_model 自动跳过，保留仅作历史记录。
     {
         "name": "vllm-prod",
-        "desc": "Qwen3.6-27B-FP8 (FP8, vLLM 0.21.0, ~27 GB)",
+        "desc": "Qwen3.6-27B-FP8 (FP8, vLLM 0.21.0, ~27 GB) [RETIRED 2026-12-06]",
         "engine": "vllm",
         "start_script": "vllm-prod/start.sh",
         "systemd_service": "vllm-fp8",

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import urllib.request
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 # Process detection via the shared lib (single source of truth for /proc
@@ -129,8 +131,28 @@ def check_agent_status(name, pgrep_pattern, binary_path=None):
     return result
 
 
-def check_litellm_health():
+_CHECK_POOL = None
+_CHECK_POOL_LOCK = threading.Lock()
+
+
+def _check_pool():
+    """Small shared pool for the parallel HTTP probes (created on first use)."""
+    global _CHECK_POOL
+    if _CHECK_POOL is None:
+        with _CHECK_POOL_LOCK:
+            if _CHECK_POOL is None:
+                _CHECK_POOL = ThreadPoolExecutor(max_workers=4,
+                                                 thread_name_prefix="topology-probe")
+    return _CHECK_POOL
+
+
+def check_litellm_health(vllm=None):
     """Check LiteLLM proxy health on port 15721.
+
+    `vllm` lets the caller pass an already-collected check_vllm_health() result
+    so one topology round probes the backend once instead of twice (each probe
+    carries a 3 s timeout; when a backend is loading, that is 3 s saved per
+    round).
 
     Checks:
     1. /health endpoint responds
@@ -140,9 +162,15 @@ def check_litellm_health():
        This is the check that catches stale proxy processes with old routing.
     """
     result = {"ok": False, "detail": "", "models": [], "error": "", "routing_ok": False}
-    # Check /health with auth
-    ok, data, err = check_http_health(f"http://localhost:{LITELLM_PORT}/health",
-                                       headers=LITELLM_HEADERS)
+    # /health and /v1/models are independent: probe them in parallel. Serial,
+    # a wedged proxy costs 3 s + 3 s; the TUI cannot tell the difference except
+    # by how long its numbers stay stale.
+    pool = _check_pool()
+    f_health = pool.submit(check_http_health, f"http://localhost:{LITELLM_PORT}/health",
+                           headers=LITELLM_HEADERS)
+    f_models = pool.submit(check_http_health, f"http://localhost:{LITELLM_PORT}/v1/models",
+                           headers=LITELLM_HEADERS)
+    ok, data, err = f_health.result()
     if ok and data:
         result["ok"] = True
         pid = process_running("litellm")
@@ -151,10 +179,8 @@ def check_litellm_health():
         unhealthy = data.get("unhealthy_count", 0)
         health_detail = f"upstream {healthy}↑/{unhealthy}↓"
         result["detail"] = f"LiteLLM{pid_str} — {health_detail}"
-        # Fetch models
-        ok2, models_data, err2 = check_http_health(
-            f"http://localhost:{LITELLM_PORT}/v1/models",
-            headers=LITELLM_HEADERS)
+        # Fetch models (already in flight)
+        ok2, models_data, err2 = f_models.result()
         if ok2 and models_data:
             result["models"] = [m.get("id", "") for m in models_data.get("data", [])]
         # Routing is verified at deploy time by register_litellm / start-litellm.sh.
@@ -162,7 +188,8 @@ def check_litellm_health():
         # for vLLM KV cache and causes false "FAIL" in the TUI during busy periods.
         # Check if the proxy's model list matches the backend's model list as a
         # lightweight routing sanity check (no KV cache pressure).
-        backend_models = check_vllm_health().get("models", [])
+        backend_models = (vllm if vllm is not None
+                          else check_vllm_health()).get("models", [])
         if backend_models and result["models"]:
             # Check if any backend model appears in the proxy's model list
             proxy_model_ids = {m.replace("anthropic/", "").replace("openai/", "")
@@ -196,6 +223,12 @@ def check_vllm_health():
         result["models"] = [m.get("id", "") for m in models]
         if models:
             alias = models[0].get("id", "unknown")
+            if models[0].get("owned_by") == "basalt":
+                loaded = (models[0].get("status") or {}).get("value") == "loaded"
+                result.update(engine="basalt", ok=loaded,
+                              detail=f"Basalt (alias {alias})",
+                              error="" if loaded else "Basalt model not loaded")
+                return result
             root = models[0].get("root") or ""
             real = Path(root).name if root else ""
             result["real_model"] = real
@@ -235,10 +268,12 @@ def gather_topology():
     for name, pgrep, binary in AGENTS:
         topology["agents"].append(check_agent_status(name, pgrep, binary))
 
-    # Check chain components
-    topology["litellm"] = check_litellm_health()
-    topology["cc_switch"] = check_cc_switch_proxy()
+    # Check chain components. Probe the backend once and hand the result to
+    # the proxy check — it only needs the backend's model list for its routing
+    # sanity check, and a second probe would just double the timeout budget.
     topology["vllm"] = check_vllm_health()
+    topology["litellm"] = check_litellm_health(vllm=topology["vllm"])
+    topology["cc_switch"] = check_cc_switch_proxy()
 
     # Overall chain health: litellm OK + routing OK + vllm OK
     litellm = topology["litellm"]

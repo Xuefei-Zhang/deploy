@@ -12,6 +12,24 @@ id: qwen38-fp8-prod
 folder: qwen38-fp8-prod
 description: vLLM with Qwen3.8-27B-FP8 (multimodal), alias Qwen3.6-27B-FP8
 
+# CI tiering (read by run-e2e-all.sh): active | watch | disabled
+ci_status: active
+
+# agent 侧的窗口上限（策略）。与上面的引擎窗口是两件事：引擎窗口是**能力**，
+# 这个是**策略** —— 切换链路时 ctx_sync 按 min(这个值, 引擎窗口−输出−32K) 写进
+# 6 个 agent 的配置。
+#
+# 2026-10-21 放开：1M 链路上 agent 也允许吃到接近 1M（派生值 983,040；jcode/
+# openclaw 输出预留小 8K，落到 1,007,616）。代价是实测过的，不是估计：
+#   · 冷启动 prefill 19.4 分钟（1,000,061 token 实测）
+#   · decode 47.2 ms/步 ≈ 55 tok/s，上游接受长度只有 0.20–0.23
+#   · 一条 983K 请求占 KV 池 95%（1,035,320 总容量），**只能单条**；
+#     再打一条并发就会 LRU 挤掉前缀，实测重付 19.4 分钟
+# 所以这条链路适合"一次性长文档摄入"，不适合多开 agent 并行。
+# 想退回保守值就改成 262144（切回 262K 链路时本来也会自动压到 196,608）。
+agent_ctx_cap: 1048576
+ci_regular: true
+
 # ── Model identity ──────────────────────────────────────────
 
 model:
@@ -20,7 +38,11 @@ model:
   # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
   served_name: Qwen3.6-27B-FP8
   # Engine-anchored: excludes the sglang deployment of the same dir.
-  pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
+  # Disambiguated from vllm-prod (same model dir + engine, 2026-10-15):
+  # the legacy profile diverges only at --max-model-len, so the chain must
+  # run through this profile's unique 1048576. Shell strips quotes; the
+  # live cmdline is quote-free.
+  pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 --attention-backend TRITON_ATTN --host 0.0.0.0 --port 9070 --chat-template /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja --tokenizer-mode auto --tensor-parallel-size 1 --served-model-name Qwen3.6-27B-FP8 --max-model-len 1048576 "
 
 # ── Service identity ────────────────────────────────────────
 
@@ -52,7 +74,20 @@ vllm:
   chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
   tokenizer_mode: auto
   tensor_parallel_size: 1
-  max_model_len: 262144
+  # 1M context via YaRN (factor 4.0 x native 262144 = 1048576).
+  max_model_len: 1048576
+  # Qwen3.8 is a hybrid GDN linear-attention + multimodal (mrope) model.
+  # Native rope lives in text_config.rope_parameters (rope_type: default).
+  # --hf-overrides merges (not replaces) into text_config, so mrope_section /
+  # mrope_interleaved / rope_theta / partial_rotary_factor are preserved.
+  # NOTE: --override-generation-config does NOT work for this — it only
+  # affects sampling params and silently drops rope_scaling.
+  hf_overrides:
+    text_config:
+      rope_parameters:
+        rope_type: yarn
+        factor: 4.0
+        original_max_position_embeddings: 262144
   gpu_memory_utilization: 0.85
   kv_cache_dtype: fp8
   quantization: fp8
@@ -64,6 +99,23 @@ vllm:
   max_num_seqs: 8
   max_num_batched_tokens: 16384
   disable_custom_all_reduce: true
+  # MTP 投机解码（2026-10-13 A/B 实测：solo +45% / 并发聚合 +22% / α=0.874，
+  # 零下载——mtp.safetensors 在模型目录内）。详见
+  # docs/perfcheck-verification-framework.md §4.2/§7。
+  #
+  # 已知事实（2026-10-13 实测）：--attention-backend 只作用于目标模型，草稿层不继承，
+  # 会自行挑 FLASHINFER（Blackwell 优先级最高，cuda.py:372）。FlashInfer 在 spec-decode
+  # 下仅支持 AttentionCGSupport.UNIFORM_SINGLE_TOKEN_DECODE，所以 vLLM 把
+  # cudagraph_mode 从 FULL_AND_PIECEWISE 降为 PIECEWISE（compilation.py:1390）。
+  #
+  # 但明确禁止给草稿层钉 "attention_backend":"TRITON_ATTN" 来“换回 FULL graph”：
+  # A/B 实测（同机同探针，热态 ITL p50）短上下文 36.6ms → 114.2ms（恶化 3.1×）、
+  # 156K 上下文 119.2ms → 138.4ms。FULL graph 确实回来了，但更慢——
+  # 说明单步开销不是 eager kernel launch，别再用这条路子优化。
+  # 真实瓶颈：engine 主线程单核 100%（随上下文 ~0.6ms/1K tokens），
+  # GPU 只用到 ~14% 带宽。长上下文 15 tok/s 与此一致，详见
+  # .scratch/longctx-probe.py（复现标尺）。
+  speculative_config: '{"method":"mtp","num_speculative_tokens":1}'
   async_scheduling: true
 
 # ── LiteLLM proxy ──────────────────────────────────────────
@@ -95,7 +147,7 @@ offload:
 
 fail_safe:
   enabled: true
-  restore_service: vllm-fp8
+  restore_service: vllm-qwen38-fp8
   restore_wait_seconds: 180
 
 # ── E2E test cases ─────────────────────────────────────────

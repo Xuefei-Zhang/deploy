@@ -1,0 +1,346 @@
+# ──────────────────────────────────────────────────────────────
+# sglang-coder390-1m-prod: SGLang + Qwen3.8-27B-Coder390
+#                          (NVFP4 W4A4-W8A8) + DFlash2, **1M 上下文**
+#
+# 目的: 把 262144 原生上下文扩到 1048576 (YaRN factor 4.0)，作为一条
+#       **独立的 coder390 链路** 存在，与 sglang-coder390-mixed-prod
+#       互斥共占 9070。本 profile 的存在不影响当前生产链路：
+#       start.sh 里 guard_port9070 会在 9070 被占用时直接拒绝启动。
+#
+# 单变量原则: 本 profile 是 sglang-coder390-mixed-prod 的拷贝，**只改**
+#   ① context_length 262144 → 1048576
+#   ② 新增 YaRN override (--json-model-override-args) + env 放行
+#   ③ kv_cache_dtype 新增 fp8_e4m3（1M 的硬前提，见下）
+#   ④ mem_fraction_static 0.75 → 0.86（1M 单序列 KV 需要更多池）
+#   ⑤ mamba_full_memory_ratio 0.8 → 0.6（把共享预算让给 KV，见下）
+#   ⑥ id/folder/service/cli_name/pgrep_pattern/日志路径
+#   其余 (量化/注意力后端/调度/DFlash2/线程/图谱) 与生产逐字一致，
+#   否则 A/B 数字不可比。③④⑤ 都是显存/数值变量，A/B 时必须一起交代。
+#
+# 为什么 FP8 KV 是硬前提:
+#   full-attention 16 层 × 2(KV) × 4(heads) × 256(dim)：
+#     bf16 = 64 KiB/token → 1M = 64 GiB  （+权重 23.5 GiB > 95.6 GiB 卡，不可行）
+#     fp8  = 32 KiB/token → 1M = 32 GiB  （可行）
+#   ⚠️ 这也意味着本 profile 相对生产多了「KV 精度」这一变量，
+#      质量影响必须单独测（见 docs/coder390-1m-enablement-plan-2026-10-19.md §5 A/B#4）。
+#
+# ⚠️ 未经验证的部分（不要当成已知）:
+#   - 发布方只验证到 ~100K；mrope + YaRN 组合未经发布方验证
+#     （docs/coder390-yarn-context-extension-2026-10-15.md）
+#   - 本 profile 的 mem_fraction_static / max_total_num_tokens /
+#     a 值（投机解码验收率）、1M 下的 ITL 全部**未实测**。
+#     启动后必须以日志复核: "KV Cache is allocated. #tokens: N" 的
+#     N ≥ 1,048,576，否则单条 1M 请求装不进 cache。
+#
+# 验收与门禁:
+#   - 门 0（零 GPU，秒级）: python3 scripts/rope_config_gate.py --profile sglang-coder390-1m-prod
+#   - 门 1-5（需 GPU / 需 offload 生产）: docs/coder390-long-context-acceptance-2026-10-15.md
+#   - 实施与验收设计: docs/coder390-1m-enablement-plan-2026-10-19.md
+# ──────────────────────────────────────────────────────────────
+
+id: sglang-coder390-1m-prod
+folder: sglang-coder390-1m-prod
+description: SGLang + Qwen3.8-27B-Coder390 NVFP4 W4A4-W8A8 + DFlash2, 1M context (YaRN 4.0), alias Qwen3.6-27B-FP8
+
+# CI: 本 profile 需要 offload 当前生产链路才能启动（同一张卡、同一个 9070），
+# 因此**绝不允许**被 CI 自动选中。run-e2e-all.sh 里 "all" = ci_status in
+# {active, watch}，显式点名 disabled 会 exit 2 —— 这正是我们要的：
+# 任何自动化都不许碰它。
+ci_status: disabled
+
+# agent 侧的窗口上限（策略）。与上面的引擎窗口是两件事：引擎窗口是**能力**，
+# 这个是**策略** —— 切换链路时 ctx_sync 按 min(这个值, 引擎窗口−输出−32K) 写进
+# 6 个 agent 的配置。
+#
+# 2026-10-21 放开：1M 链路上 agent 也允许吃到接近 1M（派生值 983,040；jcode/
+# openclaw 输出预留小 8K，落到 1,007,616）。代价是实测过的，不是估计：
+#   · 冷启动 prefill 19.4 分钟（1,000,061 token 实测）
+#   · decode 47.2 ms/步 ≈ 55 tok/s，上游接受长度只有 0.20–0.23
+#   · 一条 983K 请求占 KV 池 95%（1,035,320 总容量），**只能单条**；
+#     再打一条并发就会 LRU 挤掉前缀，实测重付 19.4 分钟
+# 所以这条链路适合"一次性长文档摄入"，不适合多开 agent 并行。
+# 想退回保守值就改成 262144（切回 262K 链路时本来也会自动压到 196,608）。
+agent_ctx_cap: 1048576
+
+# ── Model identity ──────────────────────────────────────────
+
+model:
+  display_name: Qwen3.8-27B-Coder390-W4A4-W8A8-1M
+  path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+  # Fixed alias — all Agents request "Qwen3.6-27B-FP8"
+  served_name: Qwen3.6-27B-FP8
+  # ── 身份消歧（2026-10-19 加，务必读懂再改）──────────────────
+  # 陷阱：本 profile 的兄弟 sglang-coder390-mixed-prod 用**同一个模型目录、
+  # 同一个端口**，两条 cmdline 只在「可调值」上不同（--mem-fraction-static /
+  # --context-length / --mamba-full-memory-ratio ...）。因此
+  #   ✗ 任何只由「共享前缀 + 可调值」构成的 pattern 都会同时命中两条 cmdline
+  #     —— 包括 `... --port 9070 --tp-size 1 `（实测：它命中**正在跑的生产**
+  #     进程，而生产此刻跑的是 262144 那条）。
+  #   ✗ `--context-length 1048576` 这类「值」锚点虽然唯一，但它是本 profile 的
+  #     **定义值**（验收期可能调），且不与引擎前缀连续 → 变短 → 在
+  #     deploylib.models.detect_cli_name 的「最长 pattern 胜」里输给兄弟。
+  #   ✗ `--kv-cache-dtype` 是**子串陷阱**：生产的 cmdline 里有
+  #     `--speculative-draft-kv-cache-dtype`，会被一起命中。
+  # ⇒ 用「只有本链路才有的**结构**特征」做判别子：--json-model-override-args
+  #   （= 这是一个做了上下文扩展的链路，正是本 profile 的语义定义），
+  #   并用 .* 把引擎前缀与判别子桥起来，使 pattern 严格长于兄弟的 pattern。
+  #
+  # 为什么不是「好看就行」：watchdog 用 detect_cli_name 记「最后健康模型」
+  # （scripts/watchdog.sh:126-152，last-healthy-wins）。pattern 若误命中生产，
+  # watchdog 会把当前模型记成 sglang_coder390_1m —— 真出故障时它会「恢复」成
+  # 本链路，也就是**把生产换成 1M**。这不是显示问题，是事故。
+  # 回归网：tests/test_chain_identity.py（对每条真实 cmdline 验证「只有一个
+  # profile 命中」）。
+  # 判别子 = 影子模型目录（结构特征，不是可调值）。历史上的两个坑：
+  #   ① 用 "--port 9070 --tp-size 1 " 收尾 → 实测命中在跑的生产进程
+  #      （watchdog last-healthy-wins 会把生产记成 1M；e2e 的
+  #      force_kill_pattern 会 pkill 掉生产）
+  #   ② 用 --kv-cache-dtype / --context-length 当判别子 → 前者是生产
+  #      profile 里 --speculative-draft-kv-cache-dtype 的子串，后者是可调值
+  # 影子目录路径只有本链路才有，且与生产 --model-path 前缀不同。
+  pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m --host 0.0.0.0 --port 9070 "
+
+# ── Service identity ────────────────────────────────────────
+
+service:
+  # 与 -mixed 分开的 unit/CLI：两条链路可独立启停、独立看日志，
+  # 但受同一个 guard_port9070 约束（不可能同时跑）。
+  name: sglang-coder390-1m
+  cli_name: sglang_coder390_1m
+
+# ── Engine ──────────────────────────────────────────────────
+
+engine:
+  type: sglang
+  venv: ~/.venv
+  env:
+    FLASHINFER_DISABLE_VERSION_CHECK: "1"
+    OTEL_SERVICE_NAME: sglang-coder390-1m
+    # 32GB RAM 受限环境：限制 BLAS/OpenMP 线程，降低 CPU 内存峰值
+    OMP_NUM_THREADS: "2"
+    MKL_NUM_THREADS: "2"
+    # 串行编译（默认 inductor 24 线程并发编译会爆内存）
+    MAX_JOBS: "1"
+  systemd_extra:
+    # 日志直接写磁盘（journald 在内存压力/硬关机时会丢）；
+    # 放在 deploy/logs/ 下（生成流程不会清理该目录）
+    StandardOutput: "append:/home/xuefeiz2/deploy/logs/sglang-coder390-1m/serve.log"
+    StandardError: "append:/home/xuefeiz2/deploy/logs/sglang-coder390-1m/serve.log"
+
+# ── Network ─────────────────────────────────────────────────
+
+network:
+  # 与生产同端口：9070 是互斥资源，guard_port9070 保证本链路启动时
+  # 生产链路已停（反之亦然）。**不要**为了「共存」改成 9071/9072：
+  # ① 9071 已被 sglang-coder390-eval 占用；② 非 9070 端口没有互斥守卫，
+  # 两个 27B 实例会同时抢显存 → 可能把正在服务的生产实例顶死（OOM）。
+  port: 9070
+  host: 0.0.0.0
+
+# ── SGLang-specific options ────────────────────────────────
+
+sglang:
+  tp_size: 1
+
+  # ── 显存: 0.75 → 0.86（外推自生产实测，不是空算）────────────
+  # 需求: 单条 1M 序列的 KV = 16 层 × 2 × 4 heads × 256 dim × 1 B(fp8)
+  #       = 32 KiB/token × 1,048,576 = 32.0 GiB
+  # 实测锚点: 当前生产实例（0.75 / **bf16** KV）启动日志
+  #   max_total_num_tokens = 416,459
+  #   → KV 池 ≈ 416,459 × 64 KiB = 26.6 GiB（bf16 是 64 KiB/token）
+  #   → 同池换 fp8 可装 ≈ 833K token，**不够 1,048,576**
+  #   → 需把 KV 池从 26.6 GiB 提到 ≥32 GiB（+20%），折算到 fraction ≈ 0.85，
+  #     取 0.86 留一点余量。
+  # 重量级未知: mamba 状态池与 D=8 中间态 scratch 与 KV 池共享同一预算
+  #   （kv_cache_configurator.py:2505-2540 的联合解）。所以这里**同时**下调
+  #   mamba_full_memory_ratio 0.8 → 0.6，把份额让给 KV：
+  #     0.6 → KV 得 rest 的 1/1.6 = 62.5%（0.8 时只有 55.6%）
+  #   ratio 只影响池子划分，不影响数值语义；1M 下只需要 1-2 个状态槽，
+  #   让出去的槽位不心疼（并发必然为 1）。
+  # ⚠️ 以上仍是**外推**。真值只看本实例自己的启动日志 max_total_num_tokens：
+  #   必须 ≥ 1,048,576。不够时的调整顺序:
+  #   ① 保留 fp8 KV（bf16 已不可行，见文件头）
+  #   ② 提 mem_fraction_static（上限 ~0.90；0.86 时卡上剩 ~13 GiB 给外来进程）
+  #   ③ 继续降 mamba_full_memory_ratio（0.5）
+  # ⚠️ 不许把「8 并发」当作 1M 的能力: 1M 下并发必然是 1，保持与生产同值
+  #    只是为了单变量对比。
+  ## 0.86→0.88（2026-10-20 实测校准）：0.86 时 max_total_num_tokens=963,180，
+  # 把 mamba 份额降到 0.45 只多拿到 28,636（991,816）—— mamba 池占比很小，
+  # 真正的大头在 static 总预算。+0.02 ≈ +1.96 GiB ≈ +64K token ⇒ 目标 1.09M。
+  mem_fraction_static: 0.88
+
+  # ── 1M 上下文（本 profile 的存在理由）────────────────────
+  # = text_config.max_position_embeddings(262144) × factor(4.0)。
+  # 精确等于 YaRN cos/sin cache 覆盖范围：**不要**改 max_position_embeddings，
+  # 也不要写非 262144×factor 的值（否则 cache 覆盖不到，长位置静默错）。
+  context_length: 1048576
+
+  # YaRN 放行开关：渲染到 start.sh（export）与 systemd unit（Environment=）
+  # 两处，同源同一个 YAML key。语义见模板注释：env 只放行长度，不提供 YaRN。
+  allow_longer_context: true
+
+  # ── YaRN：影子模型目录（不要改回 --json-model-override-args）──────
+  # 2026-10-20 实测结论：--json-model-override-args 走 transformers
+  # PretrainedConfig.update()，那是**浅 setattr** —— {"text_config": {...}}
+  # 会把 text_config **整体替换**（原生 34 个键 → 只剩 1 个 rope_parameters）。
+  # 后果不是「位置编码偏一点」，而是启动即崩：
+  #   主模型丢 hidden_size/num_hidden_layers（本来也加载不了），且更早触发
+  #   DFlash2 草稿 config 解析 —— 草稿本来没有 text_config，被塞进一个只含
+  #   rope_parameters 的 dict 后 get_hf_text_config() 会把它
+  #   PretrainedConfig(**dict) 化，transformers 的 yarn 校验再读
+  #   max_position_embeddings：
+  #     AttributeError: 'PreTrainedConfig' object has no attribute
+  #                     'max_position_embeddings'
+  #   （真实日志 logs/sglang-coder390-1m/serve.log，2026-10-20 15:42）
+  #
+  # 所以改成：由 scripts/make_longctx_config.py 从检查点原生 config.json
+  # 派生**完整** config（只改 rope_parameters 的三个键：rope_type/factor/
+  # original_max_position_embeddings），落成影子目录里的真文件，其余条目
+  # symlink 回检查点，--model-path 指影子目录。
+  #   - 主模型：34 个键原样保留（生成器断言）
+  #   - 草稿模型：走自己的 model path，**零污染**
+  #   - max_position_embeddings 保持 262144（YaRN 覆盖它，不是改它）
+  #   - 不需要引擎补丁，也不需要写检查点目录（冻结产物保持只读）
+  # 生成器幂等（每次 start 重算），可 --check 比对：
+  #   python3 scripts/make_longctx_config.py \
+  #     --base "$MODEL_PATH/config.json" --out <此目录>/config.json \
+  #     --context-length 1048576 --shadow-from "$MODEL_PATH" --check
+  shadow_model_dir: /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m
+
+  # 1M 的硬前提：bf16 KV 需要 64 GiB/序列，装不下。
+  # 门 0 不校验它；质量影响由验收 §5 A/B#4 覆盖。
+  kv_cache_dtype: fp8_e4m3
+
+  attention_backend: flashinfer  # SM120 validated backend
+  tool_call_parser: qwen3_coder
+  reasoning_parser: qwen3
+  schedule_policy: fcfs
+  max_running_requests: 8
+  chunked_prefill_size: 2048  # Hybrid GDN: 8192 stalls decode ~600ms per chunk
+  ## 0.8→0.6→0.45（2026-10-20 实测校准）
+  # 0.6 时实测 max_total_num_tokens=963,180（KV 池 29.4 GiB），差 1,048,576 的 8.2%。
+  # KV 份额 = 1/(1+ratio)，rest 不变 ⇒ 要 1,048,576 需 share≈68% ⇒ ratio≈0.45。
+  # 选它而不是把 mem_fraction_static 提到 0.90：总预留不变，留给激活/cuda graph
+  # 的 ~11.5 GiB 不动（1M prefill 的激活峰值不可压缩）。
+  # 代价：mamba 状态槽变少（8×0.45≈3 个）——1M 下并发必然是 1，够用。
+  mamba_full_memory_ratio: 0.45
+  mamba_radix_cache_strategy: extra_buffer_lazy  # S=4 slots vs default S=5
+  # config.json 明示 float32。2026-10-14 A/B#1 实测 bfloat16 为负优化
+  # （solo 88.1→68.7, c4 224.6→187.1）。保持与生产一致。
+  mamba_ssm_dtype: float32
+  enable_metrics: true
+  # ── 编译/内存控制 (沿用 nvfp4 profile 2026-08-27 实测结论) ──
+  # CUDA graph capture 阶段 Triton 编译 29 秒 +25.6GB 不可回收 →
+  # 32GB RAM + 16GB swap 打爆 → 系统挂死。完全禁 prefill graph。
+  disable_prefill_cuda_graph: true
+  # 只开 decode graph 且捕获上限压到 bs=8（与生产一致）。
+  disable_decode_cuda_graph: false
+  cuda_graph_max_bs_decode: 8
+  # FlashInfer autotune 运行时搜索编译大量 kernel 配置（内存爆炸）。
+  disable_flashinfer_autotune: true
+  # 诊断仪器（与生产一致；1M 排查需要）。
+  log_requests: true
+  log_requests_level: 2
+  # 首次请求触发 FP4 GEMM 内核编译（单线程 >5 分钟），默认 300s
+  # watchdog 会误判卡死自杀；调大到 900s（内核缓存落盘后不需要）。
+  watchdog_timeout: 900
+  # ── 投机解码: DFlash2 (与包内 MTP 互斥) ──────────────────
+  # num_draft_tokens **显式**写死（不依赖默认值）：1M 下草稿步数是吞吐/
+  # 验收率的直接变量，A/B 时必须是个写在纸面上的数，不能随引擎默认漂移。
+  # 注：影子目录方案下草稿 config 完全独立，不再有「被 target override 污染」
+  # 这条路（2026-10-20 之前的方案会）。
+  speculative:
+    algorithm: DFLASH
+    draft_model_path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8/DFlash2-FP8
+    draft_model_quantization: fp8
+    num_draft_tokens: 8
+    # 草稿 KV fp8_e4m3 → draft pool 减半
+    draft_kv_cache_dtype: fp8_e4m3
+
+# ── LiteLLM proxy ──────────────────────────────────────────
+
+# 完整链路: Agent → 15721 (alias Qwen3.6-27B-FP8) → 9070。
+# 本链路一旦启动就会重注册代理指向 9070（与生产链路同一行为）。
+# 只想做隔离验证、不想动代理时，用 sglang-coder390-eval(9071) 那一档，
+# 不要在 production 代理上做实验。
+proxy:
+  enabled: true
+  type: litellm
+  port: 15721
+  health_endpoint: /metrics
+  metrics_prefix: "sglang:"
+
+# ── Startup behavior ───────────────────────────────────────
+
+startup:
+  # 权重与生产同源，加载时间一致；300s 是常规门，首载给 600s。
+  timeout_seconds: 600
+  custom_steps:
+    - label: "trace start"
+      type: trace_start
+    - label: "scraper + crash watcher"
+      type: ensure_helpers
+
+# ── Offload (for E2E test teardown) ────────────────────────
+
+offload:
+  wait_seconds: 10
+  verify_port_freed: true
+
+# ── Fail-safe (restore model on E2E failure) ───────────────
+
+fail_safe:
+  enabled: true
+  # 2026-10-19: 恢复目标 = **当前开机默认**（scripts/model-ready-check.sh:23
+  # DEFAULT_MODEL_CLI=sglang_coder390_mixed，watchdog.sh:86 同值）。
+  # 旧 mixed profile 里写的 vllm-qwen38-fp8 已不是恢复目标。
+  restore_service: sglang-coder390-mixed
+  restore_wait_seconds: 180
+
+# ── E2E test cases ─────────────────────────────────────────
+# 与生产同 4 例（短请求冒烟）。它们**不**证明 1M 可用 —— 长上下文证据
+# 来自 docs/coder390-long-context-acceptance-2026-10-15.md 的 A 档 fixture
+# 与 needle 组，不属于本 profile 的 e2e 维度。
+
+tests:
+  openai_chat:
+    - name: basic-chat
+      description: 基础对话 — 单轮，短回复
+      max_tokens: 500
+      messages:
+        - role: user
+          content: Say "hello" in one word
+      expect:
+        non_empty: true
+
+    - name: streaming
+      description: SSE 流式输出测试
+      max_tokens: 200
+      messages:
+        - role: user
+          content: Count from 1 to 5
+      stream: true
+      expect:
+        non_empty: true
+
+    - name: reasoning-convergence
+      description: 长思考收敛性 — 本模型卖点（治「停不下来、写满 94K 不出答案」）；content 必须非空
+      max_tokens: 2048
+      messages:
+        - role: user
+          content: >-
+            A train leaves city A at 60 km/h toward city B, 300 km away.
+            Another train leaves city B at 80 km/h toward city A at the same
+            time. When and where do they meet? Answer with the time in hours
+            and the distance from city A, in one sentence.
+      expect:
+        non_empty: true
+
+    - name: coding-basic
+      description: 代码能力冒烟（Coder390 的强化方向）
+      max_tokens: 400
+      messages:
+        - role: user
+          content: Write a Python one-liner that reverses a string. Code only.
+      expect:
+        non_empty: true

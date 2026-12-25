@@ -1,0 +1,13 @@
+{
+  "name": "SGLANG + Qwen3.8-27B-Coder390-W4A4-W8A8",
+  "engine": "sglang",
+  "model": "Qwen3.8-27B-Coder390-W4A4-W8A8",
+  "model_path": "/home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8",
+  "model_type": "directory",
+  "port": 9071,
+  "proxy_port": null,
+  "proxy_type": null,
+  "health_endpoint": "/v1/models",
+  "metrics_prefix": null,
+  "description": "评估专用实例 (9071, 独立后端) —— Coder390 NVFP4 W4A4-W8A8 + DFlash2, 不占生产 9070"
+}

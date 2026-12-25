@@ -1,9 +1,21 @@
 #!/usr/bin/env bash
 set -eu
+{% if retired %}
+# RETIRED {{ retired_at }} — 权重目录已删除，本 profile 已停用（勿手动启动）。
+if [ ! -d "{{ model.path }}" ]; then
+  echo "FATAL: profile '{{ id }}' retired {{ retired_at }} — {{ model.path }} missing." >&2
+  echo "Use the current production profile instead (e.g. sglang-coder390-mixed)." >&2
+  exit 1
+fi
+{% endif %}
 source ~/deploy/common/port9070-guard.sh
 
 {% if engine.venv %}
 source {{ engine.venv }}/bin/activate
+{% endif %}
+{% if engine.cuda_home %}
+export CUDA_HOME={{ engine.cuda_home }}
+export LIBRARY_PATH="{{ engine.cuda_home }}/lib64:${LIBRARY_PATH:-}"
 {% endif %}
 
 {% if engine.type == 'vllm' %}
@@ -56,8 +68,62 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
   echo "WARN: torch version $TORCH_VER does not match cu130"
 fi
 # ─────────────────────────────────────────────────────────────
+{% if sglang.shadow_model_dir %}
+# 模型路径：长上下文 profile 用「影子模型目录」
+# ─────────────────────────────────────────────────────────────
+# 不用 --json-model-override-args: transformers PretrainedConfig.update() 是浅
+# setattr，{"text_config": {...rope...}} 会把 text_config **整体替换**
+# （实测 34 键 → 1 键）。主模型因此丢结构参数，DFlash2 草稿 config 也被污染，
+# 启动时直接崩在草稿的配置解析:
+#   AttributeError: 'PreTrainedConfig' object has no attribute
+#                   'max_position_embeddings'
+# 正确做法: 把「完整 config（只改 rope_parameters 三个键）」落成真文件，其余
+# 条目 symlink 到检查点，--model-path 指影子目录。草稿模型走自己的路径，
+# 完全不受影响。生成器: scripts/make_longctx_config.py（幂等）
+SERVE_MODEL_PATH="{{ sglang.shadow_model_dir }}"
+python3 "$(cd "$(dirname "$0")" && pwd)/../scripts/make_longctx_config.py" \
+    --base "{{ model.path }}/config.json" \
+    --out "$SERVE_MODEL_PATH/config.json" \
+    --context-length {{ sglang.context_length }} \
+    --shadow-from "{{ model.path }}" || exit 1
+{% endif %}
+{% if sglang.allow_longer_context %}
+# context_length 超过 checkpoint 原生 max_position_embeddings 时必须显式放行。
+# ⚠️ 该 env 只放行长度，**不会**把 native RoPE 变成 YaRN —— YaRN 由上面影子目录
+# 里 config.json 的 rope_parameters 提供。两者缺一不可：
+#   缺 env    → ModelConfig._derive_context_length 直接 ValueError 拒绝启动（响）
+#   缺 shadow → 启动了但位置编码仍是 native（静默错，见
+#               docs/coder390-1m-enablement-plan-2026-10-19.md §3）
+# 门禁：scripts/rope_config_gate.py
+export SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN=1
+{% endif %}
+{% elif engine.type == 'freetoken' %}
+# ─── 环境自检 ──────────────────────────────────────────────
+FT_VER=$(python -c "import freetoken; print(freetoken.__version__)" 2>/dev/null || echo "0.0.0")
+TORCH_VER=$(python -c "import torch; print(torch.__version__)" 2>/dev/null || echo "0.0.0")
+
+if [ "$FT_VER" = "0.0.0" ]; then
+  echo "FATAL: freetoken is not installed"
+  exit 1
+fi
+
+if ! echo "$TORCH_VER" | grep -q "cu130"; then
+  echo "WARN: torch version $TORCH_VER does not match cu130"
+fi
+# ─────────────────────────────────────────────────────────────
 {% endif %}
 
+{% if engine.type == 'basalt' %}
+# Basalt's native stdout has no timestamps. Preserve the append-only log while
+# adding a timestamp envelope so boot profiling can correlate one load window
+# with the systemd start that produced it.
+_BASALT_LOG="{{ engine.systemd_extra.StandardOutput.replace('append:', '') }}"
+mkdir -p "$(dirname "$_BASALT_LOG")"
+exec > >(while IFS= read -r _line; do
+  printf '[%(%Y-%m-%d %H:%M:%S)T] %s\n' -1 "$_line"
+done >> "$_BASALT_LOG")
+exec 2>&1
+{% endif %}
 echo "Starting {{ model.display_name }}..."
 
 {% if engine.type == 'vllm' %}
@@ -72,7 +138,8 @@ vllm serve "{{ model.path }}" \
   --tensor-parallel-size {{ vllm.tensor_parallel_size }} \
   --served-model-name {{ model.served_name }} \
   --max-model-len {{ vllm.max_model_len }} \
-  --trust-remote-code \
+{% if vllm.hf_overrides %}  --hf-overrides '{{ vllm.hf_overrides | tojson }}' \
+{% endif %}  --trust-remote-code \
   --gpu-memory-utilization {{ vllm.gpu_memory_utilization }} \
 {% if vllm.kv_cache_dtype %}  --kv-cache-dtype {{ vllm.kv_cache_dtype }} \
 {% endif %}{% if vllm.quantization %}  --quantization {{ vllm.quantization }} \
@@ -84,6 +151,7 @@ vllm serve "{{ model.path }}" \
 {% endif %}  --max-num-seqs {{ vllm.max_num_seqs }} \
   --max-num-batched-tokens {{ vllm.max_num_batched_tokens }} \
 {% if vllm.disable_custom_all_reduce %}  --disable-custom-all-reduce \
+{% endif %}{% if vllm.speculative_config %}  --speculative-config '{{ vllm.speculative_config }}' \
 {% endif %}  --async-scheduling
 {% elif engine.type == 'llama-server' %}
 guard_port9070 "{{ id }}" || exit 1
@@ -107,17 +175,69 @@ exec "$BUILD_DIR/bin/llama-server" \
   --parallel {{ llama_server.parallel }} \
   --cont-batching
 {% elif engine.type == 'sglang' %}
-guard_port9070 "{{ id }}" || exit 1
+{% if network.port == 9070 %}guard_port9070 "{{ id }}" || exit 1
+{% else %}guard_port {{ network.port }} "{{ id }}" || exit 1
+{% endif %}{% if service.part_of %}
+# ─── 等主链就绪（开机自启路径）──────────────────────────────
+# 主链没 ready 就抢显存，会让主链在 KV 池分配阶段失败：
+# SGLang 的 --mem-fraction-static 是相对「启动那一刻的空闲显存」算的。
+# 主链压根没在跑则直接拒绝，而不是干等 10 分钟再 OOM。
+WAIT_UNIT="{{ service.part_of }}"
+WAIT_PORT="{{ service.waits_for_port | default(9070) }}"
+WAIT_TIMEOUT="{{ service.waits_for_timeout | default(600) }}"
+_state=$(systemctl --user is-active "$WAIT_UNIT" 2>/dev/null || true)
+case "$_state" in
+  active|activating) ;;
+  *)
+    echo "FATAL: 主链 ${WAIT_UNIT} 状态为 '${_state}' —— 本 sidecar 不能单独启动。"
+    echo "  正确做法: 先起主链（sglang_coder390_mixed start），它会连带拉起本服务。"
+    exit 1
+    ;;
+esac
+_waited=0
+while ! curl -sf -m 2 "http://localhost:${WAIT_PORT}/v1/models" >/dev/null 2>&1; do
+  if [ "$_waited" -ge "$WAIT_TIMEOUT" ]; then
+    echo "FATAL: 等主链 :${WAIT_PORT} 就绪超时（${WAIT_TIMEOUT}s）"
+    exit 1
+  fi
+  sleep 2
+  _waited=$((_waited + 2))
+done
+echo "  main chain ready on :${WAIT_PORT} (waited ${_waited}s)"
+{% endif %}{% if sglang.min_free_mib %}
+# ─── 显存预检 ──────────────────────────────────────────────
+# 本 profile 是 sidecar：它排在主模型之后启动，只能吃「主模型划走之后」
+# 剩下的显存。不够就明确拒绝，而不是让 SGLang 在权重加载中途 OOM
+# （那种失败会在主模型的日志里留下一堆无关报错）。
+FREE_MIB=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0 | head -1 | tr -d ' ')
+if [ "${FREE_MIB:-0}" -lt {{ sglang.min_free_mib }} ]; then
+  echo "FATAL: 显存不足 —— 当前空闲 ${FREE_MIB} MiB，本 profile 需要 {{ sglang.min_free_mib }} MiB。"
+  echo "  这通常意味着当前链路不是它依附的那条（1M 链路只剩 ~9.8 GiB 空闲）。"
+  echo "  嵌入服务只在 sglang-coder390-mixed-prod（262K）下提供能力。"
+  exit 1
+fi
+echo "  free GPU memory: ${FREE_MIB} MiB (need >= {{ sglang.min_free_mib }})"
+{% endif %}
 sglang serve \
+{% if sglang.shadow_model_dir %}
+  --model-path "$SERVE_MODEL_PATH" \
+{% else %}
   --model-path "{{ model.path }}" \
+{% endif %}
   --host {{ network.host }} \
   --port {{ network.port }} \
   --tp-size {{ sglang.tp_size }} \
   --mem-fraction-static {{ sglang.mem_fraction_static }} \
   --context-length {{ sglang.context_length }} \
-  --trust-remote-code \
+{% if sglang.is_embedding %}  --is-embedding \
+{% endif %}{% if sglang.max_total_tokens %}  --max-total-tokens {{ sglang.max_total_tokens }} \
+{% endif %}  --trust-remote-code \
   --served-model-name {{ model.served_name }} \
-{% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
+{% if sglang.no_ple_offload_embedding %}  --no-ple-offload-embedding \
+{% endif %}{% if sglang.qsa_indexer_dtype %}  --qsa-indexer-dtype {{ sglang.qsa_indexer_dtype }} \
+{% endif %}{% if sglang.linear_attn_prefill_backend %}  --linear-attn-prefill-backend {{ sglang.linear_attn_prefill_backend }} \
+{% endif %}{% if sglang.linear_attn_decode_backend %}  --linear-attn-decode-backend {{ sglang.linear_attn_decode_backend }} \
+{% endif %}{% if sglang.quantization %}  --quantization {{ sglang.quantization }} \
 {% endif %}{% if sglang.kv_cache_dtype %}  --kv-cache-dtype {{ sglang.kv_cache_dtype }} \
 {% endif %}{% if sglang.attention_backend %}  --attention-backend {{ sglang.attention_backend }} \
 {% endif %}{% if sglang.tool_call_parser %}  --tool-call-parser {{ sglang.tool_call_parser }} \
@@ -129,11 +249,46 @@ sglang serve \
 {% endif %}{% if sglang.mamba_radix_cache_strategy %}  --mamba-radix-cache-strategy {{ sglang.mamba_radix_cache_strategy }} \
 {% endif %}{% if sglang.mamba_ssm_dtype %}  --mamba-ssm-dtype {{ sglang.mamba_ssm_dtype }} \
 {% endif %}{% if sglang.cuda_graph_bs_prefill %}  --cuda-graph-bs-prefill {{ sglang.cuda_graph_bs_prefill }} \
+{% endif %}{% if sglang.cuda_graph_max_bs_decode %}  --cuda-graph-max-bs-decode {{ sglang.cuda_graph_max_bs_decode }} \
 {% endif %}{% if sglang.disable_prefill_cuda_graph %}  --disable-prefill-cuda-graph \
 {% endif %}{% if sglang.disable_decode_cuda_graph %}  --disable-decode-cuda-graph \
+{% endif %}{% if sglang.disable_cuda_graph %}  --disable-cuda-graph \
 {% endif %}{% if sglang.disable_flashinfer_autotune %}  --disable-flashinfer-autotune \
 {% endif %}{% if sglang.watchdog_timeout %}  --watchdog-timeout {{ sglang.watchdog_timeout }} \
 {% endif %}{% if sglang.default_chat_template_kwargs %}  --default-chat-template-kwargs '{{ sglang.default_chat_template_kwargs }}' \
-{% endif %}{% if sglang.enable_metrics %}  --enable-metrics
+{% endif %}{% if sglang.speculative %}  --speculative-algorithm {{ sglang.speculative.algorithm }} \
+{% if sglang.speculative.draft_model_path %}  --speculative-draft-model-path {{ sglang.speculative.draft_model_path }} \
+{% endif %}{% if sglang.speculative.draft_model_quantization %}  --speculative-draft-model-quantization {{ sglang.speculative.draft_model_quantization }} \
+{% endif %}{% if sglang.speculative.num_draft_tokens %}  --speculative-num-draft-tokens {{ sglang.speculative.num_draft_tokens }} \
+{% endif %}{% if sglang.speculative.dflash_block_size %}  --speculative-dflash-block-size {{ sglang.speculative.dflash_block_size }} \
+{% endif %}{% if sglang.speculative.num_steps %}  --speculative-num-steps {{ sglang.speculative.num_steps }} \
+{% endif %}{% if sglang.speculative.eagle_topk %}  --speculative-eagle-topk {{ sglang.speculative.eagle_topk }} \
+{% endif %}{% if sglang.speculative.draft_kv_cache_dtype %}  --speculative-draft-kv-cache-dtype {{ sglang.speculative.draft_kv_cache_dtype }} \
+{% endif %}{% if sglang.speculative.use_block_verification %}  --speculative-use-block-verification \
+{% endif %}{% endif %}{% if sglang.log_requests %}  --log-requests --log-requests-level {{ sglang.log_requests_level | default(2) }} \
+{% endif %}{% if sglang.enable_metrics %}  --enable-metrics{% if sglang.enable_cache_report %} --enable-cache-report{% endif %}
 {% else %}{% endif %}
+{% elif engine.type == 'basalt' %}
+guard_port9070 "{{ id }}" || exit 1
+test -r "{{ model.path }}" || { echo "Missing model: {{ model.path }}" >&2; exit 1; }
+cd "{{ engine.root }}"
+exec "{{ engine.root }}/bin/basalt" serve --config "/home/xuefeiz2/deploy/{{ folder }}/basalt.json"
+{% elif engine.type == 'freetoken' %}
+guard_port9070 "{{ id }}" || exit 1
+ft serve \
+  --model-path "{{ model.path }}" \
+  --host {{ network.host }} \
+  --port {{ network.port }} \
+  --served-model-name {{ model.served_name }} \
+{% if freetoken.memory_ratio %}  --memory-ratio {{ freetoken.memory_ratio }} \
+{% endif %}{% if freetoken.max_seq_len_override %}  --max-seq-len-override {{ freetoken.max_seq_len_override }} \
+{% endif %}{% if freetoken.max_running_requests %}  --max-running-requests {{ freetoken.max_running_requests }} \
+{% endif %}{% if freetoken.max_prefill_length %}  --max-prefill-length {{ freetoken.max_prefill_length }} \
+{% endif %}{% if freetoken.cache_type %}  --cache-type {{ freetoken.cache_type }} \
+{% endif %}{% if freetoken.tool_call_parser %}  --tool-call-parser {{ freetoken.tool_call_parser }} \
+{% endif %}{% if freetoken.reasoning_parser %}  --reasoning-parser {{ freetoken.reasoning_parser }} \
+{% endif %}{% if freetoken.moe_strategy %}{% if freetoken.attention_backend %}  --moe-strategy {{ freetoken.moe_strategy }} \
+{% else %}  --moe-strategy {{ freetoken.moe_strategy }}
+{% endif %}{% endif %}{% if freetoken.attention_backend %}  --attention-backend {{ freetoken.attention_backend }}
+{% endif %}
 {% endif %}

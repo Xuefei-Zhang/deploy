@@ -9,6 +9,18 @@ defaults:
   venv: ~/deploy/vllm-prod/.venv  # vLLM 虚拟环境
 
 # ─── Profile 定义 ─────────────────────────────────────────
+# 这是 deploy-tui / `deploy` 认的**手写注册表**（不由 generate-artifacts.py 生成）。
+# models/*.yaml 只驱动生成物（start.sh / service / e2e / proxy profile）；
+# 不在本文件里出现的 profile = 在 TUI 里不存在、也无法一键切换。
+#
+# 门禁 tests/test_config_registry.py 强制：
+#   · 条目齐备（engine / port / systemd_service / start_script / pgrep_pattern）
+#   · start_script 真实存在且可执行
+#   · pgrep_pattern 能匹配**自己**那条真实 cmdline（pattern 过期 ⇒ TUI 永远显示未运行）
+#   · 同 9070 的两条 coder390 链路 pattern 互不命中
+# 因此下面每个 pgrep_pattern 都与 models/<同名>.yaml 的 model.pgrep_pattern 逐字一致
+# （改名/调参后请同步两处；测试会报）。
+# `args:` 段**仅供人读**，运行时参数以 YAML 生成的 start.sh 为准。
 profiles:
 
   # ── 1. Qwen3.6-35B-A3B (llama.cpp GGUF) ────────────────
@@ -18,7 +30,7 @@ profiles:
     port: 9070
     systemd_service: qwen35b
     start_script: ~/deploy/qwen35b-prod/qwen35b
-    pgrep_pattern: "llama-server.*Qwen3.6-35B-A3B"
+    pgrep_pattern: "Qwen3.6-35B-A3B-UD-Q4_K_XL"
     args:
       n-gpu-layers: 99
       ctx-size: 262144
@@ -41,11 +53,11 @@ profiles:
   # ── 2. Qwen3.6-27B-FP8 (vLLM) ──────────────────────────
   vllm-prod:
     engine: vllm
-    model: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+    model: "/home/xuefeiz2/models/Qwen3.8-27B-FP8"
     port: 9070
     systemd_service: vllm-fp8
     start_script: ~/deploy/vllm-prod/vllm_fp8
-    pgrep_pattern: "vllm serve .*models/Qwen3.6-27B-FP8"
+    pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 --attention-backend TRITON_ATTN --host 0.0.0.0 --port 9070 --chat-template /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja --tokenizer-mode auto --tensor-parallel-size 1 --served-model-name Qwen3.6-27B-FP8 --max-model-len 262144 "
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja
     served_name: Qwen3.6-27B-FP8
@@ -79,7 +91,7 @@ profiles:
     port: 9070
     systemd_service: qwopus
     start_script: ~/deploy/qwopus-prod/qwopus
-    pgrep_pattern: "vllm serve .*models/Qwopus3.6-27B-v2-FP8"
+    pgrep_pattern: "models/Qwopus3.6-27B-v2-FP8"
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwopus3.6-27B-v2-FP8/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -114,7 +126,7 @@ profiles:
     port: 9070
     systemd_service: vllm-qwen38
     start_script: ~/deploy/qwen38-prod/qwen38
-    pgrep_pattern: "vllm serve .*models/Qwen3.8-27B --"
+    pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B "
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwen3.8-27B/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -141,7 +153,7 @@ profiles:
     port: 9070
     systemd_service: vllm-qwen38-fp8
     start_script: ~/deploy/qwen38-fp8-prod/qwen38_fp8
-    pgrep_pattern: "vllm serve .*models/Qwen3.8-27B-FP8"
+    pgrep_pattern: "vllm serve /home/xuefeiz2/models/Qwen3.8-27B-FP8 --attention-backend TRITON_ATTN --host 0.0.0.0 --port 9070 --chat-template /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja --tokenizer-mode auto --tensor-parallel-size 1 --served-model-name Qwen3.6-27B-FP8 --max-model-len 1048576 "
     venv: ~/deploy/vllm-prod/.venv
     chat_template: /home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja
     served_name: Qwen3.6-27B-FP8
@@ -171,7 +183,7 @@ profiles:
     port: 9070
     systemd_service: sglang-qwen38
     start_script: ~/deploy/sglang-qwen38-prod/sglang_qwen38
-    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B --"
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B "
     venv: ~/.venv
     served_name: Qwen3.6-27B-FP8
     args:
@@ -196,7 +208,7 @@ profiles:
     port: 9070
     systemd_service: sglang-qwen38-fp8
     start_script: ~/deploy/sglang-qwen38-fp8-prod/sglang_qwen38_fp8
-    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B-FP8"
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8 "
     venv: ~/.venv
     served_name: Qwen3.6-27B-FP8
     args:
@@ -224,7 +236,7 @@ profiles:
     port: 9070
     systemd_service: sglang-qwen38-nvfp4
     start_script: ~/deploy/sglang-qwen38-nvfp4-prod/sglang_qwen38_nvfp4
-    pgrep_pattern: "sglang serve .*models/Qwen3.8-27B-NVFP4"
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-NVFP4 "
     venv: ~/.venv
     served_name: Qwen3.6-27B-FP8
     args:
@@ -240,3 +252,171 @@ profiles:
       mamba-full-memory-ratio: 0.8
       mamba-radix-cache-strategy: extra_buffer_lazy
       mamba-ssm-dtype: float32
+
+  # ── 9. Qwen3.8-27B-Coder390 NVFP4 (SGLang, 262K, 生产) ─────
+  sglang-coder390-mixed-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+    port: 9070
+    systemd_service: sglang-coder390-mixed
+    start_script: ~/deploy/sglang-coder390-mixed-prod/sglang_coder390_mixed
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8 --host 0.0.0.0 --port 9070 "
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.75
+      context-length: 262144
+      attention-backend: flashinfer
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 2048
+      mamba-full-memory-ratio: 0.8
+      mamba-radix-cache-strategy: extra_buffer_lazy
+      mamba-ssm-dtype: float32
+      speculative-algorithm: DFLASH
+      speculative-draft-model-path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8/DFlash2-FP8
+      speculative-draft-model-quantization: fp8
+      speculative-num-draft-tokens: 8
+      speculative-draft-kv-cache-dtype: fp8_e4m3
+
+  # ── 9b. Qwen3.8-27B-Coder390 NVFP4 + Qwen3-Embedding-8B 组合（≈91 GiB，生产）──
+  # 独立 profile：独立 folder、独立注册表条目、独立 TUI 行。但它的 27B base 就是
+  # sglang-coder390-mixed-prod 的进程 —— 组合相对 mixed 的唯一区别是多了 9075
+  # 嵌入 sidecar。pgrep_pattern 锚定嵌入进程，所以 TUI 只在「27B 在跑 且 嵌入在
+  # 跑」时才点亮本条；切回 mixed 时 TUI 只摘嵌入、27B 原地不动（shares_base 反向）。
+  # 彻底拆 91 GiB 走 `sglang_coder390_mixed stop`。
+  sglang-coder390-combined-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8
+    port: 9070
+    systemd_service: sglang-coder390-mixed
+    start_script: ~/deploy/sglang-coder390-combined-prod/sglang_coder390_combined
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen3-Embedding-8B.*--port 9075.*--is-embedding"
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    shares_base: sglang-coder390-mixed-prod
+
+  # ── 10. Qwen3.8-27B-Coder390 NVFP4 **1M 上下文**（与 9 互斥）──
+  # 本条目让 deploy-tui / `deploy` 能看见并切换这条链路。
+  # ⚠️ 与 sglang-coder390-mixed-prod 抢同一个 9070：
+  #    TUI 的 "Stop other profiles" 会先停 mixed 再启动本链路；
+  #    命令行切换则是 `sglang_coder390_mixed stop && sglang_coder390_1m start`。
+  # ⚠️ ci_status: disabled（在 models/*.yaml 里）—— 任何自动化都不许选中它。
+  sglang-coder390-1m-prod:
+    engine: sglang
+    # 注意不是检查点目录：1M 走影子模型目录（config.json 由
+    # scripts/make_longctx_config.py 派生，YaRN factor 4.0）。
+    # 这与 pgrep_pattern 的判别子一致（只有本链路才有的结构特征）。
+    model: /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m
+    port: 9070
+    systemd_service: sglang-coder390-1m
+    start_script: ~/deploy/sglang-coder390-1m-prod/sglang_coder390_1m
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/deploy/sglang-coder390-1m-prod/model-1m --host 0.0.0.0 --port 9070 "
+    venv: ~/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.88
+      context-length: 1048576
+      attention-backend: flashinfer
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 2048
+      mamba-full-memory-ratio: 0.45
+      mamba-radix-cache-strategy: extra_buffer_lazy
+      mamba-ssm-dtype: float32
+      kv-cache-dtype: fp8_e4m3
+      speculative-algorithm: DFLASH
+      speculative-draft-model-path: /home/xuefeiz2/models/Qwen3.8-27B-Coder390-EfficientThink-Opus5.5-GPT6Astra-Grok4.7-DSV4Pro-K3-SFT-RLOO-MTP-DFlash2/NVFP4/W4A4-W8A8/DFlash2-FP8
+      speculative-draft-model-quantization: fp8
+      speculative-num-draft-tokens: 8
+      speculative-draft-kv-cache-dtype: fp8_e4m3
+
+  # ── 11. Qwen3.8-27B-FP8 (FreeToken, FP8) ──
+  freetoken-prod:
+    engine: freetoken
+    model: /home/xuefeiz2/models/Qwen3.8-27B-FP8
+    port: 9070
+    systemd_service: freetoken-ft
+    start_script: ~/deploy/freetoken-prod/freetoken_ft
+    pgrep_pattern: "ft serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8"
+    venv: ~/deploy/freetoken-prod/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      memory-ratio: 0.85
+      max-seq-len-override: 262144
+      max-running-requests: 8
+      max-prefill-length: 8192
+      cache-type: radix
+      tool-call-parser: qwen3_coder
+      reasoning-parser: qwen3
+      moe-strategy: auto
+
+  # ── 12. Qwen4-35B-A3B-NVFP4 + DFlash2 (SGLang, 专用 .venv) ──
+  sglang-qwen4-nvfp4-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4
+    port: 9070
+    systemd_service: sglang-qwen4-nvfp4
+    start_script: ~/deploy/sglang-qwen4-nvfp4-prod/sglang_qwen4_nvfp4
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Qwen4-35B-A3B-NVFP4 --host 0.0.0.0 --port 9070 "
+    venv: ~/deploy/sglang-qwen4-nvfp4-prod/.venv
+    served_name: Qwen3.6-27B-FP8
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.85
+      context-length: 262144
+      no-ple-offload-embedding: true
+      qsa-indexer-dtype: fp8_e4m3
+      linear-attn-prefill-backend: flashinfer
+      linear-attn-decode-backend: flashinfer
+      mamba-ssm-dtype: bfloat16
+      tool-call-parser: qwen4
+      reasoning-parser: qwen4
+      schedule-policy: fcfs
+      max-running-requests: 8
+      chunked-prefill-size: 8192
+      speculative-algorithm: DFLASH
+      speculative-draft-model-path: /home/xuefeiz2/models/Qwen4-35B-A3B-Dflash2
+      speculative-dflash-block-size: 8
+      speculative-draft-kv-cache-dtype: bf16
+      speculative-use-block-verification: true
+
+  # ── 13. Muse Glimmer 1.5 30B NVFP4 (SGLang, experimental upstream draft) ──
+  sglang-muse-glimmer-1.5-prod:
+    engine: sglang
+    model: /home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4
+    port: 9070
+    systemd_service: sglang-muse-glimmer-1-5
+    start_script: ~/deploy/sglang-muse-glimmer-1.5-prod/sglang_muse_glimmer_1_5
+    pgrep_pattern: "sglang serve --model-path /home/xuefeiz2/models/Muse-Glimmer-1.5-30B-NVFP4 "
+    venv: ~/deploy/sglang-qwen4-nvfp4-prod/.venv
+    served_name: Muse-Glimmer-1.5-30B
+    args:
+      tp-size: 1
+      mem-fraction-static: 0.85
+      context-length: 262144
+      kv-cache-dtype: bf16
+      tool-call-parser: muse
+      reasoning-parser: muse
+      schedule-policy: fcfs
+      max-running-requests: 4
+      chunked-prefill-size: 8192
+      disable-prefill-cuda-graph: true
+      disable-decode-cuda-graph: true
+      disable-flashinfer-autotune: true
+
+  # ── 13. Basalt Qwen4 NVFP4 + DFlash2 ──
+  basalt-qwen4-nvfp4-prod:
+    engine: basalt
+    model: /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+    port: 9070
+    systemd_service: basalt-qwen4-nvfp4
+    start_script: ~/deploy/basalt-qwen4-nvfp4-prod/basalt_qwen4_nvfp4
+    pgrep_pattern: "basalt --serve --model /home/xuefeiz2/models/jesdga-Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt "
+    served_name: Qwen3.6-27B-FP8

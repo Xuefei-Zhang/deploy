@@ -24,12 +24,38 @@ Usage in litellm-proxy-config.yaml:
 
     general_settings:
         extract_system_hook_path: "/home/xuefeiz2/deploy/proxy-switch/core/extract_system.py"
+
+Reasoning-effort normalization
+------------------------------
+Claude Code >= 4.7 sends `output_config: {"effort": "high"}` on *every*
+request. The value set is Anthropic's own vocabulary (minimal/low/medium/
+high/xhigh/max), but SGLang forwards it straight into the model's chat
+template — and the Qwen3.8-Coder390 template only accepts
+("medium", "low") as pass-through values. "high"/"max"/"xhigh" raise
+inside jinja (xhigh crashes via SGLang's own xhigh→max collapse), SGLang
+returns 500, LiteLLM wraps it as api_error, and the client retries
+forever. OpenAI-format agents (jcode etc.) never send the field, which
+is why they kept working.
+
+The hook deletes effort values the backend cannot consume before
+forwarding; the template then applies its native default (xhigh), which
+is also the mode this model was post-trained for.
 """
 from typing import Any, Dict, List, Optional
 
 from litellm.integrations.custom_logger import CustomLogger
 from litellm.proxy.proxy_server import DualCache, UserAPIKeyAuth
 from litellm.types.utils import CallTypesLiteral
+
+# Reasoning-effort vocabulary accepted by the Qwen3.8-Coder390 chat
+# template (chat_template.jinja raises on anything outside this tuple).
+# NOTE: "xhigh" is deliberately NOT forwarded. SGLang's Anthropic layer
+# collapses output_config.effort=="xhigh" onto reasoning_effort=="max"
+# (the OpenAI protocol Literal has no xhigh tier) and the template rejects
+# "max" too — verified 2026-10-14, serve.log 500 trace. Values in this set
+# pass through untouched; everything else is dropped so the template's own
+# default (xhigh) applies.
+_TEMPLATE_REASONING_EFFORTS = ("medium", "low")
 
 # Minimal, non-whitespace placeholder for a message whose only content was an
 # empty text block. Must be non-whitespace so LiteLLM's sanitizer (which checks
@@ -86,6 +112,34 @@ def _normalize_empty_content(msg: Dict[str, Any]) -> Dict[str, Any]:
     return msg
 
 
+def _normalize_reasoning_effort(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Drop unsupported output_config.effort values before forwarding.
+
+    Mutates `data` in place (the hook owns the request dict at this point)
+    and returns it, so it composes with the rest of the pre-call hook.
+
+    Anything the backend template cannot consume (high/max/xhigh/minimal/
+    unknown) is removed rather than remapped: SGLang re-derives its own
+    effort from whatever survives, and its remap table is not the model's
+    vocabulary. Dropping the knob makes the template fall back to its
+    native default, which is also what this model was post-trained for.
+    """
+    output_config = data.get("output_config")
+    if not isinstance(output_config, dict):
+        return data
+
+    effort = output_config.get("effort")
+    if effort is None or effort in _TEMPLATE_REASONING_EFFORTS:
+        return data
+
+    print(f"[effort-normalize] dropping effort={effort!r}", flush=True)
+    del output_config["effort"]
+    if not output_config:
+        del data["output_config"]
+
+    return data
+
+
 class ExtractSystemHook(CustomLogger):
     """
     Pre-call hook: extract system role messages into the 'system' parameter.
@@ -118,6 +172,10 @@ class ExtractSystemHook(CustomLogger):
         data: dict,
         call_type: CallTypesLiteral,
     ):
+        # Normalize before anything else — applies to every request, even
+        # ones without messages (e.g. count_tokens).
+        _normalize_reasoning_effort(data)
+
         messages = data.get("messages", [])
         if not messages:
             return data

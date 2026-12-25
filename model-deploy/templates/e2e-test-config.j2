@@ -37,11 +37,41 @@ hardware:
       hint: "Install sglang: pip install sglang"
     - command: nvidia-smi
       check: "nvidia-smi --help"
+{% elif engine.type == 'basalt' %}
+hardware:
+  min_gpu_memory_gb: 26
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: basalt
+      check: "{{ engine.root }}/bin/basalt config check /home/xuefeiz2/deploy/{{ folder }}/basalt.json"
+    - command: weights
+      check: "test -r {{ model.path }}"
+{% elif engine.type == 'freetoken' %}
+hardware:
+  min_gpu_memory_gb: 28
+  min_gpu_count: 1
+  required_ports: [{{ network.port }}]
+  dependencies:
+    - command: ft
+      check: "ft --version"
+      hint: "Install: uv pip install 'freetoken[accel]'"
+    - command: nvidia-smi
+      check: "nvidia-smi --help"
 {% endif %}
 
 deploy:
   engine: {{ engine.type }}
+{% if retired %}
+  # RETIRED {{ retired_at }} — 权重目录已删除；此配置仅供留档，勿运行。
+  # model_path: {{ model.path }}
+{% elif sglang is defined and sglang.shadow_model_dir %}
+  # 长上下文 profile: 被测进程必须吃影子目录里的完整 config（YaRN），
+  # 否则 context-length 超原生 max 时位置编码仍是 native。
+  model_path: {{ sglang.shadow_model_dir }}
+{% else %}
   model_path: {{ model.path }}
+{% endif %}
   port: {{ network.port }}
 {% if engine.venv %}
   venv: {{ engine.venv }}
@@ -51,7 +81,9 @@ deploy:
   chat_template: {{ vllm.chat_template }}
 {% elif engine.type == 'llama-server' %}
   llama_build_dir: {{ engine.llama_build_dir }}
-{% elif engine.type == 'sglang' %}
+{% elif engine.type in ['sglang', 'basalt'] %}
+  served_model_name: {{ model.served_name }}
+{% elif engine.type == 'freetoken' %}
   served_model_name: {{ model.served_name }}
 {% endif %}
   proxy:
@@ -59,12 +91,20 @@ deploy:
 {% if proxy.enabled %}
     type: {{ proxy.type }}
 {% endif %}
-  args:
+{% if engine.type == 'sglang' %}{% if sglang.allow_longer_context %}  # context-length 高于 checkpoint 原生 max_position_embeddings 时，
+  # 被测进程必须显式放行，否则 ModelConfig._derive_context_length 直接
+  # ValueError（e2e 框架自己拉起的进程读不到 systemd 的 Environment=）。
+  env:
+    SGLANG_ALLOW_OVERWRITE_LONGER_CONTEXT_LEN: "1"
+{% endif %}{% endif %}  args:
 {% if engine.type == 'vllm' %}
     attention-backend: {{ vllm.attention_backend }}
     tensor-parallel-size: {{ vllm.tensor_parallel_size }}
     gpu-memory-utilization: {{ vllm.gpu_memory_utilization }}
     max-model-len: {{ vllm.max_model_len }}
+{% if vllm.hf_overrides %}
+    hf-overrides: {{ vllm.hf_overrides | tojson }}
+{% endif %}
     kv-cache-dtype: {{ vllm.kv_cache_dtype }}
 {% if vllm.quantization %}
     quantization: {{ vllm.quantization }}
@@ -118,6 +158,17 @@ deploy:
 {% if sglang.max_running_requests %}
     max-running-requests: {{ sglang.max_running_requests }}
 {% endif %}
+{% elif engine.type == 'basalt' %}
+    start-script: /home/xuefeiz2/deploy/{{ folder }}/start.sh
+{% elif engine.type == 'freetoken' %}
+    memory-ratio: {{ freetoken.memory_ratio }}
+    max-seq-len-override: {{ freetoken.max_seq_len_override }}
+    max-running-requests: {{ freetoken.max_running_requests }}
+    max-prefill-length: {{ freetoken.max_prefill_length }}
+    cache-type: {{ freetoken.cache_type }}
+    tool-call-parser: {{ freetoken.tool_call_parser }}
+    reasoning-parser: {{ freetoken.reasoning_parser }}
+    moe-strategy: {{ freetoken.moe_strategy }}
 {% endif %}
   timeout_seconds: {{ startup.timeout_seconds }}
 
@@ -199,13 +250,13 @@ offload:
   stop_systemd_service: {{ service.name }}
   wait_seconds: {{ offload.wait_seconds }}
   verify_port_freed: true
-  force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+  force_kill_pattern: "{% if engine.type in ['freetoken', 'basalt'] %}{{ model.pgrep_pattern }}{% else %}{{ engine.type }}.*{{ model.pgrep_pattern }}{% endif %}"
 
 {% if fail_safe.enabled %}
 fail_safe:
   enabled: true
   stop_systemd_service: {{ fail_safe.restore_service }}
-  stop_force_kill_pattern: "{{ engine.type }}.*{{ model.pgrep_pattern }}"
+  stop_force_kill_pattern: "{% if engine.type in ['freetoken', 'basalt'] %}{{ model.pgrep_pattern }}{% else %}{{ engine.type }}.*{{ model.pgrep_pattern }}{% endif %}"
   restore_systemd_service: {{ fail_safe.restore_service }}
   restore_wait_seconds: {{ fail_safe.restore_wait_seconds }}
 {% endif %}

@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
+source ~/deploy/common/desired-state.sh
+
+PORT=9070
+MODEL_NAME="Qwen3.6-27B-FP8"
+SERVICE_NAME="freetoken-ft"
+MODEL_PATH_PGREP="ft serve --model-path /home/xuefeiz2/models/Qwen3.8-27B-FP8"
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - FreeToken failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 1
+  done
+}
+
+health() {
+  local port=$1
+  local body
+  body=$(curl -sf --max-time 3 "http://localhost:${port}/health" 2>/dev/null) || true
+  if [ -n "$body" ]; then
+    echo "  Health    : ${body}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
+
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [1] Already running?
+  if pgrep -f "$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+    echo "  [1/6] Already running                        ✓"
+    exit 0
+  fi
+  echo "  [1/6] Not already running                      ✓"
+
+  # [2] Trace start (vllm-specific helper; no-op if absent)
+  command -v vllm-trace-helper >/dev/null 2>&1 && vllm-trace-helper start $$ $$ >/dev/null 2>&1 || true
+  echo "  [2/6] Trace start                              ✓"
+
+  # [3] Helpers (FreeToken has no /metrics — scraper/crash-watcher N/A)
+  echo "  [3/6] Scraper + crash watcher (skip: no /metrics) ✓"
+
+  # [4] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [4/6] systemd start                            ✓"
+
+  # [5] Wait for FreeToken
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" 180
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [5/6] FreeToken ready on :${PORT} (${elapsed}s)  ✓"
+
+  # Signal watchdog: model is up, resume auto-recovery
+  set_desired_state "running"
+
+  # [6] Register with LiteLLM
+  if register_litellm "$PORT" true; then
+    echo "  [6/6] Register with LiteLLM              ✓"
+  else
+    echo "  [6/6] Register with LiteLLM (non-fatal)  ⚠"
+  fi
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  FreeToken : http://localhost:${PORT}/v1"
+  echo "  LiteLLM   : http://localhost:15721/v1"
+}
+
+# ─── stop ──────────────────────────────────────────────────────
+
+stop() {
+  echo "Stopping ${MODEL_NAME} ..."
+
+  # Signal watchdog: this is an intentional stop, do NOT auto-restart
+  set_desired_state "stopped"
+
+  if pgrep -f "$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+    FPID=$(pgrep -f "$MODEL_PATH_PGREP")
+    echo "  Stopping FreeToken (PID $FPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+  fi
+
+  command -v vllm-trace-helper >/dev/null 2>&1 && vllm-trace-helper stop "manual_stop" "${FPID:-}" 2>/dev/null || true
+
+  echo "  ${MODEL_NAME} stopped"
+}
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
+
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || echo "inactive")
+  echo "  systemd   : ${sd_state}"
+
+  if pgrep -f "$MODEL_PATH_PGREP" >/dev/null 2>&1; then
+    local fpid
+    fpid=$(pgrep -f "$MODEL_PATH_PGREP")
+    echo "  Process  : running (PID $fpid)"
+  else
+    echo "  Process  : stopped"
+  fi
+
+  echo ""
+  echo "-- Health --"
+  health "$PORT"
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart]"
+    ;;
+esac

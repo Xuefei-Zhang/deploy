@@ -298,7 +298,10 @@ systemctl --user status my-model --no-pager
 - ❌ **目录结构未统一**：模型目录散落在顶层，`vllm-prod/`, `qwopus-prod/`, `qwen35b-prod/` 等
   — 没有统一的 `deploy/models/` 层级
 - ❌ **CLI 脚本**：仍需手写（虽然逻辑类似，但尚未模板化）
-- ❌ **config.yaml 入口**：`model-deploy/config.yaml` 中的旧式 profile 条目未自动生成
+- ❌ **config.yaml 入口**：`model-deploy/config.yaml` 中的旧式 profile 条目仍未自动生成
+  —— 仍需手写一条（engine / model / port / systemd_service / start_script /
+  pgrep_pattern），否则 deploy-tui 与 `deploy` 看不到新链路。写完由
+  `tests/test_config_registry.py` 校验（条目齐备 + pattern 能匹配自己的真实 cmdline）
 - ❌ **环境搭建**：`requirements.lock`、venv 等需手动
 
 ---

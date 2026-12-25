@@ -2,7 +2,7 @@
 # sglang-prod — e2e test config (generated from model.yaml, do not edit)
 # ──────────────────────────────────────────────────────────────
 name: sglang-prod
-description: SGLang with Qwen3.6-27B-FP8, cc-switch proxy (15721) + LiteLLM mode switch
+description: SGLang with Qwen3.6-27B-FP8 (RETIRED 2026-12-06, model dir removed)
 
 hardware:
   min_gpu_memory_gb: 28
@@ -17,7 +17,8 @@ hardware:
 
 deploy:
   engine: sglang
-  model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
+  # RETIRED 2026-12-06 — 权重目录已删除；此配置仅供留档，勿运行。
+  # model_path: /home/xuefeiz2/models/Qwen3.6-27B-FP8
   port: 9070
   venv: ~/deploy/vllm-prod/.venv
   served_model_name: Qwen3.6-27B-FP8

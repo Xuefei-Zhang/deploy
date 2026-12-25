@@ -11,7 +11,9 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import urllib.request
 import urllib.error
 from pathlib import Path
@@ -34,7 +36,10 @@ except Exception:
 try:
     from tui_topology import (LITELLM_PORT, VLLM_PORT, LITELLM_HEADERS,
                               check_http_health, wait_for_health,
-                              gather_topology, AGENTS)
+                              gather_topology, AGENTS,
+                              # 单项检查也再导出：TUI 的测试直接调它们
+                              check_litellm_health, check_vllm_health,
+                              check_cc_switch_proxy, check_agent_status)
 except ImportError:
     # Fallback: same directory (covers unusual import modes).
     _sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -78,10 +83,17 @@ def render_profile_selector(stdscr, profile_names, profiles, defaults, status, s
             port = st.get("port", 9070)
             model_short = Path(cfg.get("model", "")).name
 
-            if st.get("running"):
+            if not st:
+                # 还没采到（第一轮在飞）：中性标记，别把「未知」画成红色的「停止」
+                marker = " […]"
+                color = curses.color_pair(6)
+            elif st.get("running"):
                 if st.get("healthy", True):
                     marker = " [+]"
                     color = curses.color_pair(1)
+                elif st.get("loading"):
+                    marker = " […]"
+                    color = curses.color_pair(6)  # 加载中：中性色，不是告警
                 else:
                     marker = " [!]"
                     color = curses.color_pair(5)  # Yellow = degraded
@@ -163,8 +175,12 @@ def render_profile_action_menu(stdscr, profile_name, status):
 
         # Status
         profile_st = status.get(profile_name, {})
-        is_degraded = is_running and not profile_st.get("healthy", True)
-        if is_degraded:
+        is_loading = is_running and profile_st.get("loading")
+        is_degraded = is_running and not profile_st.get("healthy", True) and not is_loading
+        if is_loading:
+            status_sym = f"◌ {profile_st.get('error', 'loading')}"
+            status_color = curses.color_pair(6)
+        elif is_degraded:
             status_sym = f"● degraded — {profile_st.get('error', 'health check failed')}"
             status_color = curses.color_pair(5) | curses.A_BOLD
         elif is_running:
@@ -219,6 +235,16 @@ def render_profile_action_menu(stdscr, profile_name, status):
             return actions[idx][0].lower()
 
 
+def _pending(view):
+    """'还没采到' 不等于 '坏了'。
+
+    StatusHub 的占位快照带 pending=True：第一轮探测（并行，约 0.4 s）还在飞时，
+    界面必须先画出来，但不能把未知状态画成红色的 FAIL —— 那是假警报，观感也差。
+    渲染层据此走中性色，只有真正探测过并且失败才用红色。
+    """
+    return bool((view or {}).get("pending"))
+
+
 def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defaults=None, profile_names=None, gpu_data=None):
     """Render topology view in curses. Accepts optional GPU/status info for header."""
     h, w = stdscr.getmaxyx()
@@ -250,10 +276,14 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     title_text = "  Proxy Chain Topology — Real-time Status"
     if status and profiles:
         active = [n for n, s in status.items() if s.get("running") and s.get("healthy", True)]
-        degraded = [f"{n}!" for n, s in status.items() if s.get("running") and not s.get("healthy", True)]
+        loading = [f"{n}…" for n, s in status.items() if s.get("running") and s.get("loading")]
+        degraded = [f"{n}!" for n, s in status.items()
+                    if s.get("running") and not s.get("healthy", True) and not s.get("loading")]
         parts = []
         if active:
             parts.append(f"Active: {', '.join(active)}")
+        if loading:
+            parts.append(f"Loading: {', '.join(loading)}")
         if degraded:
             parts.append(f"Degraded: {', '.join(degraded)}")
         if parts:
@@ -262,24 +292,14 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     y += 1
 
     # ── GPU Box (rows 1-5) ──
+    # 无论有没有数据都占同样 5 行：第一帧画占位框，数据到了只是填数，
+    # 版面不跳动（跳一下比慢半秒更扎眼）。
     box_w = min(w - 4, 80)
-    if gpu_data:
-        render_gpu_box(stdscr, gpu_data, y, 2, box_w)
-        y += 5
-    else:
-        # Fallback: text-only header
-        pr(y, "  ╔══════════════════════════════════════════════════════════════════╗",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        pr(y, "  ║              Proxy Chain Topology — Real-time Status           ║",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        pr(y, "  ╚══════════════════════════════════════════════════════════════════╝",
-           curses.color_pair(9) | curses.A_BOLD)
-        y += 1
-        if gpu:
-            pr(y, f"  {gpu}")
-            y += 1
+    if not gpu_data:
+        first_round_in_flight = _pending(topology.get("vllm")) or _pending(topology.get("litellm"))
+        gpu_data = {"pending": True} if first_round_in_flight else {"unavailable": True}
+    render_gpu_box(stdscr, gpu_data, y, 2, box_w)
+    y += 5
     pr(y, "")
     y += 1
 
@@ -293,13 +313,15 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "")
     y += 1
 
-    max_agents = len(topology["agents"])
+    _agents = topology.get("agents") or []
+    # 占位帧里 agents 为空：除零会让整个 TUI 在第一帧就崩掉（已踩过）
+    max_agents = max(1, len(_agents))
     box_w = min(w - 6, 80)
     slot_w = max(22, (box_w - 2) // max_agents)
 
     agent_line = "  "
     conn_line = "  "
-    for i, agent in enumerate(topology["agents"][:max_agents]):
+    for i, agent in enumerate(_agents[:max_agents]):
         a_ok = agent["running"]
         status_sym = "●" if a_ok else "○"
         name = agent["name"]
@@ -310,6 +332,9 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
             agent_str = f" [{status_sym} {name} idle]"
         agent_line += agent_str[:slot_w].ljust(slot_w)
         conn_line += "  │   "[:max(5, slot_w)]
+
+    if not _agents:
+        agent_line = "  (采集中…)   "
 
     pr(y, agent_line)
     y += 1
@@ -330,26 +355,36 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
     y += 1
 
-    ll = topology["litellm"]
-    ll_status = "● OK" if ll["ok"] else "● FAIL"
-    ll_models = ", ".join(ll["models"][:3]) if ll["models"] else "(none)"
-    ll_attr = curses.color_pair(7) | curses.A_BOLD if ll["ok"] else curses.color_pair(8) | curses.A_BOLD
-    pr(y, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
-    y += 1
-    if ll.get("error"):
-        pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
+    ll = topology.get("litellm") or {}
+    if _pending(ll):
+        # 第一轮还没回来：中性灰，明确写「采集中」，不要用红色 FAIL 假报故障。
+        # 行数要和「已采集且正常」一致（2 行），否则第一帧到第二帧会整屏跳。
+        pr(y, "    [… ] LiteLLM Proxy (:15721) — 采集中…", curses.A_DIM)
         y += 1
-    if ll["ok"]:
-        if ll.get("routing_ok"):
-            pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
-        else:
-            pr(y, f"           Routing: ✗ BROKEN — model mismatch", curses.color_pair(8) | curses.A_BOLD)
+        pr(y, "           Routing: —", curses.A_DIM)
+        y += 1
     else:
-        pr(y, f"           Routing: ✗ N/A (proxy down)", curses.color_pair(8))
-    y += 1
+        ll_status = "● OK" if ll.get("ok") else "● FAIL"
+        ll_models = ", ".join((ll.get("models") or [])[:3]) or "(none)"
+        ll_attr = curses.color_pair(7) | curses.A_BOLD if ll.get("ok") else curses.color_pair(8) | curses.A_BOLD
+        pr(y, f"    [{ll_status}] LiteLLM Proxy — models: {ll_models}", ll_attr)
+        y += 1
+        if ll.get("error"):
+            pr(y, f"           Error: {ll['error']}", curses.color_pair(8))
+            y += 1
+        if ll.get("ok"):
+            if ll.get("routing_ok"):
+                pr(y, f"           Routing: ✓ OK", curses.color_pair(7) | curses.A_BOLD)
+            else:
+                pr(y, f"           Routing: ✗ BROKEN — model mismatch", curses.color_pair(8) | curses.A_BOLD)
+        else:
+            pr(y, f"           Routing: ✗ N/A (proxy down)", curses.color_pair(8))
+        y += 1
 
-    cs = topology["cc_switch"]
-    if cs.get("error") and "Deprecated" in cs["error"]:
+    cs = topology.get("cc_switch") or {}
+    if _pending(cs):
+        pr(y, "    [… ] cc-switch Proxy — 采集中…", curses.A_DIM)
+    elif cs.get("error") and "Deprecated" in (cs.get("error") or ""):
         pr(y, "    [○ DEP] cc-switch Proxy — Deprecated (merged into LiteLLM)", curses.color_pair(11))
     else:
         cs_status = "● OK" if cs["ok"] else "○ OFF"
@@ -373,25 +408,36 @@ def render_topology(stdscr, topology, gpu=None, status=None, profiles=None, defa
     pr(y, "  └──────────────────────────────────────────────────────────────┘", curses.color_pair(9))
     y += 1
 
-    vv = topology["vllm"]
-    v_status = "● OK" if vv["ok"] else "● FAIL"
-    v_models = ", ".join(vv["models"]) if vv["models"] else "(none)"
-    v_detail = vv.get("detail", "") or vv.get("error", "")
-    v_attr = curses.color_pair(7) | curses.A_BOLD if vv["ok"] else curses.color_pair(8) | curses.A_BOLD
-    pr(y, f"    [{v_status}] vLLM Backend (:9070) — {v_detail}", v_attr)
-    y += 1
-    pr(y, f"           Models: {v_models}")
-    y += 1
-    if vv.get("error"):
-        pr(y, f"           Error: {vv['error']}", curses.color_pair(8))
+    vv = topology.get("vllm") or {}
+    if _pending(vv):
+        pr(y, "    [… ] vLLM Backend (:9070) — 采集中…", curses.A_DIM)
         y += 1
+        pr(y, "           Models: —", curses.A_DIM)
+        y += 1
+    else:
+        v_status = "● OK" if vv.get("ok") else "● FAIL"
+        v_models = ", ".join(vv.get("models") or []) or "(none)"
+        v_detail = vv.get("detail", "") or vv.get("error", "")
+        v_attr = curses.color_pair(7) | curses.A_BOLD if vv.get("ok") else curses.color_pair(8) | curses.A_BOLD
+        pr(y, f"    [{v_status}] Inference Backend (:9070) — {v_detail}", v_attr)
+        y += 1
+        pr(y, f"           Models: {v_models}")
+        y += 1
+        if vv.get("error"):
+            pr(y, f"           Error: {vv['error']}", curses.color_pair(8))
+            y += 1
 
     pr(y, "")
     y += 1
 
     # ── Chain Summary ──
-    chain_sym = "✓ HEALTHY" if topology["chain_ok"] else "✗ DEGRADED"
-    chain_attr = curses.color_pair(7) | curses.A_BOLD if topology["chain_ok"] else curses.color_pair(8) | curses.A_BOLD
+    chain_ok = bool(topology.get("chain_ok"))
+    if _pending(topology.get("litellm")) or _pending(topology.get("vllm")):
+        chain_sym, chain_attr = "… 采集中", curses.A_DIM
+    elif chain_ok:
+        chain_sym, chain_attr = "✓ HEALTHY", curses.color_pair(7) | curses.A_BOLD
+    else:
+        chain_sym, chain_attr = "✗ DEGRADED", curses.color_pair(8) | curses.A_BOLD
     pr(y, f"  Overall Chain: {chain_sym}", chain_attr)
     y += 1
     pr(y, "")
@@ -451,6 +497,30 @@ def _snapshot_procs():
     _PROC_SNAPSHOT["ts"] = now
     _PROC_SNAPSHOT["procs"] = procs
     return procs
+
+
+LOADING_GRACE = 600  # 秒。与 deploy_with_progress 的就绪门同量级：
+# 27B 冷启实测 3–4 min（1M 链路更长），期内 /v1/models 还没起，属于**正常加载**，
+# 不该显示成 [ ! ]（degraded）。2026-10-20: 生产刚起来时 TUI 亮 [!]，
+# 用户以为部署失败，实际只是还在 load_weight。
+
+
+def process_age_seconds(pid):
+    """PID 的存活秒数；拿不到就返回 None（pid 可能是 ':9070' 这种端口占位）。"""
+    try:
+        pid = int(pid)
+        with open(f"/proc/{pid}/stat", "rb") as f:
+            stat = f.read().decode("utf-8", "replace")
+        # comm 里可能带空格/括号，字段编号以最后一个 ')' 之后为准
+        fields = stat[stat.rindex(")") + 2:].split()
+        start_ticks = float(fields[19])          # 第 22 个字段（1-based）
+        with open("/proc/uptime") as f:
+            uptime = float(f.read().split()[0])
+        hz = os.sysconf("SC_CLK_TCK") or 100
+        age = uptime - start_ticks / hz
+        return age if age >= 0 else None
+    except Exception:
+        return None
 
 
 def process_running(pgrep_pattern):
@@ -580,6 +650,18 @@ def render_gpu_box(stdscr, stats, start_y, start_x, box_w):
              "┌─ NVIDIA RTX PRO 6000 (Blackwell) " + "─" * max(1, box_w - 35) + "┐",
              curses.color_pair(9) | curses.A_BOLD)
 
+    # 还没采到 / nvidia-smi 没输出：同样的框，数值用 —，中性色 —— 不要用 0%
+    # 假装是读数，也不要用红色报警（那是第一帧唯一会「整屏红」的来源之一）。
+    if stats.get("pending") or "gpu_util" not in stats:
+        note = "采集中…" if stats.get("pending") else "nvidia-smi 无输出"
+        empty_bar = "░" * bar_w
+        safe_add(start_y + 1, start_x, f"│ GPU  [{empty_bar}]   —", curses.A_DIM)
+        safe_add(start_y + 2, start_x, f"│ MEM  [{empty_bar}]   —  {note}", curses.A_DIM)
+        safe_add(start_y + 3, start_x, "│ Temp   —°C  Power   —/—W  GR —  MEM —", curses.A_DIM)
+        safe_add(start_y + 4, start_x,
+                 "└" + "─" * max(1, box_w - 2) + "┘", curses.color_pair(9))
+        return
+
     # GPU utilization bar
     gpu_bar = make_bar(stats["gpu_util"], 100, bar_w, "█", "░")
     gpu_line = f"│ GPU  [{gpu_bar}] {stats['gpu_util']:>3}%"
@@ -614,6 +696,15 @@ def stop_profile(name, cfg):
             sd_svc = cfg.get("systemd_service", name)
             subprocess.run(f"systemctl --user stop {sd_svc}", shell=True,
                            capture_output=True, timeout=30)
+            # Intent signal: the wrapper would normally write desired-state=
+            # stopped; a bare systemctl stop does not, so the watchdog sees
+            # desired=running + backend down and resurrects the model ~30s
+            # later (2026-10-15 boot stop war).
+            subprocess.run(
+                ["bash", "-c",
+                 f"source {Path.home()}/deploy/common/desired-state.sh "
+                 "&& set_desired_state stopped"],
+                capture_output=True, timeout=10)
         return True
     except subprocess.TimeoutExpired:
         print(f"  Warning: stop command timed out for {name}, force-killing...")
@@ -672,13 +763,173 @@ def refresh_status(profiles, defaults):
             continue
         port = st["port"]
         ok, _data, err = check_http_health(f"http://localhost:{port}/v1/models", timeout=2)
+        if ok and profiles[name].get("engine") == "basalt":
+            ok = any(m.get("owned_by") == "basalt" and (m.get("status") or {}).get("value") == "loaded"
+                     for m in (_data or {}).get("data", []))
+            if not ok:
+                err = "Basalt model not loaded"
         if not ok:
             st["healthy"] = False
             st["error"] = err or "Health check failed"
+            # 进程刚起、还没到就绪门 → 是「加载中」，不是故障。
+            age = process_age_seconds(st.get("pid"))
+            if age is not None and age < LOADING_GRACE:
+                st["loading"] = True
+                st["error"] = f"loading {int(age)}s (weights/compile), not serving yet"
         else:
             st["healthy"] = True
 
     return status
+
+
+class StatusHub:
+    """Off-thread collector for everything the TUI draws.
+
+    Why this exists (2026-10-22): gather_topology() used to run *every frame*
+    (~3x/s), and each of its probes is a blocking HTTP call with a 2–3 s
+    timeout (LiteLLM /health, /v1/models, backend /v1/models) plus nvidia-smi.
+    When a backend listens but does not answer — exactly the state during
+    model load_weight, or a wedged proxy — one frame cost 8 s, so the TUI took
+    ~30 s to become usable and every keypress waited on the network.
+
+    The probes are necessary; blocking the *render* thread on them is not.
+
+    Contract:
+      · snapshot() never blocks — it returns whatever was last collected
+        (empty placeholders before the first round finishes).
+      · probes run in parallel, so a round costs max(timeout) instead of the
+        sum of timeouts.
+      · at most one round is in flight: a slow probe cannot pile up rounds.
+      · a probe that raises only makes its own field stale, never kills the
+        TUI (the failure mode that turned a hung proxy into a frozen screen).
+    """
+
+    # 形状必须和真实拓扑一致（各段都是 dict）：第一帧在探测还没回来时就画它，
+    # 渲染层不该为「还没采到」写 None 判断。error 写「采集中…」而不是装作正常。
+    EMPTY_TOPOLOGY = {
+        "agents": [],
+        # pending=True 是给渲染层的信号：还没采到，用中性色，不要报红
+        "litellm": {"pending": True, "ok": False, "detail": "", "models": [],
+                    "error": "", "routing_ok": False},
+        "cc_switch": {"pending": True, "ok": False, "detail": "", "error": ""},
+        "vllm": {"pending": True, "ok": False, "detail": "", "models": [], "error": ""},
+        "chain_ok": False,
+    }
+
+    def __init__(self, profiles, defaults, interval=2.0, probes=None):
+        self.profiles = profiles
+        self.defaults = defaults
+        self.interval = interval
+        self._lock = threading.Lock()
+        self._snapshot = {
+            "status": {}, "gpu": "", "gpu_data": {},
+            "topology": dict(self.EMPTY_TOPOLOGY),
+            "gen": 0, "at": 0.0, "took": 0.0,
+        }
+        self._wake = threading.Event()
+        self._stopped = threading.Event()
+        self._thread = None
+        self._executor = None
+        # Each probe is a zero-arg callable; injectable so tests need no GPU,
+        # no proxy and no 3 s timeouts.
+        self.probes = probes or {
+            "status": lambda: refresh_status(self.profiles, self.defaults),
+            "gpu": gpu_summary,
+            "gpu_data": gpu_stats,
+            "topology": gather_topology,
+        }
+
+    # ── lifecycle ──
+    def start(self):
+        if self._thread is not None:
+            return self
+        self._executor = ThreadPoolExecutor(max_workers=max(1, len(self.probes)),
+                                            thread_name_prefix="status-hub")
+        self._thread = threading.Thread(target=self._loop, name="status-hub",
+                                        daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, join_timeout=0.2):
+        self._stopped.set()
+        self._wake.set()
+        if self._executor is not None:
+            self._executor.shutdown(wait=False)
+        if self._thread is not None:
+            self._thread.join(timeout=join_timeout)
+
+    def rebind(self, profiles, defaults):
+        """Profile list changed (config reload) — same threads, new inputs."""
+        with self._lock:
+            self.profiles = profiles
+            self.defaults = defaults
+        self.request_refresh()
+
+    def _loop(self):
+        while not self._stopped.is_set():
+            try:
+                self.collect_once()
+            except Exception:
+                pass          # stale data beats a dead TUI
+            self._wake.wait(self.interval)
+            self._wake.clear()
+
+    # ── collection ──
+    def collect_once(self):
+        """Run one round of every probe in parallel; never raises."""
+        started = time.time()
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=max(1, len(self.probes)),
+                thread_name_prefix="status-hub")
+        pending = {name: self._executor.submit(fn)
+                   for name, fn in self.probes.items()}
+        prev = self.snapshot()
+        new = {}
+        for name, fut in pending.items():
+            try:
+                new[name] = fut.result()
+            except Exception:
+                new[name] = prev.get(name)   # keep the last good value
+        topo = dict(self.EMPTY_TOPOLOGY)
+        topo.update({k: v for k, v in (new.get("topology") or {}).items()
+                     if v is not None})
+        with self._lock:
+            self._snapshot = {
+                "status": new.get("status") or {},
+                "gpu": new.get("gpu") or "",
+                "gpu_data": new.get("gpu_data") or {},
+                "topology": topo,
+                "gen": self._snapshot.get("gen", 0) + 1,
+                "at": time.time(),
+                "took": time.time() - started,
+            }
+            return self._snapshot
+
+    # ── reads (never block) ──
+    def snapshot(self):
+        with self._lock:
+            return self._snapshot
+
+    def view(self):
+        s = self.snapshot()
+        return s["status"], s["gpu"], s["gpu_data"], s["topology"]
+
+    def request_refresh(self):
+        """Ask for a round now. Returns immediately — the UI never waits."""
+        self._wake.set()
+
+    def wait_for_next(self, timeout=1.5):
+        """Bounded wait for one fresh round (only after an explicit user action,
+        where showing the *old* state for a frame looks like a no-op)."""
+        target = self.snapshot().get("gen", 0) + 1
+        end = time.time() + timeout
+        while time.time() < end:
+            if self.snapshot().get("gen", 0) >= target:
+                return True
+            time.sleep(0.02)
+        return False
+
 
 
 def deploy_with_progress(selected_name, profiles, defaults, stdscr):
@@ -700,15 +951,33 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
     def check_running():
         pid = process_running(profile.get("pgrep_pattern", ""))
         if pid:
-            raise Exception(f"Already running (PID {pid})")
+            # 自己的进程在跑 = 幂等接管。所有 profile 的 start 都幂等
+            # （已在跑则早退），「base 在跑」不是错误。
+            # · mixed→combined: 组合的 embed pattern 不匹配（embed 没跑），
+            #   走下面的正常分支。
+            # · combined→mixed: mixed 的 27B pattern 匹配（27B 在跑），
+            #   start 幂等接管，不重启。
+            step_results[-1] = (step_results[-1][0], "skip",
+                                f"already running (PID {pid}); start will no-op")
+            return
 
     steps.append(("Check status", check_running))
 
     # Step 1: Stop other profiles
     def stop_others():
+        # 共享 base 跳过：组合 profile 的 27B base 是另一条 profile 的进程，
+        # 切到它时不该重启 27B（只加嵌入）。selected profile 的 shares_base
+        # 列了这些「不是对手、是底座」的 profile 名。
+        _sb = profile.get("shares_base")
+        if isinstance(_sb, str):
+            _sb = [_sb]
+        _shares = set(_sb or ())
         stopped = []
         for name, cfg in profiles.items():
             if name == selected_name:
+                continue
+            if name in _shares:
+                # 共享 base —— 不重启，留给目标 profile 自己幂等接管
                 continue
             pid = process_running(cfg.get("pgrep_pattern", ""))
             if pid:
@@ -732,6 +1001,16 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
 
     # Step 2: Clear orphan on target port
     def clear_port():
+        # 共享 base / 自身进程都跳过：profile start 对这两个情况都是幂等的
+        # （已在跑则早退），kill 掉的是共享 base 或自身进程，不是孤儿。
+        # · mixed→combined: 目标组合 profile 有 shares_base，9070 被共享
+        #   base 的 27B 占着，不该清。
+        # · combined→mixed: 目标 mixed profile 自己就是 27B，9070 被自己的
+        #   27B 占着，清掉再重启 = 白白断会话、重加载 22.8 GiB 权重。
+        if profile.get("shares_base") or process_running(profile.get("pgrep_pattern", "")):
+            step_results[-1] = (step_results[-1][0], "skip",
+                                "Port held by shared base / own process (idempotent start)")
+            return
         if not port_in_use(target_port):
             step_results[-1] = (step_results[-1][0], "skip", f"Port {target_port} already free")
             return
@@ -755,16 +1034,31 @@ def deploy_with_progress(selected_name, profiles, defaults, stdscr):
         script = os.path.expanduser(profile.get("start_script", ""))
         if script and os.path.isfile(script):
             result = subprocess.run(
-                [script, "start"], capture_output=True, text=True, timeout=300)
+                [script, "start"], capture_output=True, text=True, timeout=720)
             if result.returncode != 0:
                 raise Exception(f"Exit code {result.returncode}: {result.stderr[:200]}")
         else:
             sd_svc = profile.get("systemd_service", selected_name)
             result = subprocess.run(
                 f"systemctl --user start {sd_svc}", shell=True,
-                capture_output=True, text=True, timeout=300)
+                capture_output=True, text=True, timeout=720)
             if result.returncode != 0:
                 raise Exception(f"systemd start failed: {result.stderr[:200]}")
+
+        # Step 3b: readiness gate. systemctl start returns the moment systemd
+        # forks the process — a 27B load takes minutes after that. Without
+        # this gate a half-loaded model is reported as deployed (2026-10-15:
+        # coder390 "succeeded" in seconds while the GPU held a few hundred MB).
+        deadline = time.time() + 600
+        last_err = ""
+        while time.time() < deadline:
+            ok, _data, err = check_http_health(
+                f"http://localhost:{VLLM_PORT}/v1/models", timeout=3)
+            if ok:
+                return
+            last_err = err or ""
+            time.sleep(2)
+        raise Exception(f"started but not serving after 600s: {last_err[:120]}")
 
     steps.append(("Start " + selected_name, start_profile_step))
 
@@ -931,18 +1225,21 @@ def main(stdscr):
     selected = 0
     node_selected = 0  # Interactive node index
     last_refresh = 0
-    status = refresh_status(profiles, defaults)
-    gpu = gpu_summary()
-    gpu_data = gpu_stats()
+    # 第一屏不等探测：探测在后台线程跑，UI 先用占位符画出来。
+    # 模型正在 load_weight / 代理不健康时，一轮探测要 8 s（实测）——
+    # 同步等它就是「打开 TUI 要接近 30 秒」的根因。
+    hub = StatusHub(profiles, defaults).start()
+    status, gpu, gpu_data, topology = {}, "", {}, dict(StatusHub.EMPTY_TOPOLOGY)
 
     while True:
         now = time.time()
-        # Refresh status every 2 seconds
+        # 每 2 秒向后台要一轮新数据（立即返回）。所有阻塞 I/O 都在
+        # StatusHub 的线程里，渲染线程只读快照 —— 按键不再等网络。
         if now - last_refresh > 2:
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
             last_refresh = now
+        snap = hub.snapshot()
+        status, gpu, gpu_data, topology = hub.view()
 
         h, w = stdscr.getmaxyx()
         if h < 8 or w < 40:
@@ -951,7 +1248,6 @@ def main(stdscr):
             continue
 
         # ── Render topology as default view ──
-        topology = gather_topology()
         nodes = build_interactive_nodes(topology, gpu)
         node_selected = min(node_selected, len(nodes) - 1)
 
@@ -964,6 +1260,11 @@ def main(stdscr):
 
         # Footer
         footer = "[P] deploy    [s] status    [r] refresh    [Esc] quit"
+        if snap["gen"] == 0:
+            footer += "   采集中…"
+        elif now - snap["at"] > 10:
+            # 采集线程卡住/后端不回话时，明确说「数据旧了」，别假装一切正常
+            footer += f"   数据滞后 {int(now - snap['at'])}s"
         try:
             stdscr.addstr(h - 1, 0, (footer + " " * 20)[:w - 1], curses.A_DIM)
         except curses.error:
@@ -995,9 +1296,8 @@ def main(stdscr):
                     if action:
                         execute_agent_action(agent, action, stdscr)
                         # Refresh status after action
-                        status = refresh_status(profiles, defaults)
-                        gpu = gpu_summary()
-                        gpu_data = gpu_stats()
+                        hub.request_refresh()
+                        hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
                         last_refresh = 0
                 stdscr.clear()
                 stdscr.keypad(True)
@@ -1007,9 +1307,8 @@ def main(stdscr):
                 if action:
                     execute_node_action(node, action, stdscr)
                     # Refresh status after action
-                    status = refresh_status(profiles, defaults)
-                    gpu = gpu_summary()
-                    gpu_data = gpu_stats()
+                    hub.request_refresh()
+                    hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
                     last_refresh = 0
                 stdscr.clear()
                 stdscr.keypad(True)
@@ -1033,24 +1332,22 @@ def main(stdscr):
                 defaults, profiles = load_profiles()
                 profile_names = list(profiles.keys())
                 selected = min(selected, len(profile_names) - 1)
-                status = refresh_status(profiles, defaults)
+                hub.rebind(profiles, defaults)
                 last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
         elif key == ord('R'):  # Reset all
             success, msg = reset_all_overlay(stdscr)
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)   # 有界：只为了让界面立刻反映结果
             last_refresh = 0
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
         elif key == ord('r'):  # Force refresh
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)
             last_refresh = time.time()
             stdscr.clear()
         elif key == ord('s'):  # Status
@@ -1060,10 +1357,13 @@ def main(stdscr):
             stdscr.clear()
             stdscr.keypad(True)
             stdscr.timeout(300)
-            status = refresh_status(profiles, defaults)
-            gpu = gpu_summary()
-            gpu_data = gpu_stats()
+            hub.request_refresh()
+            hub.wait_for_next(timeout=1.5)
             last_refresh = time.time()
+
+    # 退出前停掉采集线程：线程池线程在解释器退出时会被 join，一轮探测在飞时
+    # 会白等最多一个 3 s 超时。stop() 不等待在飞的那一轮。
+    hub.stop()
 
 
 # ==============================================================================
@@ -1081,41 +1381,46 @@ def build_interactive_nodes(topology, gpu):
         "name": "GPU",
         "type": "gpu",
         "ok": gpu_ok,
+        "pending": not gpu,
         "detail": gpu_detail,
         "actions": ["info", "reset"],
     })
 
     # vLLM node
-    vv = topology["vllm"]
+    vv = topology.get("vllm") or {}
     nodes.append({
-        "name": "vLLM",
+        "name": "Basalt" if vv.get("engine") == "basalt" else "vLLM",
         "type": "vllm",
         "ok": vv.get("ok"),
+        "pending": bool(vv.get("pending")),
         "detail": vv.get("detail", "") or vv.get("error", ""),
         "port": VLLM_PORT,
         "actions": ["reset", "offload", "close"],
     })
 
     # LiteLLM node
-    ll = topology["litellm"]
+    ll = topology.get("litellm") or {}
     nodes.append({
         "name": "LiteLLM",
         "type": "litellm",
         "ok": ll.get("ok"),
+        "pending": bool(ll.get("pending")),
         "detail": ll.get("detail", "") or ll.get("error", ""),
         "port": LITELLM_PORT,
         "actions": ["reset", "close"],
     })
 
     # Agents as a single group node
-    agent_count = len(topology["agents"])
-    running_count = sum(1 for a in topology["agents"] if a.get("running"))
+    agents = topology.get("agents") or []
+    agent_count = len(agents)
+    running_count = sum(1 for a in agents if a.get("running"))
     nodes.append({
         "name": f"Agents ({running_count}/{agent_count})",
         "type": "agents",
         "ok": running_count > 0,
+        "pending": agent_count == 0,
         "detail": f"{running_count} running, {agent_count - running_count} idle",
-        "agents": topology["agents"],
+        "agents": agents,
         "actions": ["status", "restart_all", "kill_all"],
     })
 
@@ -1280,7 +1585,8 @@ def render_node_bar(stdscr, nodes, selected, y, w):
     # Build node labels with status indicator
     parts = []
     for i, node in enumerate(nodes):
-        sym = "●" if node["ok"] else "○"
+        # 三态：… 未知（还没采到） / ● 正常 / ○ 停
+        sym = "…" if node.get("pending") else ("●" if node["ok"] else "○")
         label = f"{sym} {node['name']}"
         if i == selected:
             parts.append(f"[{label}]")
@@ -1531,6 +1837,15 @@ def execute_agent_action(agent, action, stdscr):
     return True, "Complete"
 
 
+def backend_action_cli():
+    """Keep Basalt resets on the selected backend, including after stop frees 9070."""
+    _, profiles = load_profiles()
+    for cfg in profiles.values():
+        if cfg.get("engine") == "basalt" and process_running(cfg.get("pgrep_pattern")):
+            return os.path.expanduser(cfg["start_script"])
+    return "vllm_fp8"
+
+
 def execute_node_action(node, action, stdscr):
     """Execute a node action with a progress overlay. Returns (success, message)."""
     h, w = stdscr.getmaxyx()
@@ -1565,14 +1880,16 @@ def execute_node_action(node, action, stdscr):
         stdscr.refresh()
 
     try:
+        if node["type"] == "vllm":
+            backend_cli = backend_action_cli()
         if action == "reset":
             if node["type"] == "vllm":
-                show_overlay("Stopping vLLM...", "")
-                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                show_overlay("Stopping backend...", "")
+                subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
                 time.sleep(3)
 
-                show_overlay("Starting vLLM...", "")
-                r = subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)
+                show_overlay("Starting backend...", "")
+                r = subprocess.run([backend_cli, "start"], capture_output=True, text=True, timeout=300)
                 if r.returncode != 0:
                     show_overlay("Start failed", r.stderr[:50], "fail")
                     time.sleep(2)
@@ -1582,13 +1899,13 @@ def execute_node_action(node, action, stdscr):
                 time.sleep(5)
                 ok = check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")[0]
                 if ok:
-                    show_overlay("Reset complete", "vLLM is healthy", "ok")
+                    show_overlay("Reset complete", "Backend is healthy", "ok")
                 else:
                     show_overlay("Reset partial", "Started but health check failed", "fail")
                     time.sleep(2)
                     return False, "Health check failed after restart"
                 time.sleep(1)
-                return True, "vLLM reset successfully"
+                return True, "Backend reset successfully"
 
             elif node["type"] == "litellm":
                 show_overlay("Regenerating config...", "")
@@ -1671,7 +1988,7 @@ def execute_node_action(node, action, stdscr):
 
         elif action == "offload":
             show_overlay("Offloading model...", "")
-            subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+            subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
             time.sleep(5)
 
             # Verify GPU memory released
@@ -1697,14 +2014,14 @@ def execute_node_action(node, action, stdscr):
 
         elif action == "close":
             if node["type"] == "vllm":
-                show_overlay("Stopping vLLM...", "")
-                subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)
+                show_overlay("Stopping backend...", "")
+                subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)
                 # Update desired state
                 with open("/tmp/.deploy-desired-state", "w") as f:
                     f.write("stopped")
-                show_overlay("vLLM stopped", "", "ok")
+                show_overlay("Backend stopped", "", "ok")
                 time.sleep(1)
-                return True, "vLLM stopped"
+                return True, "Backend stopped"
 
             elif node["type"] == "litellm":
                 show_overlay("Stopping LiteLLM...", "")
@@ -1754,14 +2071,15 @@ def reset_all_overlay(stdscr):
     REPO = "/home/xuefeiz2/deploy"
 
     h, w = stdscr.getmaxyx()
+    backend_cli = backend_action_cli()
     steps = [
-        ("Stopping all services", lambda: subprocess.run(["vllm_fp8", "stop"], capture_output=True, timeout=60)),
+        ("Stopping all services", lambda: subprocess.run([backend_cli, "stop"], capture_output=True, timeout=60)),
         ("Clearing ports", lambda: (
             subprocess.run(["fuser", "-k", f"{VLLM_PORT}/tcp"], capture_output=True, timeout=10),
             subprocess.run(["fuser", "-k", f"{LITELLM_PORT}/tcp"], capture_output=True, timeout=10)
         )),
-        ("Starting vLLM", lambda: subprocess.run(["vllm_fp8", "start"], capture_output=True, text=True, timeout=300)),
-        ("Verifying vLLM health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
+        ("Starting backend", lambda: subprocess.run([backend_cli, "start"], capture_output=True, text=True, timeout=300)),
+        ("Verifying backend health", lambda: check_http_health(f"http://localhost:{VLLM_PORT}/v1/models")),
         ("Verifying proxy health", lambda: wait_for_health(
             f"http://localhost:{LITELLM_PORT}/health",
             headers=LITELLM_HEADERS,
@@ -1830,7 +2148,7 @@ def reset_all_overlay(stdscr):
             return False, f"Error at step: {label}: {str(e)[:50]}"
 
         # For vLLM start, wait for it to load
-        if label == "Starting vLLM":
+        if label == "Starting backend":
             time.sleep(5)
 
     # Update desired state

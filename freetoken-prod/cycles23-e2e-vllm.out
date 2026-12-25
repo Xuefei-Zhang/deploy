@@ -1,0 +1,30 @@
+============================================================
+  Step 2/3: E2E 测试
+============================================================
+  Result: ❌ FAIL (12.3s)
+    Error: Proxy not ready, skipping proxy API tests
+    ✅  model-already-running  (0.0s)
+    ✅  proxy-health-check  (0.0s)
+    ✅  basic-chat  (1.2s)
+    ✅  streaming  (1.1s)
+
+
+════════════════════════════════════════════════════════════
+  E2E Test Report — qwen38-fp8-prod
+  2026-09-18T23:52:48.330829
+════════════════════════════════════════════════════════════
+  Overall: ❌ FAIL
+  Duration: 12.3s
+  Config: /home/xuefeiz2/deploy/model-deploy/e2e-test-config/qwen38-fp8-prod.yaml
+
+  Step 2: e2e_test  ❌  (12.3s)
+    Error: Proxy not ready, skipping proxy API tests
+    ✅  model-already-running  (0.0s)
+    ✅  proxy-health-check  (0.0s)
+    ✅  basic-chat  (1.2s)
+    ✅  streaming  (1.1s)
+
+────────────────────────────────────────────────────────────
+  Tests: 4/4 passed
+════════════════════════════════════════════════════════════
+

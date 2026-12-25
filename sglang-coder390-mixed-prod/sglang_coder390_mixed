@@ -1,0 +1,238 @@
+#!/usr/bin/env bash
+set -eu
+source ~/deploy/deploy-lib/litellm-register.sh
+source ~/deploy/common/desired-state.sh
+
+PORT=9070
+MODEL_NAME="Qwen3.8-27B-Coder390-W4A4-W8A8 (SGLang + DFlash2)"
+SERVICE_NAME="sglang-coder390-mixed"
+MODEL_PATH_PGREP="Coder390-EfficientThink"
+
+# RAG 嵌入 sidecar —— 只在 262K 链路下提供能力（8B 权重 14.1 GiB，
+# 1M 链路只剩 ~9.8 GiB，它的 start.sh 会用 min_free_mib 明确拒绝）。
+# unit 里有 PartOf=sglang-coder390-mixed.service，主链停止时会一起停。
+EMBED_SERVICE="sglang-coder390-embed"
+EMBED_PORT=9075
+EMBED_NAME="Qwen3-Embedding-8B"
+EMBED_PGREP="sglang serve --model-path /home/xuefeiz2/models/Qwen3-Embedding-8B"
+EMBED_READY_TIMEOUT=300
+
+# First load compiles FP4 GEMM kernels single-threaded (>5 min); the profile's
+# startup.timeout_seconds is 600 and the in-process watchdog is 900. Anything
+# shorter here reports a false failure while weights are still streaming in.
+READY_TIMEOUT=600
+
+# ─── Helpers ─────────────────────────────────────────────────
+
+wait_for_ready() {
+  local port=$1 timeout=$2
+  local started elapsed
+  started=$(date +%s)
+  while true; do
+    elapsed=$(( $(date +%s) - started ))
+    if [ "$elapsed" -ge "$timeout" ]; then
+      echo "TIMEOUT after ${timeout}s - SGLang failed to start"
+      echo "  systemctl --user status $SERVICE_NAME"
+      echo "  journalctl --user -u $SERVICE_NAME -n 50"
+      echo "  tail ~/deploy/logs/sglang-coder390-mixed/serve.log"
+      exit 1
+    fi
+    if curl -sf "http://localhost:${port}/v1/models" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+}
+
+metrics() {
+  local port=$1
+  local live
+  live=$(curl -sf --max-time 3 "http://localhost:${port}/metrics" 2>/dev/null) || true
+  if [ -n "$live" ]; then
+    local kv rr rw
+    kv=$(echo "$live" | grep "^sglang:kv_cache_usage_perc{" | tail -1 | awk '{print $NF}')
+    rr=$(echo "$live" | grep "^sglang:num_running_reqs{" | tail -1 | awk '{print $NF}')
+    rw=$(echo "$live" | grep "^sglang:num_queued_reqs{" | tail -1 | awk '{print $NF}')
+    echo "  KV Cache  : ${kv:-N/A}"
+    echo "  Running   : ${rr:-N/A}"
+    echo "  Waiting   : ${rw:-N/A}"
+  else
+    echo "  [!] not responding on :${port}"
+  fi
+}
+
+# ─── 嵌入 sidecar ──────────────────────────────────────────────
+
+embed_alive() {
+  pgrep -f "${EMBED_PGREP}" >/dev/null 2>&1
+}
+
+embed_healthy() {
+  curl -sf --max-time 3 "http://localhost:${EMBED_PORT}/health" >/dev/null 2>&1
+}
+
+stop_embedding() {
+  # 停主链就顺手回收 sidecar 的 19 GiB —— 否则它变成一个「没人用却占着显存」的
+  # 孤儿（用户要跑训练时正是被这个卡住）。逻辑只有一份，在独立 CLI 里。
+  local cli="$HOME/deploy/sglang-coder390-embed-prod/qwen3_embed"
+  if [ -x "$cli" ]; then
+    "$cli" stop
+    return 0
+  fi
+  if systemctl --user is-active --quiet "$EMBED_SERVICE" 2>/dev/null || embed_alive; then
+    echo "  Stopping embedding sidecar (:${EMBED_PORT}) ..."
+    systemctl --user stop "$EMBED_SERVICE" 2>/dev/null || true
+    local waited=0
+    while embed_alive && [ "$waited" -lt 15 ]; do
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+}
+
+# ─── start ─────────────────────────────────────────────────────
+
+start() {
+  echo "Starting ${MODEL_NAME} ..."
+  echo ""
+
+  # [1] Already running?
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    echo "  [1/5] Already running                        ✓"
+    register_litellm "$PORT" true >/dev/null 2>&1 || true
+    exit 0
+  fi
+  echo "  [1/5] Not already running                      ✓"
+
+  # [2] Start systemd
+  systemctl --user start "$SERVICE_NAME"
+  echo "  [2/5] systemd start                            ✓"
+
+  # [3] Wait for SGLang — systemctl returns when the process forks, NOT when
+  # the model is served. This wait is the only real readiness gate.
+  local started
+  started=$(date +%s)
+  wait_for_ready "$PORT" "$READY_TIMEOUT"
+  local elapsed=$(( $(date +%s) - started ))
+  echo "  [3/5] SGLang ready on :${PORT} (${elapsed}s)    ✓"
+
+  # Signal watchdog: model is up, resume auto-recovery
+  set_desired_state "running"
+
+  # [4] Register with LiteLLM —— /v1/embeddings 那条路由由 profile 的
+  #     kind: embedding 派生，与 sidecar 是否在跑无关（名字稳定，起落不必重启代理）
+  if register_litellm "$PORT" true; then
+    echo "  [4/5] Register with LiteLLM              ✓"
+  else
+    echo "  [4/5] Register with LiteLLM (non-fatal)  ⚠"
+  fi
+
+  echo ""
+  echo "  ${MODEL_NAME} is ready!"
+  echo "  SGLang  : http://localhost:${PORT}/v1"
+  echo "  LiteLLM : http://localhost:15721/v1"
+  # 嵌入是独立单元，不随主链启动：主链 + 8B sidecar 长驻 = 92 GiB，
+  # 训练/别的活就没显存了（2026-10-22 用户实测被挤到 3.7 GiB）。
+  if embed_healthy; then
+    echo "  Embedding: http://localhost:15721/v1/embeddings (已单独启动)"
+  else
+    echo "  Embedding: 未启动（独立 sidecar，需要时: qwen3_embed start）"
+  fi
+
+  # 开机加载 profile：从 serve.log 抽各阶段 elapsed + 空转时间，记入历史。
+  # 只读 serve.log 和训练 run 目录，不碰模型；后台跑、失败不影响启动。
+  python3 /home/xuefeiz2/deploy/scripts/boot-load-profile.py >> /tmp/boot-load-profile.log 2>&1 &
+}
+
+# ─── stop ──────────────────────────────────────────────────────
+
+stop() {
+  echo "Stopping ${MODEL_NAME} ..."
+
+  # Signal watchdog: intentional stop, do NOT auto-restart
+  set_desired_state "stopped"
+
+  # 先停嵌入 sidecar：它是损耗品，且腾出的显存让 9070 的退出更干净
+  # （unit 里有 PartOf，即使这里漏了 systemd 也会跟着主链停）
+  stop_embedding
+
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    VPID=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Stopping SGLang (PID $VPID) ..."
+    systemctl --user stop "$SERVICE_NAME"
+  fi
+
+  echo "  ${MODEL_NAME} stopped"
+}
+
+# ─── restart ───────────────────────────────────────────────────
+
+restart() {
+  stop
+  sleep 2
+  start
+}
+
+# ─── status ────────────────────────────────────────────────────
+
+status() {
+  echo "  ${MODEL_NAME} - $(date '+%H:%M:%S %Z')"
+  echo "---------------------------------------------"
+
+  local sd_state
+  sd_state=$(systemctl --user is-active "${SERVICE_NAME}" 2>/dev/null || true)
+  [ -n "${sd_state:-}" ] || sd_state="inactive"
+  echo "  systemd   : ${sd_state}"
+
+  if pgrep -f "sglang serve.*${MODEL_PATH_PGREP}" >/dev/null 2>&1; then
+    local vpid
+    vpid=$(pgrep -f "sglang serve.*${MODEL_PATH_PGREP}")
+    echo "  Process  : running (PID $vpid)"
+  else
+    echo "  Process  : stopped"
+  fi
+
+  echo ""
+  echo "-- Live Metrics --"
+  metrics "$PORT"
+
+  echo ""
+  echo "-- RAG Embedding sidecar (:${EMBED_PORT}) --"
+  local esd
+  esd=$(systemctl --user is-active "${EMBED_SERVICE}" 2>/dev/null || true)
+  [ -n "${esd:-}" ] || esd="inactive"
+  if embed_healthy; then
+    local edim
+    edim=$(curl -sf --max-time 5 "http://localhost:${EMBED_PORT}/v1/embeddings" \
+      -H 'Content-Type: application/json' \
+      -d '{"model":"probe","input":"probe"}' 2>/dev/null | \
+      grep -o '"embedding":\[[^]]*\]' | tr ',' '\n' | wc -l)
+    echo "  ${EMBED_NAME}: serving (systemd ${esd}, dim≈${edim})"
+  else
+    echo "  ${EMBED_NAME}: not serving (systemd ${esd}) — 需要时: qwen3_embed start"
+  fi
+
+  echo ""
+  echo "-- GPU --"
+  nvidia-smi --query-gpu=name,memory.used,memory.free,temperature.gpu --format=csv -i 0 2>/dev/null || echo "  unavailable"
+}
+
+# ─── Dispatch ──────────────────────────────────────────────────
+
+embed_test() {
+  # 嵌入 sidecar 的活体冒烟：证明它真在嵌入，而不只是进程活着。
+  # 判据落在数据上（维度/非常数/语义排序/检索 top-1/代理路由身份）。
+  python3 "$HOME/deploy/scripts/embed-smoke.py" "$@"
+}
+
+case "${1:-start}" in
+  start) start ;;
+  stop) stop ;;
+  status) status ;;
+  restart) restart ;;
+  embed-test) shift; embed_test "$@" ;;
+  *)
+    echo "Usage: $0 [start|stop|status|restart|embed-test]"
+    echo "  embed-test [--direct-only|--proxy-only|--json]   嵌入服务活体冒烟"
+    ;;
+esac

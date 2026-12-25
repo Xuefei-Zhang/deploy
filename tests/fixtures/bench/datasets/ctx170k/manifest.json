@@ -1,0 +1,29 @@
+{
+ "name": "ctx170k-custom",
+ "format": "jsonl (vllm bench serve --dataset-name custom)",
+ "fork_from": {
+  "fixture": "ctx170k",
+  "text_sha256": "a3f6229499da49379b89e79f3d51bd51556367e50db75c52c759d1063d37aa78",
+  "source_token_count": 167694,
+  "source_tokenizer_verified": true
+ },
+ "prompt_sha256": "a3f6229499da49379b89e79f3d51bd51556367e50db75c52c759d1063d37aa78",
+ "rows": 1,
+ "prompt_chars": 399299,
+ "output_tokens": null,
+ "accounting": {
+  "source_token_count": 167694,
+  "flatten_newlines": false,
+  "exported_token_count": 167694,
+  "token_count_verified": true,
+  "tokenizer_evidence": {
+   "verified": true,
+   "token_count": 167694,
+   "tokenizer": "Qwen3.6-27B-FP8",
+   "method": "server /tokenize"
+  },
+  "token_count_delta": 0,
+  "token_count_delta_pct": 0.0
+ },
+ "exported_at": "2026-10-14T09:49:54"
+}

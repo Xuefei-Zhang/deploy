@@ -3,6 +3,12 @@
 
 Delegates to legacy scripts for start/stop. Detects real state via
 pgrep patterns so both CLIs stay in sync.
+
+Includes the standard test tiers:
+
+    deploy test quick     ~10 min，改动前必跑（环境门 + 2K/170K + 正确性）
+    deploy test full      1-2 h，全矩阵 + 并发扫描 + agent 路径
+    deploy test sweep     换配置扫描（默认只出计划；--yes 才重启 9070）
 """
 
 import argparse
@@ -221,7 +227,7 @@ def cmd_stop(profile_name=None):
         else:
             print("All stopped.")
 
-def cmd_status(profile_name=None):
+def cmd_status(profile_name=None, watch=False):
     defaults, profiles = load_config()
     if profile_name:
         if profile_name not in profiles:
@@ -230,6 +236,14 @@ def cmd_status(profile_name=None):
         targets = [profile_name]
     else:
         targets = list(profiles.keys())
+    # 谁占着独占端口（每条 stopped 行都要用，算一次）
+    port_owners = {}
+    for n, c in profiles.items():
+        pat = c.get("pgrep_pattern")
+        if pat:
+            p_ = process_running(pat)
+            if p_:
+                port_owners[c.get("port", defaults.get("port", 9070))] = (n, p_)
     print("== Profile status ==")
     for name in targets:
         cfg = profiles[name]
@@ -244,16 +258,17 @@ def cmd_status(profile_name=None):
         if pid:
             status = f"running (PID {pid})"
             emoji = "[+]"
-        elif port_in_use(port):
-            info = find_process_on_port(port)
-            if info:
-                status = f"on :{port} (PID {info[0]})"
-            else:
-                status = "stopped"
-            emoji = "[?]"
         else:
             status = "stopped"
             emoji = "[-]"
+        # 端口占用提示：9070 是独占端口，别的链路占着不代表本条在跑。
+        # 以前这里把 owner 借给每条 profile 都打印 "[?] on :9070 (PID …)"，
+        # 一眼看过去像 7 条同时在跑（2026-10-20 实况）。现在只在
+        # 「本条没跑、端口被别人占」时给一句注脚，主状态保持 stopped。
+        port_note = ""
+        if not pid and port in port_owners:
+            owner, owner_pid = port_owners[port]
+            port_note = f"  (:{port} held by {owner} PID {owner_pid})"
         sd_state = "unknown"
         try:
             r = subprocess.run(["systemctl", "--user", "is-active", sd_svc],
@@ -261,13 +276,43 @@ def cmd_status(profile_name=None):
             sd_state = r.stdout.strip()
         except Exception:
             pass
-        print(f"  {emoji} {name:18s}  {status:30s}  {engine:12s}  :{port}  sd={sd_state}")
+        print(f"  {emoji} {name:18s}  {status:24s}  {engine:12s}  :{port}  sd={sd_state}{port_note}")
+        # 正在加载：进程在，但还远没到能干活的时候。只读 serve.log 尾部，
+        # 告诉人「卡在哪一段、还差多久」。没有这行的话，一次 12 分钟的冷启动
+        # 全程只能靠猜（2026-12-13 实况）。
+        phase_line = _boot_phase_line(name)
+        if phase_line:
+            print(f"     {phase_line}")
         if pid:
             metrics = fetch_metrics(port)
             if metrics:
                 kv, rr, rw = metrics
                 print(f"                                  KV={kv}  Running={rr}  Waiting={rw}")
     gpu_summary()
+
+
+def _boot_phase_line(profile_id):
+    """加载中的话，给一行「阶段 + 已耗时 + 预计剩余」。不是加载中就返回 None。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deploy-lib"))
+        from deploylib import bootphase
+        from deploylib.models import load_models, serve_log_path
+    except Exception:
+        return None
+    models = load_models()
+    prof = models.get(profile_id)
+    if not prof:
+        return None
+    log_path = serve_log_path(prof, profile_id)
+    if not log_path or not os.path.exists(log_path):
+        return None
+    try:
+        info = bootphase.read_boot_phase(log_path)
+        if not info:
+            return None
+        return bootphase.format_phase_line(info)
+    except Exception:
+        return None
 
 def cmd_list():
     defaults, profiles = load_config()
@@ -284,6 +329,109 @@ def cmd_list():
         marker = "[+]" if real.get(name) else "[-]"
         print(f"  {marker} {name:18s}  {engine:12s}  :{port}  {model}")
 
+def cmd_test(args):
+    """标准测试档位。委托给 perfcheck（唯一实现处），这里只做简单入口。
+
+    设计要点（用户要求）：`deploy test quick` 就该能跑，不需要记一堆参数。
+    perfcheck 那条详细入口依旧存在（`perfcheck suite --fixture ...` 等）。
+
+    退出码：0 = PASS / 3 = REFUSED（环境不达标，拒不出数）/ 1 = FAIL。
+    """
+    scripts_dir = Path(__file__).resolve().parent.parent / "scripts"
+    if not (scripts_dir / "perfcheck" / "suite.py").exists():
+        print(f"ERROR: perfcheck.suite not found under {scripts_dir}")
+        sys.exit(1)
+    cmd = [sys.executable, "-m", "perfcheck", "suite", args.tier]
+    if args.fixture:
+        cmd += ["--fixture", args.fixture]
+    if args.profile:
+        cmd += ["--profile", args.profile]
+    if args.promote:
+        cmd += ["--promote", args.promote]
+    if args.yes:
+        cmd += ["--yes"]
+    # 先做一次环境体检，让用户一眼看到“为什么这次不出数”
+    # flush=True 是必须的：stdout 接到管道/文件时是块缓冲，而下面的子进程直接写
+    # 同一个 fd。不 flush 的话表头会落到整个输出末尾，和它标注的内容分家 ——
+    # 只有交互式终端（行缓冲）看起来才是对的。CI 与 `> log` 全是管道，所以必须显式冲。
+    print(f"== deploy test {args.tier} ==", flush=True)
+    subprocess.call([sys.executable, "-m", "perfcheck", "env"], cwd=str(scripts_dir))
+    print(flush=True)
+    return subprocess.call(cmd, cwd=str(scripts_dir))
+
+
+def cmd_embed(args):
+    """RAG 嵌入 sidecar（9075 / 15721 /v1/embeddings）的活体冒烟。
+
+    唯一实现处是 scripts/embed-smoke.py，这里只是简单入口（与 `deploy test`
+    委托给 perfcheck 同一套做法）。判据落在数据上，不是「进程活着」：
+    维度 / 向量非常数 / 语义排序 / 检索 top-1 / 过代理时的路由身份。
+
+    退出码：0 = PASS / 3 = NO-DATA（服务没跑，不下结论）/ 1 = FAIL。
+    """
+    script = Path(__file__).resolve().parent.parent / "scripts" / "embed-smoke.py"
+    if not script.exists():
+        print(f"ERROR: {script} not found")
+        sys.exit(1)
+    if args.embed_action != "test":
+        print(f"ERROR: unknown embed action: {args.embed_action}")
+        sys.exit(2)
+    cmd = [sys.executable, str(script)]
+    if args.direct_only:
+        cmd.append("--direct-only")
+    if args.proxy_only:
+        cmd.append("--proxy-only")
+    if args.json:
+        cmd.append("--json")
+    if args.concurrency:
+        cmd += ["--concurrency", str(args.concurrency)]
+    print("== deploy embed test ==", flush=True)
+    return subprocess.call(cmd)
+
+
+def cmd_ctx(args):
+    """上下文窗口核对 / 对齐 / 预览。check 只读，sync 会写文件，plan 是离线矩阵。
+
+    为什么单独一条子命令：窗口值散落在 6 个 agent 的配置里，而事实源只有
+    引擎的 max_model_len（活着）与 profile YAML（声明）。check 把两者对上
+    （越线 exit 1），sync 把越界的改回来（默认只出计划，加 --yes 才写），
+    plan 则回答"切到别的链路会变成什么"——不用先把模型启起来。
+    """
+    if args.ctx_action == "sync":
+        import ctx_sync
+        argv = []
+        for flag, key in (("--yes", "yes"), ("--apply-under", "apply_under"),
+                          ("--exact", "exact"), ("--auto", "auto")):
+            if getattr(args, key, False):
+                argv.append(flag)
+        if getattr(args, "from_profile", None):
+            argv += ["--from-profile", args.from_profile]
+        if getattr(args, "cap", None):
+            argv += ["--cap", str(args.cap)]
+        if args.server:
+            argv += ["--server", args.server]
+        return ctx_sync.main(argv)
+
+    if args.ctx_action == "plan":
+        import ctx_plan
+        argv = []
+        if getattr(args, "probe", False):
+            argv.append("--probe")
+        return ctx_plan.main(argv)
+
+    import ctx_check
+    argv = []
+    if getattr(args, "json", False):
+        argv.append("--json")
+    if getattr(args, "from_profile", None):
+        argv += ["--from-profile", args.from_profile]
+    if getattr(args, "cap", None):
+        argv += ["--cap", str(args.cap)]
+    if args.server:
+        argv += ["--server", args.server]
+    return ctx_check.main(argv)
+
+
 def cmd_init():
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     if CONFIG_PATH.exists():
@@ -298,19 +446,78 @@ def main():
     p_stop.add_argument("--profile", "-p", default=None)
     p_status = sub.add_parser("status", help="Show status")
     p_status.add_argument("--profile", "-p", default=None)
+    p_status.add_argument("--watch", "-w", action="store_true",
+                           help="refresh every 5 s (useful while a model is loading)")
     sub.add_parser("list", help="List profiles")
     sub.add_parser("init", help="Generate config")
+    p_ctx = sub.add_parser("ctx", help="Agent 上下文窗口核对 / 对齐 / 预览")
+    ctx_sub = p_ctx.add_subparsers(dest="ctx_action", required=True)
+    p_cc = ctx_sub.add_parser("check", help="核对（只读，CI 用）")
+    p_cc.add_argument("--json", action="store_true")
+    p_cc.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
+    p_cc.add_argument("--from-profile", default=None, metavar="ID",
+                      help="按 profile YAML 声明核对（引擎没起也能用）")
+    p_cc.add_argument("--cap", type=int, default=None, help="覆盖策略上限")
+    p_cs = ctx_sub.add_parser("sync", help="把窗口对齐到当前链路（默认只出计划）")
+    p_cs.add_argument("--yes", action="store_true", help="真的写文件")
+    p_cs.add_argument("--apply-under", action="store_true",
+                      help="顺带把用得偏少的抬到策略值")
+    p_cs.add_argument("--exact", action="store_true",
+                      help="两个方向都对齐（切换链路时的语义）")
+    p_cs.add_argument("--auto", action="store_true",
+                      help="自动判定在跑的 profile（隐含 --exact）")
+    p_cs.add_argument("--from-profile", default=None, metavar="ID",
+                      help="按指定 profile 对齐（引擎没起也能算）")
+    p_cs.add_argument("--cap", type=int, default=None, help="覆盖策略上限")
+    p_cs.add_argument("--server", default=None, help="引擎地址（默认 :9070）")
+    p_cp = ctx_sub.add_parser("plan", help="各链路对应的 agent 窗口（离线矩阵）")
+    p_cp.add_argument("--probe", action="store_true", help="顺便标记正在跑的链路")
+    p_test = sub.add_parser(
+        "test", help="Standard perf/correctness suite (quick|full|sweep)")
+    p_test.add_argument("tier", nargs="?", default="quick",
+                        choices=["quick", "full", "sweep"])
+    p_test.add_argument("--fixture", default=None, help="A-tier fixture 名称")
+    p_test.add_argument("--profile", default=None,
+                       help="链路 profile（qwen38-fp8-prod / vllm-prod）；"
+                            "不给则按引擎实际 served_alias 记录（T3）")
+    p_test.add_argument("--promote", default=None, help="跑完顺便提升为该名字的基线")
+    p_test.add_argument("--yes", action="store_true",
+                        help="sweep 执行授权（默认只出计划）")
+    p_embed = sub.add_parser("embed", help="RAG 嵌入 sidecar 的活体冒烟")
+    embed_sub = p_embed.add_subparsers(dest="embed_action", required=True)
+    p_et = embed_sub.add_parser(
+        "test", help="真在嵌入吗（维度/非常数/语义排序/检索 top-1/路由身份）")
+    p_et.add_argument("--direct-only", action="store_true", help="只测 9075 直连")
+    p_et.add_argument("--proxy-only", action="store_true", help="只测 15721 代理")
+    p_et.add_argument("--json", action="store_true", help="机器可读输出")
+    p_et.add_argument("--concurrency", type=int, default=None, help="并发路数（默认 4）")
     args = parser.parse_args()
     if args.command == "start":
         cmd_start(args.profile)
     elif args.command == "stop":
         cmd_stop(args.profile)
     elif args.command == "status":
-        cmd_status(args.profile)
+        if getattr(args, "watch", False):
+            try:
+                while True:
+                    sys.stdout.write("\033[2J\033[H")   # 清屏 + 回顶
+                    sys.stdout.flush()
+                    cmd_status(args.profile)
+                    time.sleep(5)
+            except KeyboardInterrupt:
+                pass
+        else:
+            cmd_status(args.profile)
     elif args.command == "list":
         cmd_list()
     elif args.command == "init":
         cmd_init()
+    elif args.command == "test":
+        sys.exit(cmd_test(args) or 0)
+    elif args.command == "ctx":
+        sys.exit(cmd_ctx(args))
+    elif args.command == "embed":
+        sys.exit(cmd_embed(args) or 0)
 
 if __name__ == "__main__":
     main()

@@ -25,24 +25,25 @@ if ! echo "$TORCH_VER" | grep -q "cu130"; then
 fi
 # ─────────────────────────────────────────────────────────────
 
-echo "Starting Qwen3.6-27B-FP8..."
+echo "Starting Qwen3.8-27B-FP8..."
 
 guard_port9070 "vllm-prod" || exit 1
-vllm serve "/home/xuefeiz2/models/Qwen3.6-27B-FP8" \
+vllm serve "/home/xuefeiz2/models/Qwen3.8-27B-FP8" \
   --attention-backend TRITON_ATTN \
   --host 0.0.0.0 \
   --port 9070 \
-  --chat-template "/home/xuefeiz2/models/vLLM-Qwen3-3.5-3.6-chat-template-fix/chat-template/qwen3.6-enhanced.jinja" \
+  --chat-template "/home/xuefeiz2/models/Qwen3.8-27B-FP8/chat_template.jinja" \
   --tokenizer-mode auto \
   --tensor-parallel-size 1 \
   --served-model-name Qwen3.6-27B-FP8 \
   --max-model-len 262144 \
   --trust-remote-code \
-  --gpu-memory-utilization 0.7 \
+  --gpu-memory-utilization 0.85 \
   --kv-cache-dtype fp8 \
   --quantization fp8 \
   --enable-auto-tool-choice \
   --tool-call-parser qwen3_coder \
+  --reasoning-parser qwen3 \
   --enable-chunked-prefill \
   --enable-prefix-caching \
   --max-num-seqs 8 \
