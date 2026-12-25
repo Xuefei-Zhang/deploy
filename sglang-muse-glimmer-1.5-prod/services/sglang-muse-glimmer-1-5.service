@@ -10,9 +10,10 @@ Environment=FLASHINFER_DISABLE_VERSION_CHECK=1
 Environment=CUDA_HOME=/usr/local/cuda
 Environment=LIBRARY_PATH=/usr/local/cuda/lib64
 Environment=OTEL_SERVICE_NAME=sglang-muse-glimmer-1-5
-Environment=OMP_NUM_THREADS=2
+Environment=OMP_NUM_THREADS=4
 Environment=MKL_NUM_THREADS=2
-Environment=MAX_JOBS=1
+Environment=MAX_JOBS=4
+Environment=CARGO_BUILD_JOBS=2
 ExecStart=/bin/bash /home/xuefeiz2/deploy/sglang-muse-glimmer-1.5-prod/start.sh
 Restart=no
 WorkingDirectory=/home/xuefeiz2/deploy/sglang-muse-glimmer-1.5-prod
