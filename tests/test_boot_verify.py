@@ -91,6 +91,20 @@ def test_boot_load_evidence_is_filtered_to_this_boot():
     assert "tail -3 \"$BOOT_LOAD_JSONL\"" not in src
 
 
+def test_boot_metrics_never_fall_back_to_an_older_closed_record():
+    """A stale SGLang row must not become this boot's Basalt timing result."""
+    src = read(VERIFY)
+    assert 'METRICS=$(python3 - "$BOOT_LOAD_JSONL" "$BOOT_EPOCH"' in src
+    assert "if started >= boot_epoch" in src
+
+
+def test_zero_count_shell_commands_do_not_duplicate_zero_lines():
+    """grep -c returns 0 and status 1 when there are no matches."""
+    src = read(VERIFY)
+    assert 'grep -c "已改:" "$CTX_SYNC_LOG" 2>/dev/null || true' in src
+    assert 'grep -c "OVER" "$CTX_SYNC_LOG" 2>/dev/null || true' in src
+
+
 def test_report_title_uses_boot_time():
     """标题用生成时刻会让人误判（生成时刻比开机晚十几分钟）。"""
     src = read(VERIFY)

@@ -74,11 +74,30 @@ SYNTHETIC_LOG = """\
 [2026-12-13 09:19:08] The server is fired up and ready to roll!
 """
 
+# Basalt writes plain native lines.  The start wrapper now adds the timestamp
+# envelope so the same parser can correlate a cold start with its phases.
+SYNTHETIC_BASALT_LOG = """\
+[2026-12-22 12:54:52] Starting Qwen4-35B-A3B-NVFP4...
+[2026-12-22 12:55:04] [server] ready    http://127.0.0.1:9070/v1  openai+anthropic
+[2026-12-22 12:55:04] [server] Qwen3.6-27B-FP8 drafter=dflash2 kv=int8 ctx=262144
+[2026-12-22 12:55:17] [server] placed   cuda0 19.1GiB 12.4s
+[2026-12-22 12:55:45] [server] loaded   34.1GiB 32.6s  cuda0=19.1GiB ram=15.0GiB
+[2026-12-22 12:55:45] [server] kv       0.1/23.7GiB cuda0 elastic slots=8 ceiling=2097152
+[2026-12-22 12:55:45] [server] weights  loaded, ctx=262144 images=on
+"""
+
 
 @pytest.fixture()
 def synth_log(tmp_path):
     p = tmp_path / "serve.log"
     p.write_text(SYNTHETIC_LOG)
+    return str(p)
+
+
+@pytest.fixture()
+def basalt_log(tmp_path):
+    p = tmp_path / "serve.log"
+    p.write_text(SYNTHETIC_BASALT_LOG)
     return str(p)
 
 
@@ -151,6 +170,25 @@ def test_raw_line_not_stored_in_phases(synth_log):
     rec = blp.build_record(blp.parse_window(synth_log)[0][0], phases)
     assert "raw" not in rec["phases"]["engine_timings"]
     assert "raw" not in rec["phases"]["main_weight"]
+
+
+def test_parse_window_extracts_basalt_phases(basalt_log):
+    windows = blp.parse_window(basalt_log)
+    assert len(windows) == 1
+    start, phases, closed = windows[0]
+    assert closed
+    assert start.strftime(blp.TS_FMT) == "2026-12-22 12:54:52"
+    for name in ("app_up", "main_weight", "mem_pool", "ready"):
+        assert name in phases, f"Basalt phase {name} must be captured"
+
+
+def test_basalt_record_has_real_load_and_ready_timing(basalt_log):
+    start, phases, _closed = blp.parse_window(basalt_log)[0]
+    rec = blp.build_record(start, phases)
+    assert rec["engine"] == "basalt"
+    assert rec["phases"]["main_weight"]["elapsed"] == 32.6
+    assert rec["end_to_end_s"] == 53.0
+    assert rec["app_up_to_ready_s"] == 41.0
 
 
 # ── 3. profile 感知（不再写死 coder390） ─────────────────────────────────

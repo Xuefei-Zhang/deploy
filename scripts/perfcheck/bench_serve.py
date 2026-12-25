@@ -249,14 +249,28 @@ def parse_result(raw: dict) -> dict:
 # ───────────────────── 引擎身份六字段（§5.4） ─────────────────────
 
 def engine_version(port: int = PORT) -> str | None:
-    """vLLM 版本（/version 端点，0.21.0+ 提供）。拿不到返回 None。"""
+    """Engine version from HTTP, with a read-only Basalt path fallback."""
     import urllib.request
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/version",
                                     timeout=10) as r:
             return json.loads(r.read().decode()).get("version")
     except Exception:
-        return None
+        pass
+    # Basalt does not expose /version.  Its launcher path is part of the live
+    # argv, for example ``.../basalt-0.10.0-693d9dd/bin/basalt``.
+    try:
+        from perfcheck.env_gate import engine_identity
+        eng = engine_identity(port) or {}
+        argv = eng.get("argv") or []
+        for i, arg in enumerate(argv):
+            if arg == "--engine-bin" and i + 1 < len(argv):
+                parent = os.path.basename(os.path.dirname(os.path.dirname(argv[i + 1])))
+                if parent.startswith("basalt-"):
+                    return parent.removeprefix("basalt-")
+    except Exception:
+        pass
+    return None
 
 
 def driver_version() -> str | None:

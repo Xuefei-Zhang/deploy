@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """boot-load-profile.py — profile the most recent model-load of the default profile.
 
-Read-only. Parses serve.log for the last completed load window
-(server_args= … fired up), extracts SGLang's own `elapsed=` markers plus the
-timestamp gaps between them, computes the end-to-end load time, and appends one
-record to reports/boot-load/load-profile.jsonl so consecutive boots can be
-compared.
+Read-only. Parses serve.log for the last completed load window. SGLang uses
+`server_args= … fired up` markers while Basalt uses its native `Starting …`,
+`loaded`, `kv`, and `weights loaded` markers. The parser extracts elapsed values
+and timestamp gaps, computes end-to-end load time, and appends one record to
+reports/boot-load/load-profile.jsonl so consecutive boots can be compared.
 
 It never starts, stops, or touches the model. The only thing it can do wrong is
 misread a log line.
@@ -75,6 +75,13 @@ MARKERS = [
     # boot time went (load_weight / kv_cache_allocation / scheduler_e2e).
     ("engine_timings","search", re.compile(r"Engine startup timings \(s\):")),
     ("ready",        "search", re.compile(r"The server is fired up and ready to roll")),
+    # Basalt native server output.  Its stdout is timestamped by the generated
+    # wrapper, then parsed through the same window machinery as SGLang.
+    ("basalt_start",  "search", re.compile(r"Starting Qwen4-35B-A3B-NVFP4")),
+    ("basalt_app_up", "search", re.compile(r"\[server\]\s+ready\s+https?://")),
+    ("basalt_weight",  "search", re.compile(r"\[server\]\s+loaded\s+[0-9]+(?:\.[0-9]+)?GiB\s+[0-9]+(?:\.[0-9]+)?s")),
+    ("basalt_kv",      "search", re.compile(r"\[server\]\s+kv\s+")),
+    ("basalt_ready",   "search", re.compile(r"\[server\]\s+weights\s+loaded,\s+ctx=")),
 ]
 # SGLang ≥ this version prefixes its own log lines with the worker PID:
 #   [2026-12-13 09:13:22 PID14453] Load weight end. ...
@@ -83,6 +90,8 @@ MARKERS = [
 # detected because `start`/`ready` come from uvicorn, which has no PID).
 TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: PID\d+)?\] (.*)$")
 ELAPSED_RE = re.compile(r"elapsed=([0-9]+\.?[0-9]*)\s*s")
+BASALT_LOADED_SECONDS_RE = re.compile(
+    r"\[server\]\s+loaded\s+[0-9]+(?:\.[0-9]+)?GiB\s+([0-9]+(?:\.[0-9]+)?)s\b")
 AVAIL_MEM_RE = re.compile(r"avail mem=([0-9]+\.?[0-9]*)\s*GB")
 ENGINE_TIMINGS_RE = re.compile(
     r"load_weight=([0-9]+\.?[0-9]*), "
@@ -170,7 +179,8 @@ def last_ready_ts(path):
         m = TS_RE.match(line.decode("utf-8", "replace"))
         if not m:
             continue
-        if "fired up and ready to roll" in m.group(2):
+        if ("fired up and ready to roll" in m.group(2)
+                or re.search(r"\[server\]\s+weights\s+loaded,\s+ctx=", m.group(2))):
             best = m.group(1)
     return best
 
@@ -217,17 +227,26 @@ def parse_window(path, all_windows=False):
 
     # walk start→ready windows, keep the last one that closes
     if not hits:
-        return None, {}
+        return []
     windows = []
     cur = None
     for phase, dt, text in hits:
-        if phase == "start":
+        is_basalt = phase.startswith("basalt_")
+        normalized = {
+            "basalt_start": "start",
+            "basalt_app_up": "app_up",
+            "basalt_weight": "main_weight",
+            "basalt_kv": "mem_pool",
+            "basalt_ready": "ready",
+        }.get(phase, phase)
+        if phase in ("start", "basalt_start"):
             if cur is not None:
                 windows.append(cur)          # closed (ready) or aborted
-            cur = {"start_dt": datetime.strptime(dt, TS_FMT), "phases": {}}
-        elif cur is not None and phase not in cur["phases"]:
-            cur["phases"][phase] = (dt, text)
-        if cur is not None and phase == "ready":
+            cur = {"start_dt": datetime.strptime(dt, TS_FMT), "phases": {},
+                   "engine": "basalt" if is_basalt else "sglang"}
+        elif cur is not None and normalized not in cur["phases"]:
+            cur["phases"][normalized] = (dt, text)
+        if cur is not None and normalized == "ready":
             cur["closed"] = True
             windows.append(cur)
             cur = None
@@ -250,11 +269,14 @@ def parse_window(path, all_windows=False):
                 phases[p]["raw"] = _t
         for p, (_dt, text) in w["phases"].items():
             el = ELAPSED_RE.search(text)
+            if not el and p == "main_weight":
+                el = BASALT_LOADED_SECONDS_RE.search(text)
             avail = AVAIL_MEM_RE.search(text)
             if el:
                 phases[p]["elapsed"] = float(el.group(1))
             if avail:
                 phases[p]["avail_mem_gb"] = float(avail.group(1))
+        phases["__engine"] = w.get("engine", "sglang")
         out.append((w["start_dt"], phases, w.get("closed", False)))
     return out
 
@@ -274,6 +296,7 @@ def build_record(start_dt, phases, aborted=False):
         "aborted": aborted,
         "phases": {},
         "gaps": {},
+        "engine": phases.get("__engine", "sglang"),
     }
     for name in ("main_weight", "draft_weight", "mem_pool", "target_graph",
                  "draft_graph", "app_up", "engine_timings"):
@@ -317,8 +340,11 @@ def build_record(start_dt, phases, aborted=False):
             if rec.get("ready") else None
         )
     # inter-marker dead time
-    chain = ["start", "main_weight", "draft_weight", "mem_pool",
-             "target_graph", "draft_graph", "app_up", "ready"]
+    if rec["engine"] == "basalt":
+        chain = ["start", "app_up", "main_weight", "mem_pool", "ready"]
+    else:
+        chain = ["start", "main_weight", "draft_weight", "mem_pool",
+                 "target_graph", "draft_graph", "app_up", "ready"]
     for i in range(len(chain) - 1):
         a, b = chain[i], chain[i + 1]
         g = gap(phases, a, b)
@@ -381,13 +407,19 @@ def print_table(rec):
     if rec.get("training_contended"):
         print("⚠  training job contended for GPU/RAM/IO during this window")
     print(f"\n  phase        elapsed   idle-before")
-    chain = [("main_weight", "start_to_main_weight"),
-             ("draft_weight", "main_weight_to_draft_weight"),
-             ("mem_pool", "draft_weight_to_mem_pool"),
-             ("target_graph", "mem_pool_to_target_graph"),
-             ("draft_graph", "target_graph_to_draft_graph"),
-             ("app_up", "draft_graph_to_app_up"),
-             ("ready", "app_up_to_ready")]
+    if rec.get("engine") == "basalt":
+        chain = [("app_up", "start_to_app_up"),
+                 ("main_weight", "app_up_to_main_weight"),
+                 ("mem_pool", "main_weight_to_mem_pool"),
+                 ("ready", "mem_pool_to_ready")]
+    else:
+        chain = [("main_weight", "start_to_main_weight"),
+                 ("draft_weight", "main_weight_to_draft_weight"),
+                 ("mem_pool", "draft_weight_to_mem_pool"),
+                 ("target_graph", "mem_pool_to_target_graph"),
+                 ("draft_graph", "target_graph_to_draft_graph"),
+                 ("app_up", "draft_graph_to_app_up"),
+                 ("ready", "app_up_to_ready")]
     for name, gapkey in chain:
         p = rec["phases"].get(name, {})
         el = p.get("elapsed")

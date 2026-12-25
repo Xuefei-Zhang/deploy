@@ -221,7 +221,15 @@ def engine_identity(port: int = PORT) -> dict | None:
     except Exception:
         return None
     started = _proc_start_epoch(pid)
-    canon = json.dumps(sorted(argv), ensure_ascii=False)
+    basalt_model, basalt_alias, basalt_config = _basalt_identity(argv)
+    fingerprint_input = {"argv": argv}
+    if basalt_config:
+        try:
+            fingerprint_input["basalt_config"] = open(
+                basalt_config, encoding="utf-8").read()
+        except OSError:
+            fingerprint_input["basalt_config"] = basalt_config
+    canon = json.dumps(fingerprint_input, sort_keys=True, ensure_ascii=False)
     return {
         "pid": pid,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(started)) if started else None,
@@ -229,8 +237,10 @@ def engine_identity(port: int = PORT) -> dict | None:
         "unit": _unit_of(pid),
         "argv": argv,
         "config_fingerprint": hashlib.sha256(canon.encode()).hexdigest()[:16],
-        "served_alias": _flag_value(argv, "--served-model-name"),
-        "checkpoint": _positional_model(argv),
+        "engine_type": "basalt" if any("basalt" in a for a in argv) else "unknown",
+        "served_alias": (_flag_value(argv, "--served-model-name") or basalt_alias),
+        "checkpoint": basalt_model or _positional_model(argv),
+        "config_path": basalt_config,
         "speculative": _flag_value(argv, "--speculative-config"),
         "max_model_len": _flag_value(argv, "--max-model-len"),
     }
@@ -246,11 +256,35 @@ def _flag_value(argv: list[str], flag: str) -> str | None:
 
 
 def _positional_model(argv: list[str]) -> str | None:
-    """`vllm serve <path>` 的位置参数。"""
+    """`vllm serve <path>` 的位置参数."""
     for i, a in enumerate(argv):
         if a == "serve" and i + 1 < len(argv):
-            return argv[i + 1]
+            candidate = argv[i + 1]
+            if not candidate.startswith("-"):
+                return candidate
+            break
     return None
+
+
+def _basalt_identity(argv: list[str]) -> tuple[str | None, str | None, str | None]:
+    """Resolve Basalt's packed checkpoint and alias from ``--config``.
+
+    Basalt serves ``basalt serve --config <json>``.  Treating the token after
+    ``serve`` as a model path (the vLLM rule) records ``--config`` as the
+    checkpoint and makes every baseline incomparable.  The generated JSON is
+    the authoritative source for the packed checkpoint and HTTP alias.
+    """
+    if not any("basalt" in a for a in argv):
+        return None, None, None
+    config = _flag_value(argv, "--config")
+    if not config or not os.path.isfile(config):
+        return None, None, config
+    try:
+        data = json.load(open(config, encoding="utf-8"))
+        model = (data.get("models") or [{}])[0]
+        return model.get("model"), model.get("alias"), config
+    except (OSError, ValueError, TypeError):
+        return None, None, config
 
 
 def _count_restarts(journal_text: str, unit: str) -> int:

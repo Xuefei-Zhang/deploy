@@ -59,16 +59,29 @@ PHASES = [
     ("ready",        "收尾预热(等待可用确认)"),
 ]
 
+BASALT_PHASES = [
+    ("start",        "引擎初始化"),
+    ("app_up",       "HTTP 服务起来(端口已开)"),
+    ("main_weight",  "权重读取"),
+    ("mem_pool",     "KV/Mamba 内存池分配"),
+    ("ready",        "收尾预热(等待可用确认)"),
+]
+
 # 阶段在日志里的标记。顺序即优先级；一行只归一个阶段。
 MARKERS = [
     ("ready",        re.compile(r"The server is fired up and ready to roll")),
+    ("ready",        re.compile(r"\[server\]\s+weights\s+loaded,\s+ctx=")),
     ("app_up",       re.compile(r"Application startup complete")),
+    ("app_up",       re.compile(r"\[server\]\s+ready\s+https?://")),
     ("target_graph", re.compile(r"Capture target verify CUDA graph end\.")),
     ("draft_graph",  re.compile(r"Capture draft verify CUDA graph end\.")),
     ("mem_pool",     re.compile(r"Memory pool end\.")),
     ("draft_weight", re.compile(r"Load weight end\..*type=DFlash")),
     ("main_weight",  re.compile(r"Load weight end\..*type=Qwen")),
+    ("main_weight",  re.compile(r"\[server\]\s+loaded\s+[0-9]+(?:\.[0-9]+)?GiB\s+[0-9]+(?:\.[0-9]+)?s")),
     ("start",        re.compile(r"server_args=\{'model_path'")),
+    ("start",        re.compile(r"Starting Qwen4-35B-A3B-NVFP4")),
+    ("mem_pool",     re.compile(r"\[server\]\s+kv\s+")),
 ]
 
 TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: PID\d+)?\] (.*)$")
@@ -76,18 +89,26 @@ TS_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?: PID\d+)?\] (.*)
 TAIL_BYTES = 8 * 1024 * 1024
 
 
-def _phase_index(phase: str) -> int:
-    for i, (k, _label) in enumerate(PHASES):
+def _phase_index_in(phase: str, phase_defs) -> int:
+    for i, (k, _label) in enumerate(phase_defs):
         if k == phase:
             return i
     return -1
 
 
-def _label(phase: str) -> str:
-    for k, lab in PHASES:
+def _phase_index(phase: str) -> int:
+    return _phase_index_in(phase, PHASES)
+
+
+def _label_in(phase: str, phase_defs) -> str:
+    for k, lab in phase_defs:
         if k == phase:
             return lab
     return phase
+
+
+def _label(phase: str) -> str:
+    return _label_in(phase, PHASES)
 
 
 def _tail(path: str) -> bytes:
@@ -121,6 +142,7 @@ def read_boot_phase(log_path: str, now: Optional[datetime] = None) -> Optional[d
     # 找出最后一个加载窗口：最后一次 server_args= 之后的所有标记
     marks = []          # (phase, ts_str)
     window_start = None
+    basalt_mode = False
     for raw in data.split(b"\n"):
         m = TS_RE.match(raw.decode("utf-8", "replace"))
         if not m:
@@ -130,6 +152,8 @@ def read_boot_phase(log_path: str, now: Optional[datetime] = None) -> Optional[d
             continue        # 未来的标记（回放 / 时钟漂移）不算
         for phase, rx in MARKERS:
             if rx.search(text):
+                if "[server]" in text or text.startswith("Starting Qwen4-35B-A3B-NVFP4"):
+                    basalt_mode = True
                 if phase == "start":
                     window_start = ts
                     marks = []
@@ -145,9 +169,10 @@ def read_boot_phase(log_path: str, now: Optional[datetime] = None) -> Optional[d
 
     # 「当前阶段」= 最后一个标记之后该做的那一段。
     # 这样 elapsed 才是「这一段已经卡了多久」—— 正是运维想知道的那个数。
-    idx = _phase_index(last_phase)
-    next_phase = PHASES[idx + 1][0] if 0 <= idx < len(PHASES) - 1 else last_phase
-    next_label = _label(next_phase)
+    phase_defs = BASALT_PHASES if basalt_mode else PHASES
+    idx = _phase_index_in(last_phase, phase_defs)
+    next_phase = phase_defs[idx + 1][0] if 0 <= idx < len(phase_defs) - 1 else last_phase
+    next_label = _label_in(next_phase, phase_defs)
 
     try:
         last_dt = datetime.strptime(last_ts, TS_FMT)
@@ -158,7 +183,8 @@ def read_boot_phase(log_path: str, now: Optional[datetime] = None) -> Optional[d
     return {
         "phase": next_phase,
         "phase_label": next_label,
-        "phase_index": _phase_index(next_phase),
+        "phase_index": idx + 1,
+        "engine": "basalt" if basalt_mode else "sglang",
         "last_marker": last_phase,
         "last_marker_ts": last_ts,
         "elapsed_s": round(elapsed, 1),
@@ -176,7 +202,8 @@ def _median(vals: List[float]) -> Optional[float]:
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
-def history_segment_medians(history_file: str = HISTORY_FILE) -> Dict[str, float]:
+def history_segment_medians(history_file: str = HISTORY_FILE,
+                            engine: Optional[str] = None) -> Dict[str, float]:
     """各阶段耗时段的历史中位数（秒）。"""
     seg: Dict[str, List[float]] = {}
     if not os.path.exists(history_file):
@@ -189,8 +216,13 @@ def history_segment_medians(history_file: str = HISTORY_FILE) -> Dict[str, float
     for rec in records:
         if rec.get("aborted") or not rec.get("end_to_end_s"):
             continue
+        record_engine = rec.get("engine", "sglang")
+        if engine and record_engine != engine:
+            continue
         gaps = rec.get("gaps") or {}
-        for a, b in zip([k for k, _ in PHASES][:-1], [k for k, _ in PHASES][1:]):
+        phase_defs = BASALT_PHASES if record_engine == "basalt" else PHASES
+        names = [k for k, _ in phase_defs]
+        for a, b in zip(names[:-1], names[1:]):
             g = gaps.get(f"{a}_to_{b}")
             if g is None:
                 continue
@@ -201,17 +233,19 @@ def history_segment_medians(history_file: str = HISTORY_FILE) -> Dict[str, float
     return {k: _median(v) for k, v in seg.items()}
 
 
-def estimate_eta(phase: str, history_file: str = HISTORY_FILE) -> Optional[float]:
+def estimate_eta(phase: str, history_file: str = HISTORY_FILE,
+                 engine: str = "sglang") -> Optional[float]:
     """从当前阶段起，预计还要多久（秒）。历史不足时返回 None。"""
-    meds = history_segment_medians(history_file)
-    idx = _phase_index(phase)
+    meds = history_segment_medians(history_file, engine)
+    phase_defs = BASALT_PHASES if engine == "basalt" else PHASES
+    idx = _phase_index_in(phase, phase_defs)
     if idx < 0 or not meds:
         return None
     # phase = 正在执行的那一段，所以它自己这一段也要算进剩余时间里
     # （段 b 的时长 = 上一标记 → b 标记）。
     remaining = 0.0
     seen = False
-    for k, _lab in PHASES[idx:]:
+    for k, _lab in phase_defs[idx:]:
         if k in meds:
             remaining += meds[k]
             seen = True
@@ -222,7 +256,7 @@ def estimate_eta(phase: str, history_file: str = HISTORY_FILE) -> Optional[float
 
 def format_phase_line(info: dict, history_file: str = HISTORY_FILE) -> str:
     """一行人类可读的加载进度。"""
-    eta = estimate_eta(info["phase"], history_file)
+    eta = estimate_eta(info["phase"], history_file, info.get("engine", "sglang"))
     parts = [f"⏳ {info['phase_label']}",
              f"已 {fmt_dur(info['elapsed_s'])}"]
     if eta is not None:

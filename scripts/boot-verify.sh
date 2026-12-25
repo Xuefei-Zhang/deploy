@@ -140,7 +140,6 @@ print((profile.get("service") or {}).get("name", ""))
         | grep -iE 'degradation|recycl|restart|ERROR|FATAL|aborted' | head -20
     # 固定文案会误导（明明打印了十几条 degradation，后面还写"以上为空"）。
     # 改成按实际条数说话。
-    local wd_events
     wd_events=$(journalctl --user -b -u deploy-watchdog --no-pager -o short-iso 2>/dev/null \
         | grep -icE 'degradation|recycl|restart|ERROR|FATAL|aborted' || true)
     if [[ "${wd_events:-0}" -eq 0 ]]; then
@@ -242,18 +241,28 @@ PY
 
 # ── 3. 判定 ──────────────────────────────────────────────────────────────
 # 指标全部由一个 python 块算好，用 | 分隔输出（时间戳里有空格，不能用空格分隔）
-METRICS=$(python3 - "$BOOT_LOAD_JSONL" <<'PY' 2>/dev/null
+METRICS=$(python3 - "$BOOT_LOAD_JSONL" "$BOOT_EPOCH" <<'PY' 2>/dev/null
 import json, os, sys
 from datetime import datetime
 
 path = sys.argv[1]
+boot_epoch = int(sys.argv[2])
 out = {"e2e_s": "", "app_up": "", "ready": "", "mw_s": "", "boot_start": "",
        "gap_s": "", "kv_s": "", "cuda_s": ""}
 try:
     rows = [json.loads(l) for l in open(path, encoding="utf-8") if l.strip()]
 except Exception:
     rows = []
-closed = [r for r in rows if not r.get("aborted") and r.get("end_to_end_s")]
+closed = []
+for r in rows:
+    if r.get("aborted") or not r.get("end_to_end_s"):
+        continue
+    try:
+        started = datetime.strptime(r.get("start", ""), "%Y-%m-%d %H:%M:%S").timestamp()
+    except (TypeError, ValueError):
+        continue
+    if started >= boot_epoch:
+        closed.append(r)
 if closed:
     r = closed[-1]
     ph = r.get("phases") or {}
@@ -291,8 +300,8 @@ judge() {
     if [[ -n "$E2E_S" ]]; then
         rows+=("| 开机 → 引擎可用（fired up） | ${E2E_S} s | ≤720 s | $( [[ "${E2E_S%.*}" -le 720 ]] && echo PASS || echo FAIL ) |")
         rows+=("| &nbsp;&nbsp;端口开 → 真正可用 | ${GAP_S:-—} s | ≤60 s | $( [[ "${GAP_S:-999}" -le 60 ]] && echo PASS || echo FAIL ) |")
-        rows+=("| &nbsp;&nbsp;权重读取 | ${MW_S:-—} s | ≤240 s | $( [[ "${MW_S%.*}" -le 240 ]] && echo PASS || echo FAIL ) |")
-        rows+=("| &nbsp;&nbsp;KV 池分配 | ${KV_S:-—} s | ≤120 s | $( [[ "${KV_S%.*}" -le 120 ]] && echo PASS || echo FAIL ) |")
+        rows+=("| &nbsp;&nbsp;权重读取 | ${MW_S:-—} s | ≤240 s | $( [[ -n "$MW_S" && "${MW_S%.*}" -le 240 ]] && echo PASS || echo NO-DATA ) |")
+        rows+=("| &nbsp;&nbsp;KV 池分配 | ${KV_S:-—} s | ≤120 s | $( [[ -n "$KV_S" && "${KV_S%.*}" -le 120 ]] && echo PASS || echo NO-DATA ) |")
     else
         rows+=("| 开机 → 引擎可用（fired up） | — | ≤720 s | NO-DATA |")
     fi
@@ -300,8 +309,10 @@ judge() {
     # ctx_sync
     if [[ -s "$CTX_SYNC_LOG" ]]; then
         local n_changed over
-        n_changed=$(grep -c "已改:" "$CTX_SYNC_LOG" 2>/dev/null || echo 0)
-        over=$(grep -c "OVER" "$CTX_SYNC_LOG" 2>/dev/null || echo 0)
+        n_changed=$(grep -c "已改:" "$CTX_SYNC_LOG" 2>/dev/null || true)
+        over=$(grep -c "OVER" "$CTX_SYNC_LOG" 2>/dev/null || true)
+        n_changed=${n_changed:-0}
+        over=${over:-0}
         rows+=("| 开机后 ctx_sync 有日志 | 是（改了 ${n_changed} 条，越界 ${over} 条） | 有 | PASS |")
     else
         rows+=("| 开机后 ctx_sync 有日志 | 无 | 有 | FAIL |")

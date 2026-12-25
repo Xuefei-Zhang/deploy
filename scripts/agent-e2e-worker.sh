@@ -270,7 +270,7 @@ main() {
     # Record which physical model is actually serving (all serve the same alias).
     local model_root
     model_root="$(curl -s -m 5 http://127.0.0.1:9070/v1/models 2>/dev/null \
-        | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d["data"][0].get("root","?"))' 2>/dev/null || echo "?")"
+        | python3 -c 'import sys,json; d=json.load(sys.stdin); m=(d.get("data") or [{}])[0]; print(m.get("root") or m.get("owned_by") or m.get("id") or "?")' 2>/dev/null || echo "?")"
     log "Serving model root: $model_root"
 
     # Launch every agent test in parallel. Each job writes its own result file

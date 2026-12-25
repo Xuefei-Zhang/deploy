@@ -120,6 +120,26 @@ class TestBuildCmd:
         assert cmd[cmd.index("--endpoint") + 1] == "/v1/chat/completions"
         assert cmd[cmd.index("--max-concurrency") + 1] == "1"
 
+
+def test_basalt_config_resolves_checkpoint_and_alias(tmp_path):
+    config = tmp_path / "basalt.json"
+    config.write_text(json.dumps({"models": [{
+        "model": "/models/Qwen4-35B-A3B-NVFP4.basalt",
+        "alias": "Qwen3.6-27B-FP8",
+    }]}))
+    model, alias, path = EG._basalt_identity([
+        "/opt/bin/basalt", "serve", "--config", str(config)])
+    assert model == "/models/Qwen4-35B-A3B-NVFP4.basalt"
+    assert alias == "Qwen3.6-27B-FP8"
+    assert path == str(config)
+
+
+def test_basalt_positional_model_does_not_become_config_flag(tmp_path):
+    config = tmp_path / "basalt.json"
+    config.write_text(json.dumps({"models": [{"model": "/models/q.basalt"}]}))
+    assert EG._positional_model([
+        "/opt/bin/basalt", "serve", "--config", str(config)]) is None
+
     def test_prefix_repetition_flags(self):
         cmd = B.build_cmd(self.spec(dataset_name="prefix_repetition"),
                           model="m", tokenizer="/t")

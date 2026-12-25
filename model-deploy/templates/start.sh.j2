@@ -113,6 +113,17 @@ fi
 # ─────────────────────────────────────────────────────────────
 {% endif %}
 
+{% if engine.type == 'basalt' %}
+# Basalt's native stdout has no timestamps. Preserve the append-only log while
+# adding a timestamp envelope so boot profiling can correlate one load window
+# with the systemd start that produced it.
+_BASALT_LOG="{{ engine.systemd_extra.StandardOutput.replace('append:', '') }}"
+mkdir -p "$(dirname "$_BASALT_LOG")"
+exec > >(while IFS= read -r _line; do
+  printf '[%(%Y-%m-%d %H:%M:%S)T] %s\n' -1 "$_line"
+done >> "$_BASALT_LOG")
+exec 2>&1
+{% endif %}
 echo "Starting {{ model.display_name }}..."
 
 {% if engine.type == 'vllm' %}
